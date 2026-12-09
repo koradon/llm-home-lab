@@ -36,6 +36,7 @@ def runtime_body(
     build: str,
     settings: LeaseSettings,
     autoload_models: set[str],
+    client_models: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, object]:
     caps = host.capabilities
     models = {}
@@ -46,10 +47,14 @@ def runtime_body(
             alias not in attestation.model_pins
             and alias not in (caps.model_limits or {})
             and alias not in (caps.allowed_models or [])
+            and alias not in (client_models or {})
         ):
             continue
-        slots = host.effective_max_concurrent_requests(alias)
-        context = host.effective_context_window(alias)
+        if client_models is not None and alias in client_models:
+            slots, context = client_models[alias]
+        else:
+            slots = host.effective_max_concurrent_requests(alias)
+            context = host.effective_context_window(alias)
         models[key] = {
             "identity": identity,
             "alias": alias,
