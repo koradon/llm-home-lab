@@ -36,12 +36,13 @@ logger = logging.getLogger(__name__)
 
 # Mirrors BACKEND_FACTORIES' keys (src/llm_home_lab/main.py) — extend when a new backend
 # factory is registered there.
-_KNOWN_BACKEND_TYPES = ["lmstudio", "llamaserver"]
+_KNOWN_BACKEND_TYPES = ["lmstudio", "llamaserver", "client"]
 
 # Each backend's own standard default port, offered as a base_url suggestion — never enforced.
 _DEFAULT_BASE_URLS = {
     "lmstudio": "http://localhost:1234",
     "llamaserver": "http://localhost:8080",
+    "client": "http://localhost:8081",
 }
 
 _BANNER_MESSAGES = {

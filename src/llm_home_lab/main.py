@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.base import ChatBackend
+from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.health.monitor import HealthMonitor
@@ -88,6 +89,16 @@ BACKEND_FACTORIES: Mapping[str, Callable[[HostCapabilities], ChatBackend]] = {
         write_timeout=float(os.environ.get("LLAMASERVER_WRITE_TIMEOUT", "60")),
         health_timeout=float(os.environ.get("LLAMASERVER_HEALTH_TIMEOUT", "10")),
         swap_mode=caps.swap_mode,
+    ),
+    "client": lambda caps: NodeClientBackend(
+        base_url=caps.base_url,
+        bearer_token=os.environ.get("LLM_HOME_LAB_NODE_TOKEN") or None,
+        timeout=_parse_gap_timeout(os.environ.get("NODE_CLIENT_TIMEOUT")),
+        max_retries=int(os.environ.get("NODE_CLIENT_MAX_RETRIES", "2")),
+        connect_timeout=float(os.environ.get("NODE_CLIENT_CONNECT_TIMEOUT", "10")),
+        pool_timeout=float(os.environ.get("NODE_CLIENT_POOL_TIMEOUT", "10")),
+        write_timeout=float(os.environ.get("NODE_CLIENT_WRITE_TIMEOUT", "60")),
+        health_timeout=float(os.environ.get("NODE_CLIENT_HEALTH_TIMEOUT", "10")),
     ),
 }
 
@@ -172,6 +183,7 @@ def create_default_app() -> FastAPI:
             )
         ),
         lease_settings=lease_settings_from_env(),
+        node_token=os.environ.get("LLM_HOME_LAB_NODE_TOKEN") or None,
     )
 
 

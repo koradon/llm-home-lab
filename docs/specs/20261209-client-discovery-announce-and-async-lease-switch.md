@@ -1,0 +1,44 @@
+# Client discovery, node announce, and async lease switch
+
+## Status
+
+accepted
+
+## Overview
+
+Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nodes managed by `llm-home-lab-client` (OpenAPI contract version `"1"`), while keeping `discovery: "static"` as the backwards-compatible default for all existing nodes.
+
+## Requirements
+
+1. **Backwards-compatible discovery mode**:
+   - `HostCapabilities.discovery` accepts `"static"` (default) and `"client"`.
+   - Existing SQLite rows lacking `"discovery"` load as `"static"`.
+   - `BACKEND_FACTORIES` registers `"client"` backed by `NodeClientBackend` using `LLM_HOME_LAB_NODE_TOKEN` for `Authorization: Bearer` headers.
+   - TUI backend selection includes `"client"` with default base URL `http://localhost:8081`.
+2. **Node announcement (`POST /v1/nodes/announce`)**:
+   - Validates the contract v1 `Announce` schema (`contract_version == "1"`, non-blank `node_id`, `http(s)://` `base_url`, `catalog_revision`, `reason`, no extra properties); rejects malformed bodies with `400`.
+   - Rejects missing or invalid Bearer tokens with `403` (`invalid_bearer`) when authentication or `node_token` is enabled.
+   - Upserts the node into SQLite (`discovery="client"`, `backend_type="client"`, preserving operator `position` and `model_limits`), immediately pulls `/v1/node/capabilities` and `/v1/node/status`, and returns `202 Accepted`.
+3. **Background polling, full slots, and passive telemetry**:
+   - Every 5 s poll tick calls `GET /v1/node/status` for client-backed nodes, and refreshes `GET /v1/node/capabilities` whenever `catalog_revision` changes or `catalog_stale` is true.
+   - Exposes all discovered `parallel` slots (`max_concurrent_requests` matches the active/default engine slot count; no client-side capping).
+   - Surfaces `memory_pressure` and `swap_used_mb` passively in `GET /v1/nodes` (`client_state`); never blocks routing or zeroes slots based on `memory_pressure`.
+   - Offline client nodes remain persisted in SQLite with `status: "offline"` and `catalog_stale: true`.
+4. **Servability-gated async lease switching**:
+   - Client-backed nodes can be leased for any discovered model (`hot` or `cold`) only when `weights_present` is `true`.
+   - `POST /v1/node-leases` initiates `POST /v1/node/switch` on the client node and returns `201` with `ready: false`, `state`, and `transition` while switching; a node refusal rolls back the gateway lease immediately and returns `409`.
+   - `POST /v1/node-leases/heartbeat` polls `/v1/node/status`, renews the node holder TTL when ready, and returns updated `ready`, `state`, and `transition`.
+   - `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` call `POST /v1/node/release` on the client node.
+   - `llm-home-lab-run` accepts `--switch-timeout-s` (default `1200`) and polls heartbeat with progress logging until `ready: true`, releasing the lease cleanly on switch error or timeout.
+5. **Safe `usage` token accounting**:
+   - Both streaming (`_stream_chunks`) and non-streaming (`collect_completion`) safely default missing or null `prompt_tokens` / `completion_tokens` to `0`.
+
+## Acceptance Scenarios
+
+See [features/20261209-client-discovery-announce-and-async-lease-switch.feature](features/20261209-client-discovery-announce-and-async-lease-switch.feature).
+
+## Related
+
+- ADR: [../adr/0020-client-discovery-announce-and-async-lease-switch.md](../adr/0020-client-discovery-announce-and-async-lease-switch.md)
+- [20261025-node-test-lease.md](20261025-node-test-lease.md)
+- [20261205-request-errors-and-autoload-servability.md](20261205-request-errors-and-autoload-servability.md)

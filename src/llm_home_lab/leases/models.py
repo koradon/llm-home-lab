@@ -51,6 +51,7 @@ class NodeLease:
     expires_at: datetime
     hard_expires_at: datetime
     created_at: datetime
+    requested_model: str | None = None
 
     def public_dict(self, *, include_token: bool, expiring_soon: bool) -> dict[str, object]:
         body: dict[str, object] = {
