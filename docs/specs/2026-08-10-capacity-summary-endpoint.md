@@ -63,6 +63,18 @@ the hosts `GET /v1/nodes` reports with `"status": "online"` must equal
 `total_max_concurrent_requests` from `GET /v1/capacity` — both derive from the same
 `_node_status` calls.
 
+**A model-filtered request counts the caller's own live lease.** A model-filtered
+`GET /v1/capacity?model=<name>` excludes any host held by a lease ([per-model
+limits](../adr/0015-per-model-node-limits.md), [node test lease](../adr/0013-node-test-lease.md))
+— except the one lease the caller itself presents. The caller names its lease the same way
+`POST /v1/chat/completions` does: the `X-LLM-Node-Lease` header, or the `/lease/{token}` path
+prefix `leases/path.py` rewrites for it (`rewrite_lease_path`). When that lease is live, the host
+it names is included in the sum — using `effective_max_concurrent_requests` for the model, like
+any other counted host — if it is online and the model is healthy on it; a host leased by anyone
+else still contributes nothing. This exists because a caller can hold the only host serving a
+model — the common case for a routed pilot checking its own leased specialist — and without this,
+`/v1/capacity?model=` would report `0` for a model it can serve right now.
+
 ## Acceptance scenarios (BDD)
 
 Keep scenarios in a sibling Gherkin file:
@@ -76,6 +88,10 @@ Keep scenarios in a sibling Gherkin file:
   — `GET /v1/nodes`, host registry, `_node_status`
 - Spec: [20260717-failover-and-health-policy](20260717-failover-and-health-policy.md) — the
   online/offline/unknown health model `_node_status` reports
+- ADR: [0013-node-test-lease](../adr/0013-node-test-lease.md) — node leasing, `X-LLM-Node-Lease`,
+  `lease_book.is_held`
+- Module: `src/llm_home_lab/leases/path.py` (`rewrite_lease_path`) — the `/lease/{token}` path
+  prefix a caller may use instead of the header
 - Consumer (cross-repo, not in this repository): `facts-service`'s Procrastinate curation worker,
   tracked at `tripper/facts-service/.plan/issues/20260810-curation-worker-autoscale-concurrency.md`
 - Issue: `.plan/milestones/m4-production-hardening-and-multi-node-operations/issues/20260810-add-capacity-summary-endpoint.md`

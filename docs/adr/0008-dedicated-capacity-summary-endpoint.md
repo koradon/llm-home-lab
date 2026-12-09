@@ -71,11 +71,14 @@ keeps "what counts as online capacity" in exactly one place: this orchestrator.
 
 ## Related
 
-- Spec: `docs/specs/2026-08-10-capacity-summary-endpoint.md`
+- Spec: `docs/specs/2026-08-10-capacity-summary-endpoint.md` — includes the own-lease counting
+  rule for a model-filtered request
 - ADR: [0004-persist-node-registry-no-auto-deregistration](0004-persist-node-registry-no-auto-deregistration.md)
   — registration permanence, why `status` (not registry membership) is the "online" signal
 - ADR: [0006-background-health-poller](0006-background-health-poller.md) — how `HealthMonitor` is
   kept fresh independent of any client, which `_node_status` reads from
+- ADR: [0013-node-test-lease](0013-node-test-lease.md) — node leasing; a model-filtered
+  `GET /v1/capacity?model=` excludes a leased host except for the lease the caller itself presents
 - Module: `src/llm_home_lab/api/app.py` (`_node_status`, `GET /v1/nodes`)
 - Consumer: `facts-service` repo's Procrastinate curation worker (cross-repo, not in this
   repository) — see its issue at
