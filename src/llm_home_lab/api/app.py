@@ -1166,7 +1166,7 @@ def create_app(
         }
 
     @app.get("/v1/capacity")
-    async def get_capacity(model: str | None = None) -> dict[str, int]:
+    async def get_capacity(http_request: Request, model: str | None = None) -> dict[str, int]:
         at = _health_now()
         if model is None:
             total = sum(
@@ -1176,26 +1176,43 @@ def create_app(
             )
             return {"total_max_concurrent_requests": total}
 
+        token = http_request.headers.get(LEASE_HEADER)
+
+        def _live_own_lease(now: datetime) -> NodeLease | None:
+            if not token:
+                return None
+            try:
+                return lease_book.require(token, now)
+            except (LeaseNotHeldError, LeaseEndedError):
+                return None
+
+        def _counts_for_caller(host_id: str, now: datetime, own_lease: NodeLease | None) -> bool:
+            if own_lease is not None and own_lease.host_id == host_id:
+                return True
+            return not lease_book.is_held(host_id, now)
+
         lease_at = _lease_now()
-        online_unleased = [
+        own_lease = _live_own_lease(lease_at)
+        online_eligible = [
             host
             for host in registry.hosts()
             if _node_status(host.host_id, at) == "online"
-            and not lease_book.is_held(host.host_id, lease_at)
+            and _counts_for_caller(host.host_id, lease_at, own_lease)
             and _is_host_model_healthy(host, model, at)
         ]
         capable, _budget_blocked = await _model_capable_hosts(
-            model, hosts=online_unleased, require_known=True
+            model, hosts=online_eligible, require_known=True
         )
         at = _health_now()
         lease_at = _lease_now()
+        own_lease = _live_own_lease(lease_at)
         current_hosts = registry.hosts()
         total = sum(
             host.effective_max_concurrent_requests(model)
             for host in capable
             if any(host is current for current in current_hosts)
             and _node_status(host.host_id, at) == "online"
-            and not lease_book.is_held(host.host_id, lease_at)
+            and _counts_for_caller(host.host_id, lease_at, own_lease)
             and _is_host_model_healthy(host, model, at)
         )
         return {"total_max_concurrent_requests": total}

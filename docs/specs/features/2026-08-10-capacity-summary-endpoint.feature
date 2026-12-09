@@ -24,3 +24,19 @@ Feature: Capacity summary endpoint
     When a client calls GET /v1/capacity
     Then the response has HTTP status 200
     And the response body reports total_max_concurrent_requests 5
+
+  Scenario: A model-filtered request excludes a host leased by someone else
+    Given a host "f" is registered with max_concurrent_requests 4, serves model "gemma", and is online
+    And a host "g" is registered with max_concurrent_requests 3, serves model "gemma", and is online
+    And host "g" is leased by "bea"
+    When a client calls GET /v1/capacity?model=gemma
+    Then the response has HTTP status 200
+    And the response body reports total_max_concurrent_requests 4
+
+  Scenario: A model-filtered request counts the caller's own live lease
+    Given a host "f" is registered with max_concurrent_requests 4, serves model "gemma", and is online
+    And a host "g" is registered with max_concurrent_requests 3, serves model "gemma", and is online
+    And host "g" is leased by "ada"
+    When a client holding ada's lease calls GET /v1/capacity?model=gemma
+    Then the response has HTTP status 200
+    And the response body reports total_max_concurrent_requests 7
