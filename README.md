@@ -411,8 +411,10 @@ it runs; register more hosts if you need to run many long generations at once.
 - `POST /v1/nodes/register`, `PATCH /v1/nodes/{host_id}`, `POST /v1/nodes/{host_id}/heartbeat`,
   `DELETE /v1/nodes/{host_id}`, `GET /v1/nodes` — manage model hosts.
 - `GET /v1/capacity` — configured node-level `max_concurrent_requests` summed across online hosts. Pass
-  `?model=<name>` to return the effective capacity for that model only, across online, unleased
-  hosts that can serve it.
+  `?model=<name>` to return the effective capacity for that model only, across online hosts that
+  can serve it and are not leased to another caller (a live lease you present via
+  `X-LLM-Node-Lease` or the `/lease/{token}` prefix counts its own host). Rules:
+  [docs/specs/2026-08-10-capacity-summary-endpoint.md](docs/specs/2026-08-10-capacity-summary-endpoint.md).
 - `GET /v1/activity` — recent completed, failed, or loading chat completions from an in-memory ring buffer
   (`limit`, optional `model`, `client`, `max_age_s`). Clients should set `X-Client` (for example
   `llm-ask`) so operators can tell workers apart.
