@@ -152,7 +152,7 @@ class NodeLeaseBook:
                 f"reserving {host.host_id} would leave {remaining} active "
                 f"node(s) in routing (minimum {self._settings.min_active_nodes})",
             )
-        return self._grant(host.host_id, holder, ceiling, now)
+        return self._grant(host.host_id, holder, ceiling, now, requested_model=model)
 
     def _reserve_any(
         self,
@@ -179,9 +179,17 @@ class NodeLeaseBook:
                 "no node can be reserved without leaving routing below the minimum of "
                 f"{self._settings.min_active_nodes} active node(s)",
             )
-        return self._grant(active_free[0].host_id, holder, ceiling, now)
+        return self._grant(active_free[0].host_id, holder, ceiling, now, requested_model=model)
 
-    def _grant(self, host_id: str, holder: str, ceiling: timedelta, now: datetime) -> NodeLease:
+    def _grant(
+        self,
+        host_id: str,
+        holder: str,
+        ceiling: timedelta,
+        now: datetime,
+        *,
+        requested_model: str | None = None,
+    ) -> NodeLease:
         hard_expires_at = now + ceiling
         lease = NodeLease(
             host_id=host_id,
@@ -190,6 +198,7 @@ class NodeLeaseBook:
             expires_at=min(now + self._settings.ttl, hard_expires_at),
             hard_expires_at=hard_expires_at,
             created_at=now,
+            requested_model=requested_model,
         )
         self._by_host[host_id] = lease
         self._by_token[lease.token] = lease

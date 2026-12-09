@@ -1,0 +1,487 @@
+"""Backend adapter for ``llm-home-lab-client`` node daemons (OpenAPI contract v1)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from llm_home_lab.api.models import ChatCompletionRequest
+from llm_home_lab.backends.base import (
+    BackendChunk,
+    BackendConnectionError,
+    BackendError,
+    BackendHealth,
+    BackendResponse,
+    BackendResponseError,
+    BackendTimeoutError,
+)
+from llm_home_lab.backends.http_stream import collect_completion, inference_response
+
+logger = logging.getLogger(__name__)
+
+CONTRACT_VERSION = "1"
+
+
+class NodeClientError(BackendError):
+    """A client-managed node refused or failed a control-plane operation."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class ClientModelEntry:
+    id: str
+    engine: str
+    engine_kind: str
+    presence: str
+    weights_present: bool
+    aliases: tuple[str, ...]
+    context_window: int
+    parallel: int
+    tool_calling: bool
+    estimated_ram_gb: float
+    ram_measured: bool
+
+    def matches(self, name: str) -> bool:
+        return self.id == name or name in self.aliases
+
+
+@dataclass(frozen=True)
+class ClientPolicy:
+    default_engine: str
+    default_model: str
+    default_holder_ttl_s: int
+    drain_timeout_s: int
+    warm_switch_timeout_s: int
+    cold_warmup_timeout_s: int
+
+
+@dataclass(frozen=True)
+class ClientCapabilitiesSnapshot:
+    contract_version: str
+    catalog_revision: str
+    node_id: str
+    hardware: dict[str, Any]
+    policy: ClientPolicy
+    models: tuple[ClientModelEntry, ...]
+
+    def find_model(self, name: str) -> ClientModelEntry | None:
+        for entry in self.models:
+            if entry.id == name:
+                return entry
+        for entry in self.models:
+            if name in entry.aliases:
+                return entry
+        return None
+
+    def find_engine_model(self, engine: str, model_id: str) -> ClientModelEntry | None:
+        for entry in self.models:
+            if entry.engine == engine and entry.id == model_id:
+                return entry
+        return None
+
+
+@dataclass(frozen=True)
+class ClientTransition:
+    stage: str
+    elapsed_s: float
+
+    def to_dict(self) -> dict[str, object]:
+        return {"stage": self.stage, "elapsed_s": self.elapsed_s}
+
+
+@dataclass(frozen=True)
+class ClientStatusSnapshot:
+    contract_version: str
+    catalog_revision: str
+    state: str
+    ready: bool
+    active_engine: str | None
+    active_model: str | None
+    engine_total_slots: int | None
+    lab_in_flight: int
+    foreign_in_flight: int
+    external_load: bool
+    memory_pressure: str
+    swap_used_mb: int
+    holder: str | None
+    holder_expires_at: str | None
+    transition: ClientTransition | None
+
+
+class NodeClientBackend:
+    """Talks to a single ``llm-home-lab-client`` node on its unified ``:8081`` port."""
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float | None,
+        *,
+        bearer_token: str | None = None,
+        max_retries: int = 2,
+        connect_timeout: float = 10.0,
+        health_timeout: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        pool_timeout: float = 10.0,
+        write_timeout: float = 60.0,
+    ) -> None:
+        self.backend_id = base_url
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._max_retries = max_retries
+        self.connect_timeout = connect_timeout
+        self.health_timeout = health_timeout
+        headers: dict[str, str] = {}
+        if bearer_token:
+            headers["Authorization"] = f"Bearer {bearer_token}"
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=headers,
+            timeout=httpx.Timeout(
+                timeout, connect=connect_timeout, pool=pool_timeout, write=write_timeout
+            ),
+            transport=transport,
+        )
+
+    async def check_health(self) -> BackendHealth:
+        try:
+            response = await self._client.get("/health", timeout=self.health_timeout)
+        except httpx.TransportError as exc:
+            return BackendHealth(healthy=False, detail=str(exc))
+        if response.status_code // 100 != 2:
+            return BackendHealth(
+                healthy=False, detail=f"status {response.status_code}: {response.text}"
+            )
+        return BackendHealth(healthy=True, detail="ok")
+
+    async def get_capabilities(self) -> ClientCapabilitiesSnapshot | None:
+        try:
+            response = await self._client.get("/v1/node/capabilities", timeout=self.health_timeout)
+        except httpx.TransportError:
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        return parse_capabilities(payload)
+
+    async def get_status(self) -> ClientStatusSnapshot | None:
+        try:
+            response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
+        except httpx.TransportError:
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        return parse_status(payload)
+
+    async def switch_model(
+        self,
+        *,
+        engine: str,
+        model: str,
+        holder: str,
+        ttl_s: int | None = None,
+        drain_timeout_s: int | None = None,
+        warmup_timeout_s: int | None = None,
+    ) -> tuple[int, ClientStatusSnapshot]:
+        body: dict[str, object] = {"engine": engine, "model": model, "holder": holder}
+        if ttl_s is not None:
+            body["ttl_s"] = ttl_s
+        if drain_timeout_s is not None:
+            body["drain_timeout_s"] = drain_timeout_s
+        if warmup_timeout_s is not None:
+            body["warmup_timeout_s"] = warmup_timeout_s
+        try:
+            response = await self._client.post(
+                "/v1/node/switch", json=body, timeout=self.health_timeout
+            )
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError(str(exc) or "node switch request timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError(str(exc)) from exc
+        if response.status_code not in (200, 202):
+            code, message = _extract_client_error(response)
+            raise NodeClientError(response.status_code, code, message)
+        parsed = _parse_json_status(response)
+        if parsed is None:
+            raise BackendError("node switch returned malformed status payload")
+        return response.status_code, parsed
+
+    async def release_holder(
+        self,
+        *,
+        holder: str,
+        force: bool = False,
+    ) -> tuple[int, ClientStatusSnapshot | None]:
+        body: dict[str, object] = {"holder": holder, "force": force}
+        try:
+            response = await self._client.post(
+                "/v1/node/release", json=body, timeout=self.health_timeout
+            )
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError(str(exc) or "node release request timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError(str(exc)) from exc
+        if response.status_code == 204:
+            return 204, None
+        if response.status_code == 202:
+            return 202, _parse_json_status(response)
+        code, message = _extract_client_error(response)
+        raise NodeClientError(response.status_code, code, message)
+
+    async def list_models(self) -> list[str] | None:
+        status = await self.get_status()
+        if status is None:
+            return None
+        if status.ready and status.active_model:
+            return [status.active_model]
+        return []
+
+    async def complete(self, request: ChatCompletionRequest) -> BackendResponse:
+        return await collect_completion(
+            self._stream_chunks(request),
+            model=request.model,
+            backend_id=self.backend_id,
+            logger=logger,
+        )
+
+    def stream(self, request: ChatCompletionRequest) -> AsyncIterator[BackendChunk]:
+        return self._stream_chunks(request)
+
+    async def _stream_chunks(self, request: ChatCompletionRequest) -> AsyncIterator[BackendChunk]:
+        payload = request.backend_payload({"stream"}) | {
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        attempts = self._max_retries + 1
+        last_error: httpx.TransportError | None = None
+
+        for _ in range(attempts):
+            received_any = False
+            try:
+                async with inference_response(self._client, payload) as response:
+                    if response.status_code // 100 != 2:
+                        body = await response.aread()
+                        raise BackendResponseError(
+                            response.status_code, body.decode(errors="replace")
+                        )
+
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line.removeprefix("data: ")
+                        if data == "[DONE]":
+                            return
+                        parsed = json.loads(data)
+                        choices = parsed.get("choices") or []
+                        raw_usage = parsed.get("usage")
+                        chunk_usage = _normalize_usage(raw_usage)
+
+                        if choices:
+                            choice = choices[0]
+                            received_any = True
+                            delta = choice.get("delta") or {}
+                            yield BackendChunk(
+                                content=delta.get("content") or "",
+                                finish_reason=choice.get("finish_reason"),
+                                usage=chunk_usage,
+                                tool_calls=delta.get("tool_calls"),
+                            )
+                        elif chunk_usage is not None:
+                            received_any = True
+                            yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
+                return
+            except httpx.TimeoutException as exc:
+                logger.error("backend %s request timed out: %s", self.backend_id, exc)
+                raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
+            except httpx.TransportError as exc:
+                if received_any:
+                    logger.error(
+                        "backend %s connection failed mid-stream: %s", self.backend_id, exc
+                    )
+                    raise BackendConnectionError(str(exc)) from exc
+                last_error = exc
+                continue
+
+        logger.error(
+            "backend %s unreachable after %d attempts: %s", self.backend_id, attempts, last_error
+        )
+        raise BackendConnectionError(str(last_error)) from last_error
+
+
+def _int_or_zero(value: object) -> int:
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _normalize_usage(raw: object) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "prompt_tokens": _int_or_zero(raw.get("prompt_tokens")),
+        "completion_tokens": _int_or_zero(raw.get("completion_tokens")),
+    }
+
+
+def _extract_client_error(response: httpx.Response) -> tuple[str, str]:
+    try:
+        payload = response.json()
+    except ValueError:
+        return f"http_{response.status_code}", response.text or f"HTTP {response.status_code}"
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            code = err.get("code")
+            message = err.get("message")
+            if isinstance(code, str) and isinstance(message, str):
+                return code, message
+    return f"http_{response.status_code}", response.text or f"HTTP {response.status_code}"
+
+
+def _parse_json_status(response: httpx.Response) -> ClientStatusSnapshot | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    return parse_status(payload)
+
+
+def parse_capabilities(payload: object) -> ClientCapabilitiesSnapshot | None:
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("contract_version") != CONTRACT_VERSION:
+        return None
+    catalog_revision = payload.get("catalog_revision")
+    node_id = payload.get("node_id")
+    hardware = payload.get("hardware")
+    raw_policy = payload.get("policy")
+    raw_engines = payload.get("engines")
+    if (
+        not isinstance(catalog_revision, str)
+        or not isinstance(node_id, str)
+        or not isinstance(hardware, dict)
+        or not isinstance(raw_policy, dict)
+        or not isinstance(raw_engines, list)
+    ):
+        return None
+
+    try:
+        policy = ClientPolicy(
+            default_engine=str(raw_policy["default_engine"]),
+            default_model=str(raw_policy["default_model"]),
+            default_holder_ttl_s=int(raw_policy["default_holder_ttl_s"]),
+            drain_timeout_s=int(raw_policy["drain_timeout_s"]),
+            warm_switch_timeout_s=int(raw_policy["warm_switch_timeout_s"]),
+            cold_warmup_timeout_s=int(raw_policy["cold_warmup_timeout_s"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    models: list[ClientModelEntry] = []
+    for engine_obj in raw_engines:
+        if not isinstance(engine_obj, dict):
+            continue
+        engine_name = engine_obj.get("name")
+        engine_kind = engine_obj.get("kind")
+        raw_models = engine_obj.get("models")
+        if (
+            not isinstance(engine_name, str)
+            or not isinstance(engine_kind, str)
+            or not isinstance(raw_models, list)
+        ):
+            continue
+        for item in raw_models:
+            if not isinstance(item, dict):
+                continue
+            try:
+                raw_aliases = item.get("aliases", [])
+                aliases = (
+                    tuple(str(a) for a in raw_aliases if isinstance(a, str))
+                    if isinstance(raw_aliases, list)
+                    else ()
+                )
+                models.append(
+                    ClientModelEntry(
+                        id=str(item["id"]),
+                        engine=engine_name,
+                        engine_kind=engine_kind,
+                        presence=str(item["presence"]),
+                        weights_present=bool(item["weights_present"]),
+                        aliases=aliases,
+                        context_window=int(item["context_window"]),
+                        parallel=int(item["parallel"]),
+                        tool_calling=bool(item["tool_calling"]),
+                        estimated_ram_gb=float(item["estimated_ram_gb"]),
+                        ram_measured=bool(item["ram_measured"]),
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    return ClientCapabilitiesSnapshot(
+        contract_version=CONTRACT_VERSION,
+        catalog_revision=catalog_revision,
+        node_id=node_id,
+        hardware=dict(hardware),
+        policy=policy,
+        models=tuple(models),
+    )
+
+
+def parse_status(payload: object) -> ClientStatusSnapshot | None:
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("contract_version") != CONTRACT_VERSION:
+        return None
+    try:
+        raw_transition = payload.get("transition")
+        transition: ClientTransition | None = None
+        if isinstance(raw_transition, dict):
+            stage = raw_transition.get("stage")
+            elapsed = raw_transition.get("elapsed_s")
+            if isinstance(stage, str) and isinstance(elapsed, int | float):
+                transition = ClientTransition(stage=stage, elapsed_s=float(elapsed))
+
+        raw_slots = payload.get("engine_total_slots")
+        slots = (
+            int(raw_slots)
+            if isinstance(raw_slots, int) and not isinstance(raw_slots, bool)
+            else None
+        )
+        active_engine = payload.get("active_engine")
+        active_model = payload.get("active_model")
+        holder = payload.get("holder")
+        holder_expires_at = payload.get("holder_expires_at")
+        return ClientStatusSnapshot(
+            contract_version=CONTRACT_VERSION,
+            catalog_revision=str(payload["catalog_revision"]),
+            state=str(payload["state"]),
+            ready=bool(payload["ready"]),
+            active_engine=active_engine if isinstance(active_engine, str) else None,
+            active_model=active_model if isinstance(active_model, str) else None,
+            engine_total_slots=slots,
+            lab_in_flight=int(payload["lab_in_flight"]),
+            foreign_in_flight=int(payload["foreign_in_flight"]),
+            external_load=bool(payload["external_load"]),
+            memory_pressure=str(payload["memory_pressure"]),
+            swap_used_mb=int(payload["swap_used_mb"]),
+            holder=holder if isinstance(holder, str) else None,
+            holder_expires_at=holder_expires_at if isinstance(holder_expires_at, str) else None,
+            transition=transition,
+        )
+    except (KeyError, TypeError, ValueError):
+        return None

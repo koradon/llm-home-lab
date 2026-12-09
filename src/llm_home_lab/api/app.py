@@ -1,17 +1,20 @@
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.types import Receive
 
 from llm_home_lab.api.e4 import E4_ALIASES, gateway_build, runtime_body
@@ -25,6 +28,11 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
     ChatBackend,
     RouterModelState,
+)
+from llm_home_lab.backends.client import (
+    ClientCapabilitiesSnapshot,
+    ClientModelEntry,
+    ClientStatusSnapshot,
 )
 from llm_home_lab.backends.http_stream import closing_chunks
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
@@ -53,6 +61,7 @@ from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.external_load import ExternalLoadProbe, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import (
+    DiscoveryMode,
     HostCapabilities,
     HostCapacity,
     HostInfo,
@@ -100,6 +109,35 @@ class ModelLimitsPayload(BaseModel):
     autoload: bool = False
 
 
+_ANNOUNCE_URL_RE = re.compile(
+    r"^https?://[A-Za-z0-9.-]+(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|0))?(/\S*)?\Z"
+)
+
+
+class NodeAnnounceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contract_version: Literal["1"]
+    node_id: str = Field(min_length=1, pattern=r"\S")
+    base_url: str
+    catalog_revision: str
+    reason: str
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        if not _ANNOUNCE_URL_RE.match(value):
+            raise ValueError("base_url must be a valid http(s) URL")
+        return value
+
+
+@dataclass
+class _ClientNodeState:
+    capabilities: ClientCapabilitiesSnapshot | None = None
+    status: ClientStatusSnapshot | None = None
+    catalog_stale: bool = True
+
+
 class NodeRegistrationRequest(BaseModel):
     host_id: str
     backend_type: str
@@ -113,6 +151,7 @@ class NodeRegistrationRequest(BaseModel):
     position: int | None = None
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode = "none"
+    discovery: DiscoveryMode = "static"
 
 
 class NodeLeaseCreateRequest(BaseModel):
@@ -138,6 +177,7 @@ class NodeUpdateRequest(BaseModel):
     position: int | None = None
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode | None = None
+    discovery: DiscoveryMode | None = None
 
 
 _NODE_CAPABILITY_FIELDS = {
@@ -151,6 +191,7 @@ _NODE_CAPABILITY_FIELDS = {
     "position",
     "model_limits",
     "swap_mode",
+    "discovery",
 }
 _NODE_CAPACITY_FIELDS = {"max_concurrent_requests"}
 
@@ -205,6 +246,7 @@ def create_app(
     lease_settings: LeaseSettings | None = None,
     lease_clock: Callable[[], datetime] | None = None,
     health_clock: Callable[[], datetime] | None = None,
+    node_token: str | None = None,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -248,10 +290,182 @@ def create_app(
             del external_loads[stale_id]
         for stale_id in set(router_models) - live_ids:
             del router_models[stale_id]
+        for stale_id in set(client_states) - live_ids:
+            del client_states[stale_id]
         router_models_available.intersection_update(live_ids)
 
     router_models: dict[str, list[RouterModelState]] = {}
     router_models_available: set[str] = set()
+    client_states: dict[str, _ClientNodeState] = {}
+
+    def _is_client_host(host: HostInfo) -> bool:
+        return host.capabilities.discovery == "client" or host.capabilities.backend_type == "client"
+
+    def _client_model_entry(host: HostInfo, model: str) -> ClientModelEntry | None:
+        state = client_states.get(host.host_id)
+        if state is None or state.capabilities is None:
+            return None
+        return state.capabilities.find_model(model)
+
+    def _apply_client_capabilities(
+        host_id: str,
+        capabilities: ClientCapabilitiesSnapshot,
+        status: ClientStatusSnapshot | None,
+        at: datetime,
+    ) -> HostInfo:
+        existing = registry.get(host_id)
+        active_entry: ClientModelEntry | None = None
+        if status is not None and status.active_engine and status.active_model:
+            active_entry = capabilities.find_engine_model(status.active_engine, status.active_model)
+        if active_entry is None:
+            active_entry = capabilities.find_engine_model(
+                capabilities.policy.default_engine, capabilities.policy.default_model
+            )
+        if active_entry is None and capabilities.models:
+            active_entry = capabilities.models[0]
+
+        slots = existing.capacity.max_concurrent_requests
+        if status is not None and status.engine_total_slots and status.engine_total_slots > 0:
+            slots = status.engine_total_slots
+        elif active_entry is not None and active_entry.parallel > 0:
+            slots = active_entry.parallel
+
+        context_window = existing.capabilities.context_window
+        if active_entry is not None and active_entry.context_window > 0:
+            context_window = active_entry.context_window
+        elif capabilities.models:
+            context_window = max(m.context_window for m in capabilities.models)
+
+        aliases = {m.id: list(m.aliases) for m in capabilities.models if m.aliases}
+        new_caps = replace(
+            existing.capabilities,
+            context_window=context_window,
+            model_aliases=aliases or None,
+            discovery="client",
+        )
+        new_capacity = HostCapacity(max_concurrent_requests=max(1, slots))
+        if existing.capabilities == new_caps and existing.capacity == new_capacity:
+            registry.heartbeat(host_id, at=at)
+        else:
+            registry.register(host_id, new_caps, new_capacity, at=at)
+        return registry.get(host_id)
+
+    async def _sync_client_host(
+        host: HostInfo, *, force_capabilities: bool = False
+    ) -> dict[str, object]:
+        backend = _backend_for(host.host_id, host.capabilities)
+        get_status = getattr(backend, "get_status", None)
+        get_capabilities = getattr(backend, "get_capabilities", None)
+        if get_status is None or get_capabilities is None:
+            health = await backend.check_health()
+            now = _health_now()
+            health_monitor.record_probe(host.host_id, health.healthy, now)
+            return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
+
+        state = client_states.setdefault(host.host_id, _ClientNodeState())
+        status: ClientStatusSnapshot | None = await get_status()
+        now = _health_now()
+        if status is None:
+            state.catalog_stale = True
+            health_monitor.record_probe(host.host_id, False, now)
+            external_loads[host.host_id] = ExternalLoadStatus(
+                available=False, status=None, queued=None, checked_at=now
+            )
+            return {"id": host.host_id, "healthy": False, "detail": "client status unreachable"}
+
+        state.status = status
+        needs_caps = (
+            force_capabilities
+            or state.capabilities is None
+            or state.catalog_stale
+            or state.capabilities.catalog_revision != status.catalog_revision
+        )
+        if needs_caps:
+            caps: ClientCapabilitiesSnapshot | None = await get_capabilities()
+            if caps is not None:
+                state.capabilities = caps
+                state.catalog_stale = False
+            else:
+                state.catalog_stale = True
+
+        if state.capabilities is not None:
+            _apply_client_capabilities(host.host_id, state.capabilities, status, now)
+        else:
+            registry.heartbeat(host.host_id, at=now)
+
+        external_loads[host.host_id] = ExternalLoadStatus(
+            available=True,
+            status="busy" if status.external_load else "idle",
+            queued=status.foreign_in_flight,
+            checked_at=now,
+            total_slots=status.engine_total_slots,
+            busy_slots=status.lab_in_flight + status.foreign_in_flight,
+        )
+        health_monitor.record_probe(host.host_id, status.ready, now)
+        return {"id": host.host_id, "healthy": status.ready, "detail": status.state}
+
+    def _serialize_client_models(host: HostInfo, at: datetime) -> list[dict[str, object]] | None:
+        state = client_states.get(host.host_id)
+        if state is None or state.capabilities is None:
+            return None
+        active_engine = state.status.active_engine if state.status is not None else None
+        active_model = state.status.active_model if state.status is not None else None
+        items: list[dict[str, object]] = []
+        for entry in state.capabilities.models:
+            is_active = active_engine == entry.engine and active_model == entry.id
+            presence = "hot" if is_active else entry.presence
+            items.append(
+                {
+                    "id": entry.id,
+                    "engine": entry.engine,
+                    "presence": presence,
+                    "weights_present": entry.weights_present,
+                    "aliases": list(entry.aliases),
+                    "context_window": entry.context_window,
+                    "parallel": entry.parallel,
+                    "tool_calling": entry.tool_calling,
+                    "estimated_ram_gb": entry.estimated_ram_gb,
+                    "ram_measured": entry.ram_measured,
+                    "state": "loaded" if is_active else "unloaded",
+                    "healthy": _is_host_model_healthy(host, entry.id, at),
+                    "in_flight": host.in_flight_by_model.get(entry.id, 0),
+                    "max_concurrent_requests": host.effective_max_concurrent_requests(entry.id),
+                    "throughput": _model_throughput_dict(host, entry.id, at),
+                }
+            )
+        return items
+
+    def _serialize_client_state(host: HostInfo) -> dict[str, object] | None:
+        if not _is_client_host(host):
+            return None
+        state = client_states.get(host.host_id)
+        if state is None:
+            return {"catalog_stale": True}
+        status = state.status
+        return {
+            "catalog_revision": (
+                status.catalog_revision
+                if status is not None
+                else (state.capabilities.catalog_revision if state.capabilities else None)
+            ),
+            "catalog_stale": state.catalog_stale,
+            "state": status.state if status is not None else "unknown",
+            "ready": status.ready if status is not None else False,
+            "active_engine": status.active_engine if status is not None else None,
+            "active_model": status.active_model if status is not None else None,
+            "engine_total_slots": status.engine_total_slots if status is not None else None,
+            "lab_in_flight": status.lab_in_flight if status is not None else 0,
+            "foreign_in_flight": status.foreign_in_flight if status is not None else 0,
+            "memory_pressure": status.memory_pressure if status is not None else "normal",
+            "swap_used_mb": status.swap_used_mb if status is not None else 0,
+            "holder": status.holder if status is not None else None,
+            "holder_expires_at": status.holder_expires_at if status is not None else None,
+            "transition": (
+                status.transition.to_dict()
+                if status is not None and status.transition is not None
+                else None
+            ),
+        }
 
     def _router_model_map(host_id: str) -> dict[str, RouterModelState]:
         return {entry.id: entry for entry in router_models.get(host_id, ())}
@@ -300,6 +514,8 @@ def create_app(
         }
 
     def _serialize_node_models(host: HostInfo, at: datetime) -> list[dict[str, object]] | None:
+        if _is_client_host(host):
+            return _serialize_client_models(host, at)
         if host.capabilities.swap_mode != "router" or host.host_id not in router_models_available:
             return None
         seen: set[str] = set()
@@ -415,6 +631,29 @@ def create_app(
         observed = {} if observations is None else observations
 
         async def discover(host: HostInfo) -> tuple[HostInfo | None, bool]:
+            if _is_client_host(host):
+                state = client_states.get(host.host_id)
+                if state is None or state.status is None:
+                    await _sync_client_host(host)
+                    state = client_states.get(host.host_id)
+                current = next((h for h in registry.hosts() if h.host_id == host.host_id), None)
+                if current is None or state is None or state.status is None:
+                    return None, False
+                allowed = current.capabilities.allowed_models
+                if allowed is not None and model not in allowed:
+                    return None, False
+                if not state.status.ready or not state.status.active_model:
+                    return None, False
+                entry = (
+                    state.capabilities.find_model(model) if state.capabilities is not None else None
+                )
+                if entry is not None:
+                    if not entry.weights_present:
+                        return None, False
+                    if entry.id == state.status.active_model:
+                        return current, False
+                    return None, False
+                return (current if state.status.active_model == model else None), False
             epoch = host.router_inventory_epoch
             conflicting_work = _router_has_conflicting_work(host, model)
             loaded = None
@@ -585,12 +824,26 @@ def create_app(
         return candidates
 
     async def _reservable_hosts(model: str | None) -> list[ReservableHost]:
+        static_hosts = [host for host in registry.hosts() if not _is_client_host(host)]
+        client_hosts = [host for host in registry.hosts() if _is_client_host(host)]
         capable_ids: set[str] | None
         if model is None:
             capable_ids = None
         else:
-            capable, _budget_blocked = await _model_capable_hosts(model)
+            capable, _budget_blocked = await _model_capable_hosts(model, hosts=static_hosts)
             capable_ids = {host.host_id for host in capable}
+            for host in client_hosts:
+                state = client_states.get(host.host_id)
+                if state is None or state.capabilities is None:
+                    await _sync_client_host(host, force_capabilities=True)
+                    state = client_states.get(host.host_id)
+                entry = (
+                    state.capabilities.find_model(model)
+                    if state is not None and state.capabilities is not None
+                    else None
+                )
+                if entry is not None and entry.weights_present:
+                    capable_ids.add(host.host_id)
         now = _lease_now()
         return [
             ReservableHost(
@@ -714,6 +967,8 @@ def create_app(
                     health_monitor.release_model_trial(host.host_id, entry.id)
 
     async def _probe_one_host(host: HostInfo) -> dict[str, object]:
+        if _is_client_host(host):
+            return await _sync_client_host(host)
         backend = _backend_for(host.host_id, host.capabilities)
         health = await backend.check_health()
         now = _health_now()
@@ -836,11 +1091,50 @@ def create_app(
     async def enforce_auth(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        path = request.url.path
+        if path == "/v1/nodes/announce" and (auth_enabled or node_token is not None):
+            auth_header = request.headers.get("authorization", "")
+            token = (
+                auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else None
+            )
+            node_ok = (
+                token is not None
+                and node_token is not None
+                and hmac.compare_digest(token.encode(), node_token.encode())
+            )
+            if node_ok:
+                audit_logger.info(
+                    "client_id=%s method=%s path=%s outcome=%s reason=%s",
+                    "node-client",
+                    request.method,
+                    path,
+                    "allowed",
+                    "ok",
+                )
+                return await call_next(request)
+            if key_store is not None and token is not None:
+                identity = key_store.authenticate(token, datetime.now(UTC))
+                if identity is not None and key_store.is_authorized(identity, path):
+                    audit_logger.info(
+                        "client_id=%s method=%s path=%s outcome=%s reason=%s",
+                        identity.client_id,
+                        request.method,
+                        path,
+                        "allowed",
+                        "ok",
+                    )
+                    return await call_next(request)
+            return _error_response(
+                403,
+                "missing or invalid bearer token",
+                "invalid_request_error",
+                "invalid_bearer",
+            )
+
         if not auth_enabled:
             return await call_next(request)
         assert key_store is not None  # enforced by the create_app entry check above
 
-        path = request.url.path
         if path in AUTH_EXEMPT_PATHS:
             return await call_next(request)
 
@@ -969,6 +1263,7 @@ def create_app(
                 position=payload.position,
                 model_limits=_to_model_limits(payload.model_limits),
                 swap_mode=payload.swap_mode,
+                discovery=payload.discovery,
             ),
             HostCapacity(max_concurrent_requests=payload.max_concurrent_requests),
             at=datetime.now(UTC),
@@ -977,6 +1272,41 @@ def create_app(
             router_models.pop(payload.host_id, None)
             router_models_available.discard(payload.host_id)
         return {"status": "registered"}
+
+    @app.post("/v1/nodes/announce", status_code=202)
+    async def announce_node(payload: NodeAnnounceRequest) -> dict[str, str]:
+        now = datetime.now(UTC)
+        try:
+            existing = registry.get(payload.node_id)
+        except HostNotRegisteredError:
+            existing = None
+
+        capabilities = (
+            replace(
+                existing.capabilities,
+                backend_type="client",
+                base_url=payload.base_url,
+                discovery="client",
+            )
+            if existing is not None
+            else HostCapabilities(
+                backend_type="client",
+                context_window=4096,
+                base_url=payload.base_url,
+                discovery="client",
+            )
+        )
+        capacity = (
+            existing.capacity if existing is not None else HostCapacity(max_concurrent_requests=1)
+        )
+        registry.register(payload.node_id, capabilities, capacity, at=now)
+        host = registry.get(payload.node_id)
+        await _sync_client_host(host, force_capabilities=True)
+        return {
+            "status": "accepted",
+            "node_id": payload.node_id,
+            "catalog_revision": payload.catalog_revision,
+        }
 
     @app.patch("/v1/nodes/{host_id:path}")
     async def update_node(host_id: str, payload: NodeUpdateRequest) -> dict[str, str]:
@@ -1007,12 +1337,48 @@ def create_app(
         _prune_backend_cache()
         return {"status": "deregistered"}
 
-    def _lease_body(lease: NodeLease, now: datetime, *, include_token: bool) -> dict[str, object]:
+    def _lease_body(
+        lease: NodeLease,
+        now: datetime,
+        *,
+        include_token: bool,
+        ready: bool = True,
+        state: str | None = None,
+        transition: dict[str, object] | None = None,
+    ) -> dict[str, object]:
         remaining = min(lease.expires_at, lease.hard_expires_at) - now
-        return lease.public_dict(
+        body = lease.public_dict(
             include_token=include_token,
             expiring_soon=remaining <= lease_book.settings.expiring_soon,
         )
+        body["ready"] = ready
+        if state is not None:
+            body["state"] = state
+        if transition is not None:
+            body["transition"] = transition
+        return body
+
+    def _resolve_client_switch_target(
+        host: HostInfo, requested_model: str | None
+    ) -> tuple[str, str] | None:
+        state = client_states.get(host.host_id)
+        if state is not None and state.capabilities is not None:
+            if requested_model is not None:
+                entry = state.capabilities.find_model(requested_model)
+                if entry is not None:
+                    return entry.engine, entry.id
+                return None
+            if (
+                state.status is not None
+                and state.status.active_engine
+                and state.status.active_model
+            ):
+                return state.status.active_engine, state.status.active_model
+            return state.capabilities.policy.default_engine, state.capabilities.policy.default_model
+        if state is not None and state.status is not None:
+            if state.status.active_engine and state.status.active_model:
+                return state.status.active_engine, state.status.active_model
+        return None
 
     @app.post("/v1/node-leases", status_code=201)
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
@@ -1027,22 +1393,130 @@ def create_app(
             ceiling=ceiling,
             now=now,
         )
-        return _lease_body(lease, now, include_token=True)
+        host = registry.get(lease.host_id)
+        if not _is_client_host(host):
+            return _lease_body(lease, now, include_token=True, ready=True)
+
+        target = _resolve_client_switch_target(host, payload.model)
+        if target is None:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(
+                f"{host.host_id} has no servable model matching {payload.model!r}"
+            )
+        engine, model_id = target
+        backend = _backend_for(host.host_id, host.capabilities)
+        switch_fn = getattr(backend, "switch_model", None)
+        if switch_fn is None:
+            return _lease_body(lease, now, include_token=True, ready=True)
+        ttl_s = max(1, int(lease_book.settings.ttl.total_seconds()))
+        try:
+            _, client_status = await switch_fn(
+                engine=engine, model=model_id, holder=lease.holder, ttl_s=ttl_s
+            )
+        except BackendError as exc:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(f"node switch refused on {host.host_id}: {exc}") from exc
+
+        node_state = client_states.setdefault(host.host_id, _ClientNodeState())
+        node_state.status = client_status
+        health_monitor.record_probe(host.host_id, client_status.ready, _health_now())
+        is_ready = client_status.ready and client_status.active_model == model_id
+        if is_ready and node_state.capabilities is not None:
+            _apply_client_capabilities(host.host_id, node_state.capabilities, client_status, now)
+        return _lease_body(
+            lease,
+            now,
+            include_token=True,
+            ready=is_ready,
+            state=client_status.state,
+            transition=client_status.transition.to_dict() if client_status.transition else None,
+        )
 
     @app.post("/v1/node-leases/heartbeat")
     async def heartbeat_node_lease(http_request: Request) -> dict[str, object]:
         now = _lease_now()
         lease = lease_book.heartbeat(http_request.headers.get(LEASE_HEADER, ""), now)
-        return _lease_body(lease, now, include_token=False)
+        try:
+            host = registry.get(lease.host_id)
+        except HostNotRegisteredError:
+            return _lease_body(lease, now, include_token=False, ready=True)
+        if not _is_client_host(host):
+            return _lease_body(lease, now, include_token=False, ready=True)
+
+        backend = _backend_for(host.host_id, host.capabilities)
+        get_status = getattr(backend, "get_status", None)
+        if get_status is None:
+            return _lease_body(lease, now, include_token=False, ready=True)
+        client_status: ClientStatusSnapshot | None = await get_status()
+        if client_status is None:
+            return _lease_body(lease, now, include_token=False, ready=False, state="unreachable")
+        node_state = client_states.setdefault(host.host_id, _ClientNodeState())
+        node_state.status = client_status
+        target = _resolve_client_switch_target(host, lease.requested_model)
+        target_model = target[1] if target is not None else lease.requested_model
+        is_ready = client_status.ready and (
+            target_model is None or client_status.active_model == target_model
+        )
+        if is_ready:
+            health_monitor.record_probe(host.host_id, True, _health_now())
+            if node_state.capabilities is not None:
+                _apply_client_capabilities(
+                    host.host_id, node_state.capabilities, client_status, now
+                )
+            switch_fn = getattr(backend, "switch_model", None)
+            if (
+                switch_fn is not None
+                and client_status.active_engine
+                and client_status.active_model
+                and client_status.holder == lease.holder
+            ):
+                ttl_s = max(1, int(lease_book.settings.ttl.total_seconds()))
+                try:
+                    _, renewed = await switch_fn(
+                        engine=client_status.active_engine,
+                        model=client_status.active_model,
+                        holder=lease.holder,
+                        ttl_s=ttl_s,
+                    )
+                    node_state.status = renewed
+                    client_status = renewed
+                except BackendError as exc:
+                    health_logger.warning("client TTL renewal failed on %s: %s", host.host_id, exc)
+        return _lease_body(
+            lease,
+            now,
+            include_token=False,
+            ready=is_ready,
+            state=client_status.state,
+            transition=client_status.transition.to_dict() if client_status.transition else None,
+        )
+
+    async def _release_client_holder(host_id: str, holder: str, *, force: bool) -> None:
+        try:
+            host = registry.get(host_id)
+        except HostNotRegisteredError:
+            return
+        if not _is_client_host(host):
+            return
+        backend = _backend_for(host.host_id, host.capabilities)
+        release_fn = getattr(backend, "release_holder", None)
+        if release_fn is None:
+            return
+        try:
+            await release_fn(holder=holder, force=force)
+        except BackendError as exc:
+            health_logger.warning("client holder release failed on %s: %s", host_id, exc)
 
     @app.delete("/v1/node-leases")
     async def release_node_lease(http_request: Request) -> dict[str, str]:
-        lease_book.release(http_request.headers.get(LEASE_HEADER, ""), _lease_now())
+        lease = lease_book.release(http_request.headers.get(LEASE_HEADER, ""), _lease_now())
+        await _release_client_holder(lease.host_id, lease.holder, force=False)
         return {"status": "released"}
 
     @app.post("/v1/node-leases/force-release")
     async def force_release_node_lease(payload: NodeLeaseForceReleaseRequest) -> dict[str, str]:
-        lease_book.force_release(payload.host_id, _lease_now())
+        lease = lease_book.force_release(payload.host_id, _lease_now())
+        await _release_client_holder(lease.host_id, lease.holder, force=True)
         return {"status": "force_released"}
 
     def _e4_leased_host(token: str) -> HostInfo:
@@ -1134,6 +1608,8 @@ def create_app(
                     "model_aliases": host.capabilities.model_aliases,
                     "model_limits": _serialize_model_limits(host.capabilities.model_limits),
                     "swap_mode": host.capabilities.swap_mode,
+                    "discovery": host.capabilities.discovery,
+                    "client_state": _serialize_client_state(host),
                     "models": _serialize_node_models(host, at),
                     "position": host.capabilities.position,
                     "max_concurrent_requests": host.capacity.max_concurrent_requests,
@@ -1366,6 +1842,18 @@ def create_app(
                     raise ModelLoadingError(
                         f"model {request.model!r} is currently loading; retry shortly"
                     )
+                for ph in pinned_hosts:
+                    if _is_client_host(ph):
+                        cstate = client_states.get(ph.host_id)
+                        if (
+                            cstate is not None
+                            and cstate.status is not None
+                            and cstate.status.state in ("draining", "switching", "releasing")
+                        ):
+                            raise ModelLoadingError(
+                                f"model {request.model!r} is switching on {ph.host_id}; "
+                                "retry shortly"
+                            )
                 raise ModelNotAvailableError(
                     f"leased node {pinned.host_id!r} does not serve model {request.model!r}"
                 )
@@ -1876,15 +2364,17 @@ async def _stream_chunks(
             saw_content, saw_tool_calls, last_finish_reason
         )
         if usage is not None:
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+            completion_tokens = int(usage.get("completion_tokens") or 0)
             metrics_registry.record_token_usage(
-                backend_id, usage["prompt_tokens"], usage["completion_tokens"], datetime.now(UTC)
+                backend_id, prompt_tokens, completion_tokens, datetime.now(UTC)
             )
             if is_healthy_completion:
                 metrics_registry.record_host_completion(
                     backend_id,
                     stream_latency_ms,
-                    usage["prompt_tokens"],
-                    usage["completion_tokens"],
+                    prompt_tokens,
+                    completion_tokens,
                     datetime.now(UTC),
                     model=request.model,
                 )

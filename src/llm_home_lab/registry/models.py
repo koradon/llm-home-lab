@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 SwapMode = Literal["none", "router"]
+DiscoveryMode = Literal["static", "client"]
 
 
 @dataclass
@@ -36,12 +37,17 @@ class HostCapabilities:
     position: int | None = None
     model_limits: dict[str, ModelLimits] | None = None
     swap_mode: SwapMode = "none"
+    discovery: DiscoveryMode = "static"
 
     def __post_init__(self) -> None:
         if self.swap_mode is None:
             self.swap_mode = "none"
         if self.swap_mode not in ("none", "router"):
             raise ValueError(f"unsupported swap_mode: {self.swap_mode!r}")
+        if self.discovery is None:
+            self.discovery = "static"
+        if self.discovery not in ("static", "client"):
+            raise ValueError(f"unsupported discovery: {self.discovery!r}")
         if self.model_limits is not None:
             self.model_limits = {
                 model: limits if isinstance(limits, ModelLimits) else ModelLimits(**limits)
@@ -96,6 +102,7 @@ class HostNotRegisteredError(Exception):
 
 
 __all__ = [
+    "DiscoveryMode",
     "HostCapabilities",
     "HostCapacity",
     "HostInfo",

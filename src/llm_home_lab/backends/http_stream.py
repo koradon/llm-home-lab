@@ -58,8 +58,8 @@ async def collect_completion(
         model=model,
         content="".join(content_parts) if content_parts or not tool_calls else None,
         finish_reason=finish_reason,
-        prompt_tokens=usage["prompt_tokens"],
-        completion_tokens=usage["completion_tokens"],
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
         tool_calls=[tool_calls[index] for index in sorted(tool_calls)] or None,
     )
 

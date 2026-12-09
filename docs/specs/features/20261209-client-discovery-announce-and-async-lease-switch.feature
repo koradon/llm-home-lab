@@ -1,0 +1,32 @@
+Feature: Client-backed node discovery, announce, and async lease switch
+
+  Scenario: Existing static nodes keep discovery static without migration
+    Given a legacy host row persisted in SQLite without a discovery field
+    When the gateway loads hosts from SQLite
+    Then the host loads with discovery set to "static"
+
+  Scenario: Client node announces itself and exposes full engine slots with passive memory pressure
+    Given a gateway configured with a shared node bearer token
+    And a client-backed node serving gemma-4-e4b with 8 parallel slots and critical memory pressure
+    When the node posts a valid contract v1 payload to POST /v1/nodes/announce
+    Then the gateway responds 202 Accepted and persists the node in SQLite
+    And GET /v1/nodes reports discovery "client", 8 max_concurrent_requests, and memory_pressure "critical"
+    And chat completions still route to the node without blocking on memory_pressure
+
+  Scenario: Offline client node stays persisted with catalog_stale true
+    Given an announced client-backed node becomes unreachable
+    When the health poller runs
+    Then GET /v1/nodes keeps the node visible with status "offline" and catalog_stale true
+
+  Scenario: Leasing a cold model with weights switches asynchronously and releases on exit
+    Given a healthy static node and an announced client-backed node with a cold model whose weights are present
+    When llm-home-lab-run reserves the client-backed node for the cold model
+    Then POST /v1/node-leases triggers POST /v1/node/switch and returns ready false while warming up
+    And llm-home-lab-run polls POST /v1/node-leases/heartbeat until ready becomes true
+    And the leased command completes chat requests against the switched model
+    And releasing the lease triggers POST /v1/node/release so the node reverts to default
+
+  Scenario: Partial usage payloads without prompt_tokens or completion_tokens succeed
+    Given a backend returns a usage object without prompt_tokens or completion_tokens
+    When a caller sends a streaming or non-streaming chat completion request
+    Then the gateway records 0 for missing token counts and completes without error

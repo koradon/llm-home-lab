@@ -1,0 +1,789 @@
+"""End-to-end and unit tests for client discovery, announce, async lease switch, and usage."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi.testclient import TestClient
+
+from llm_home_lab.api.app import create_app
+from llm_home_lab.backends.base import BackendChunk, BackendHealth, BackendResponse
+from llm_home_lab.backends.client import NodeClientBackend
+from llm_home_lab.health.monitor import HealthMonitor
+from llm_home_lab.leases.models import LEASE_HEADER_NAME
+from llm_home_lab.leases.runner import EXIT_REFUSED, run_leased
+from llm_home_lab.observability.alerts import AlertEvaluator
+from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.registry.models import HostCapabilities, HostCapacity
+from llm_home_lab.registry.registry import HostRegistry
+from llm_home_lab.registry.store import HostRegistryStore
+from llm_home_lab.routing.engine import RoutingEngine
+from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
+from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.security.key_store import ApiKeyStore
+from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.tui.app import _DEFAULT_BASE_URLS, _KNOWN_BACKEND_TYPES
+
+NODE_TOKEN = "shared-node-secret"
+
+
+class FakeNodeClientServer:
+    """In-memory fake of ``llm-home-lab-client`` contract v1 behind an ``httpx.MockTransport``."""
+
+    def __init__(
+        self,
+        *,
+        node_id: str = "node-a",
+        token: str = NODE_TOKEN,
+        default_slots: int = 8,
+        memory_pressure: str = "normal",
+        foreign_in_flight: int = 0,
+        switch_polls_until_ready: int = 0,
+        switch_error: tuple[int, str, str] | None = None,
+        switch_ends_in_error: bool = False,
+        omit_usage_keys: bool = False,
+    ) -> None:
+        self.node_id = node_id
+        self.token = token
+        self.catalog_revision = "rev-0001"
+        self.default_slots = default_slots
+        self.memory_pressure = memory_pressure
+        self.swap_used_mb = 128
+        self.foreign_in_flight = foreign_in_flight
+        self.switch_polls_until_ready = switch_polls_until_ready
+        self.switch_error = switch_error
+        self.switch_ends_in_error = switch_ends_in_error
+        self.omit_usage_keys = omit_usage_keys
+        self.offline = False
+
+        self.state = "ready"
+        self.ready = True
+        self.active_engine: str | None = "llama-cpp"
+        self.active_model: str | None = "gemma-4-e4b"
+        self.holder: str | None = None
+        self.holder_expires_at: str | None = None
+        self.transition: dict[str, object] | None = None
+        self._pending_target: tuple[str, str] | None = None
+        self._remaining_polls = 0
+
+        self.capabilities_calls = 0
+        self.status_calls = 0
+        self.switch_calls: list[dict[str, Any]] = []
+        self.release_calls: list[dict[str, Any]] = []
+        self.chat_calls: list[dict[str, Any]] = []
+        self.extra_models: list[dict[str, Any]] = []
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._handle)
+
+    def _capabilities_payload(self) -> dict[str, Any]:
+        llama_models: list[dict[str, Any]] = [
+            {
+                "id": "gemma-4-e4b",
+                "presence": "hot" if self.active_model == "gemma-4-e4b" else "cold",
+                "weights_present": True,
+                "aliases": ["e4b"],
+                "context_window": 1048576,
+                "parallel": self.default_slots,
+                "tool_calling": True,
+                "estimated_ram_gb": 5.5,
+                "ram_measured": False,
+            },
+            {
+                "id": "missing-weights-model",
+                "presence": "cold",
+                "weights_present": False,
+                "aliases": [],
+                "context_window": 32768,
+                "parallel": 2,
+                "tool_calling": False,
+                "estimated_ram_gb": 0.0,
+                "ram_measured": False,
+            },
+            *self.extra_models,
+        ]
+        splash_models = [
+            {
+                "id": "qwen4-35b-a3b",
+                "presence": "hot" if self.active_model == "qwen4-35b-a3b" else "cold",
+                "weights_present": True,
+                "aliases": ["qwen4"],
+                "context_window": 131072,
+                "parallel": 1,
+                "tool_calling": True,
+                "estimated_ram_gb": 22.0,
+                "ram_measured": False,
+            }
+        ]
+        return {
+            "contract_version": "1",
+            "catalog_revision": self.catalog_revision,
+            "node_id": self.node_id,
+            "hardware": {
+                "os_version": "26.4",
+                "chip": "Apple M6",
+                "memory_bytes": 34359738368,
+                "wired_limit_mb": 29696,
+            },
+            "policy": {
+                "default_engine": "llama-cpp",
+                "default_model": "gemma-4-e4b",
+                "default_holder_ttl_s": 180,
+                "drain_timeout_s": 180,
+                "warm_switch_timeout_s": 300,
+                "cold_warmup_timeout_s": 1200,
+            },
+            "engines": [
+                {"name": "llama-cpp", "kind": "managed", "models": llama_models},
+                {"name": "splash", "kind": "managed", "models": splash_models},
+            ],
+        }
+
+    def _status_payload(self) -> dict[str, Any]:
+        slots = 1 if self.active_engine == "splash" else self.default_slots
+        return {
+            "contract_version": "1",
+            "catalog_revision": self.catalog_revision,
+            "state": self.state,
+            "ready": self.ready,
+            "active_engine": self.active_engine,
+            "active_model": self.active_model,
+            "engine_total_slots": slots if self.ready else None,
+            "lab_in_flight": 0,
+            "foreign_in_flight": self.foreign_in_flight,
+            "external_load": self.foreign_in_flight > 0,
+            "memory_pressure": self.memory_pressure,
+            "swap_used_mb": self.swap_used_mb,
+            "holder": self.holder,
+            "holder_expires_at": self.holder_expires_at,
+            "transition": self.transition,
+        }
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if self.offline:
+            raise httpx.ConnectError("node is offline")
+
+        path = request.url.path
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {self.token}":
+            return httpx.Response(
+                403,
+                json={"error": {"code": "invalid_bearer", "message": "missing or invalid token"}},
+            )
+
+        if path == "/v1/node/capabilities":
+            self.capabilities_calls += 1
+            return httpx.Response(200, json=self._capabilities_payload())
+
+        if path == "/v1/node/status":
+            self.status_calls += 1
+            if self._pending_target is not None:
+                if self._remaining_polls > 0:
+                    self._remaining_polls -= 1
+                else:
+                    engine, model_id = self._pending_target
+                    self._pending_target = None
+                    if self.switch_ends_in_error:
+                        self.state = "error"
+                        self.ready = False
+                        self.active_engine = None
+                        self.active_model = None
+                        self.transition = None
+                    else:
+                        self.state = "ready"
+                        self.ready = True
+                        self.active_engine = engine
+                        self.active_model = model_id
+                        self.holder_expires_at = "2026-12-09T19:00:00Z"
+                        self.transition = None
+            return httpx.Response(200, json=self._status_payload())
+
+        if path == "/v1/node/switch":
+            body = json.loads(request.content.decode())
+            self.switch_calls.append(body)
+            if self.switch_error is not None:
+                status_code, code, message = self.switch_error
+                return httpx.Response(
+                    status_code, json={"error": {"code": code, "message": message}}
+                )
+            engine = body["engine"]
+            model = body["model"]
+            holder = body["holder"]
+            if self.ready and self.active_engine == engine and self.active_model == model:
+                self.holder = holder
+                self.holder_expires_at = "2026-12-09T19:05:00Z"
+                return httpx.Response(200, json=self._status_payload())
+            self.holder = holder
+            self.holder_expires_at = None
+            if self.switch_polls_until_ready > 0:
+                self.state = "switching"
+                self.ready = False
+                self.active_engine = None
+                self.active_model = None
+                self.transition = {"stage": "warmup", "elapsed_s": 1.2}
+                self._pending_target = (engine, model)
+                self._remaining_polls = self.switch_polls_until_ready - 1
+                return httpx.Response(202, json=self._status_payload())
+            self.state = "ready"
+            self.ready = True
+            self.active_engine = engine
+            self.active_model = model
+            self.holder_expires_at = "2026-12-09T19:05:00Z"
+            self.transition = None
+            return httpx.Response(202, json=self._status_payload())
+
+        if path == "/v1/node/release":
+            body = json.loads(request.content.decode())
+            self.release_calls.append(body)
+            self.holder = None
+            self.holder_expires_at = None
+            self.state = "ready"
+            self.ready = True
+            self.active_engine = "llama-cpp"
+            self.active_model = "gemma-4-e4b"
+            self.transition = None
+            return httpx.Response(204)
+
+        if path == "/v1/chat/completions":
+            body = json.loads(request.content.decode())
+            self.chat_calls.append(body)
+            usage: dict[str, object] = (
+                {"total_tokens": 5}
+                if self.omit_usage_keys
+                else {"prompt_tokens": 11, "completion_tokens": 7}
+            )
+            chunk = {
+                "choices": [{"delta": {"content": "hello from client"}, "finish_reason": "stop"}],
+                "usage": usage,
+            }
+            sse = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            return httpx.Response(
+                200, content=sse.encode(), headers={"content-type": "text/event-stream"}
+            )
+
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": path}})
+
+
+class _StaticFakeBackend:
+    def __init__(self, models: list[str], *, omit_usage_keys: bool = False) -> None:
+        self.backend_id = "static"
+        self._models = models
+        self._omit_usage_keys = omit_usage_keys
+
+    async def check_health(self) -> BackendHealth:
+        return BackendHealth(healthy=True, detail="ok")
+
+    async def list_models(self) -> list[str]:
+        return list(self._models)
+
+    async def complete(self, request: Any) -> BackendResponse:
+        return BackendResponse(
+            model=request.model,
+            content="hello from static",
+            finish_reason="stop",
+            prompt_tokens=4,
+            completion_tokens=3,
+        )
+
+    async def stream(self, request: Any) -> Any:
+        usage: dict[str, Any] = (
+            {"total_tokens": 9}
+            if self._omit_usage_keys
+            else {"prompt_tokens": 4, "completion_tokens": 3}
+        )
+        yield BackendChunk(content="hello from static", finish_reason="stop", usage=usage)
+
+
+def _make_gateway(
+    tmp_path: Path,
+    servers: dict[str, FakeNodeClientServer],
+    *,
+    static_backend: _StaticFakeBackend | None = None,
+    auth_enabled: bool = False,
+    node_token: str | None = NODE_TOKEN,
+    api_key: str = "gw-admin-key",
+) -> tuple[TestClient, HostRegistry]:
+    db_path = str(tmp_path / "registry.db")
+    registry = HostRegistry(db_path)
+    policy = RoutingPolicy(
+        rules=[PolicyRule(name="prefer-lower-latency", score_fn=lambda c, ctx: -c.latency_ms)]
+    )
+    key_store = (
+        ApiKeyStore(
+            [
+                ClientConfig(
+                    client_id="admin",
+                    keys=[ApiKey(key=api_key, expires_at=None)],
+                    allowed_path_prefixes=["/v1/"],
+                )
+            ]
+        )
+        if auth_enabled
+        else None
+    )
+
+    def make_client_backend(caps: HostCapabilities) -> NodeClientBackend:
+        server = servers[caps.base_url]
+        return NodeClientBackend(
+            base_url=caps.base_url,
+            timeout=10.0,
+            bearer_token=node_token,
+            transport=server.transport(),
+        )
+
+    factories: dict[str, Any] = {
+        "client": make_client_backend,
+        "llamaserver": lambda caps: static_backend or _StaticFakeBackend(["gemma-4-e4b"]),
+    }
+    app = create_app(
+        registry=registry,
+        router=RoutingEngine(policy),
+        health_monitor=HealthMonitor(),
+        scheduling_queue=SchedulingQueue(),
+        backend_factories=factories,
+        metrics_registry=MetricsRegistry(),
+        alert_evaluator=AlertEvaluator([]),
+        key_store=key_store,
+        auth_enabled=auth_enabled,
+        node_token=node_token,
+    )
+    return TestClient(app), registry
+
+
+def test_host_capabilities_defaults_to_static_and_loads_legacy_sqlite_rows(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "legacy.db")
+    store = HostRegistryStore(db_path)
+    legacy_caps = json.dumps(
+        {
+            "backend_type": "llamaserver",
+            "context_window": 32768,
+            "base_url": "http://127.0.0.1:8081",
+        }
+    )
+    legacy_cap = json.dumps({"max_concurrent_requests": 4})
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO hosts (host_id, capabilities, capacity, last_seen) VALUES (?, ?, ?, ?)",
+            ("legacy-mini", legacy_caps, legacy_cap, datetime.now(UTC).isoformat()),
+        )
+
+    hosts = store.load_hosts()
+
+    assert len(hosts) == 1
+    assert hosts[0].host_id == "legacy-mini"
+    assert hosts[0].capabilities.discovery == "static"
+    assert (
+        HostCapabilities(
+            backend_type="lmstudio", context_window=8192, base_url="http://x"
+        ).discovery
+        == "static"
+    )
+
+
+def test_announce_requires_valid_bearer_and_validates_contract_v1(tmp_path: Path) -> None:
+    server = FakeNodeClientServer(node_id="mini-1")
+    client, _ = _make_gateway(
+        tmp_path,
+        {"http://mini-1.example:8081": server},
+        auth_enabled=True,
+        node_token=NODE_TOKEN,
+    )
+    valid_body = {
+        "contract_version": "1",
+        "node_id": "mini-1",
+        "base_url": "http://mini-1.example:8081",
+        "catalog_revision": "rev-0001",
+        "reason": "startup",
+    }
+
+    missing_auth = client.post("/v1/nodes/announce", json=valid_body)
+    bad_auth = client.post(
+        "/v1/nodes/announce",
+        json=valid_body,
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    bad_version = client.post(
+        "/v1/nodes/announce",
+        json={**valid_body, "contract_version": "2"},
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    bad_url = client.post(
+        "/v1/nodes/announce",
+        json={**valid_body, "base_url": "ftp://mini-1.example:8081"},
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    accepted = client.post(
+        "/v1/nodes/announce",
+        json=valid_body,
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+
+    assert missing_auth.status_code == 403
+    assert bad_auth.status_code == 403
+    assert bad_version.status_code == 400
+    assert bad_url.status_code == 400
+    assert accepted.status_code == 202
+    assert accepted.json()["node_id"] == "mini-1"
+
+
+def test_announce_persists_offline_node_exposes_all_slots_and_keeps_memory_pressure_passive(
+    tmp_path: Path,
+) -> None:
+    server = FakeNodeClientServer(
+        node_id="mini-1",
+        default_slots=8,
+        memory_pressure="critical",
+        foreign_in_flight=2,
+    )
+    url = "http://mini-1.example:8081"
+    client, registry = _make_gateway(tmp_path, {url: server})
+
+    announce_resp = client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-1",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    nodes_online = client.get("/v1/nodes").json()["nodes"]
+    chat_resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gemma-4-e4b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert announce_resp.status_code == 202
+    assert len(nodes_online) == 1
+    node = nodes_online[0]
+    assert node["discovery"] == "client"
+    assert node["max_concurrent_requests"] == 8
+    assert node["effective_max_concurrent_requests"] == 8
+    assert node["client_state"]["memory_pressure"] == "critical"
+    assert node["external_load"]["available"] is True
+    assert node["external_load"]["queued"] == 2
+    assert node["external_load"]["total_slots"] == 8
+    assert chat_resp.status_code == 200
+    assert chat_resp.json()["choices"][0]["message"]["content"] == "hello from client"
+
+    # Catalog revision change triggers a fresh /v1/node/capabilities pull.
+    before_caps = server.capabilities_calls
+    server.catalog_revision = "rev-0002"
+    client.get("/health/ready")
+    assert server.capabilities_calls == before_caps + 1
+
+    # Going offline keeps the node visible in SQLite (ADR-0004) with catalog_stale=True.
+    server.offline = True
+    for _ in range(3):
+        ready_offline = client.get("/health/ready")
+    nodes_offline = client.get("/v1/nodes").json()["nodes"]
+    reloaded = HostRegistryStore(str(tmp_path / "registry.db")).load_hosts()
+
+    assert ready_offline.status_code == 503
+    assert len(nodes_offline) == 1
+    assert nodes_offline[0]["status"] == "offline"
+    assert nodes_offline[0]["client_state"]["catalog_stale"] is True
+    assert [h.host_id for h in reloaded] == ["mini-1"]
+    assert registry.get("mini-1").capabilities.discovery == "client"
+
+
+def test_static_and_client_nodes_coexist_and_missing_weights_cannot_be_leased(
+    tmp_path: Path,
+) -> None:
+    server = FakeNodeClientServer(node_id="mini-client", default_slots=8)
+    url = "http://mini-client.example:8081"
+    client, registry = _make_gateway(
+        tmp_path,
+        {url: server},
+        static_backend=_StaticFakeBackend(["gemma-4-e4b"]),
+    )
+    registry.register(
+        "mini-static",
+        HostCapabilities(
+            backend_type="llamaserver",
+            context_window=32768,
+            base_url="http://mini-static.example:8081",
+            allowed_models=["gemma-4-e4b"],
+            discovery="static",
+        ),
+        HostCapacity(max_concurrent_requests=4),
+        at=datetime.now(UTC),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-client",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    client.get("/health/ready")
+
+    nodes = {n["host_id"]: n for n in client.get("/v1/nodes").json()["nodes"]}
+    capacity = client.get("/v1/capacity", params={"model": "gemma-4-e4b"}).json()
+    refused_missing_weights = client.post(
+        "/v1/node-leases",
+        json={"holder": "tester", "host_id": "mini-client", "model": "missing-weights-model"},
+    )
+
+    assert nodes["mini-static"]["discovery"] == "static"
+    assert nodes["mini-client"]["discovery"] == "client"
+    assert capacity["total_max_concurrent_requests"] == 12
+    assert refused_missing_weights.status_code == 409
+
+
+def test_async_lease_switch_e2e_with_runner_heartbeat_and_release(tmp_path: Path) -> None:
+    server = FakeNodeClientServer(
+        node_id="mini-client",
+        default_slots=8,
+        switch_polls_until_ready=2,
+    )
+    url = "http://mini-client.example:8081"
+    client, registry = _make_gateway(
+        tmp_path,
+        {url: server},
+        static_backend=_StaticFakeBackend(["gemma-4-e4b"]),
+    )
+    # Keep one extra healthy static node so min_active_nodes=1 allows reserving mini-client.
+    registry.register(
+        "mini-static",
+        HostCapabilities(
+            backend_type="llamaserver",
+            context_window=32768,
+            base_url="http://mini-static.example:8081",
+            allowed_models=["gemma-4-e4b"],
+        ),
+        HostCapacity(max_concurrent_requests=4),
+        at=datetime.now(UTC),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-client",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    client.get("/health/ready")
+
+    class _TestClientLeaseApi:
+        def reserve(
+            self,
+            *,
+            holder: str,
+            host_id: str | None,
+            model: str | None,
+            ceiling_s: int | None,
+        ) -> Mapping[str, object]:
+            body: dict[str, object] = {"holder": holder}
+            if host_id is not None:
+                body["host_id"] = host_id
+            if model is not None:
+                body["model"] = model
+            if ceiling_s is not None:
+                body["ceiling_s"] = ceiling_s
+            resp = client.post("/v1/node-leases", json=body)
+            assert resp.status_code == 201, resp.text
+            return resp.json()
+
+        def heartbeat(self, token: str) -> Mapping[str, object]:
+            resp = client.post("/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: token})
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        def release(self, token: str) -> None:
+            resp = client.delete("/v1/node-leases", headers={LEASE_HEADER_NAME: token})
+            assert resp.status_code == 200, resp.text
+
+    logs: list[str] = []
+    chat_results: list[int] = []
+
+    class _FakeProc:
+        def __init__(self, command: list[str], env: dict[str, str]) -> None:
+            token = env["LLM_HOME_LAB_NODE_LEASE"]
+            chat = client.post(
+                f"/lease/{token}/v1/chat/completions",
+                json={"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            chat_results.append(chat.status_code)
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+    exit_code = run_leased(
+        ["echo", "ok"],
+        _TestClientLeaseApi(),
+        base_url="http://localhost:8080",
+        holder="architect-test",
+        host_id="mini-client",
+        model="qwen4-35b-a3b",
+        ceiling_s=600,
+        switch_timeout_s=10.0,
+        switch_poll_s=0.01,
+        popen=_FakeProc,  # type: ignore[arg-type]
+        stderr=logs.append,
+    )
+
+    assert exit_code == 0
+    assert chat_results == [200]
+    assert any("waiting for mini-client switch" in line for line in logs)
+    assert server.switch_calls[0]["engine"] == "splash"
+    assert server.switch_calls[0]["model"] == "qwen4-35b-a3b"
+    assert len(server.release_calls) == 1
+    assert server.release_calls[0] == {"holder": "architect-test", "force": False}
+    assert server.active_model == "gemma-4-e4b"
+
+
+def test_failed_node_switch_rolls_back_gateway_lease_and_runner_handles_error_state(
+    tmp_path: Path,
+) -> None:
+    server = FakeNodeClientServer(
+        node_id="mini-client",
+        switch_error=(409, "held_by_other", "node is held by someone else"),
+    )
+    url = "http://mini-client.example:8081"
+    client, registry = _make_gateway(tmp_path, {url: server})
+    registry.register(
+        "mini-static",
+        HostCapabilities(
+            backend_type="llamaserver",
+            context_window=32768,
+            base_url="http://mini-static.example:8081",
+            allowed_models=["gemma-4-e4b"],
+        ),
+        HostCapacity(max_concurrent_requests=4),
+        at=datetime.now(UTC),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-client",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+    client.get("/health/ready")
+
+    refused = client.post(
+        "/v1/node-leases",
+        json={"holder": "tester", "host_id": "mini-client", "model": "qwen4-35b-a3b"},
+    )
+    nodes = {n["host_id"]: n for n in client.get("/v1/nodes").json()["nodes"]}
+
+    assert refused.status_code == 409
+    assert nodes["mini-client"]["lease"] is None
+
+    # Runner exits with EXIT_REFUSED and releases the lease when node switch enters error state.
+    released_tokens: list[str] = []
+
+    class _ErrorSwitchApi:
+        def reserve(self, **kwargs: Any) -> Mapping[str, object]:
+            return {
+                "token": "tok-err",
+                "host_id": "mini-client",
+                "holder": "tester",
+                "expires_at": "2026-12-09T19:00:00Z",
+                "hard_expires_at": "2026-12-09T21:00:00Z",
+                "ready": False,
+                "state": "switching",
+                "transition": {"stage": "warmup", "elapsed_s": 0.5},
+            }
+
+        def heartbeat(self, token: str) -> Mapping[str, object]:
+            return {"ready": False, "state": "error", "transition": None}
+
+        def release(self, token: str) -> None:
+            released_tokens.append(token)
+
+    code = run_leased(
+        ["echo", "should-not-run"],
+        _ErrorSwitchApi(),
+        base_url="http://localhost:8080",
+        holder="tester",
+        host_id="mini-client",
+        model="qwen4-35b-a3b",
+        ceiling_s=600,
+        switch_timeout_s=5.0,
+        switch_poll_s=0.01,
+        stderr=lambda _: None,
+    )
+
+    assert code == EXIT_REFUSED
+    assert released_tokens == ["tok-err"]
+
+
+def test_partial_usage_without_prompt_or_completion_tokens_does_not_crash_stream_or_complete(
+    tmp_path: Path,
+) -> None:
+    server = FakeNodeClientServer(node_id="mini-client", omit_usage_keys=True)
+    url = "http://mini-client.example:8081"
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: server},
+        static_backend=_StaticFakeBackend(["gemma-4-e4b"], omit_usage_keys=True),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-client",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+
+    non_stream = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gemma-4-e4b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+        },
+    )
+    streamed = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gemma-4-e4b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        },
+    )
+
+    assert non_stream.status_code == 200
+    assert non_stream.json()["usage"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
+    assert streamed.status_code == 200
+    assert "data: [DONE]" in streamed.text
+
+
+def test_tui_lists_client_backend_type_with_default_port() -> None:
+    assert "client" in _KNOWN_BACKEND_TYPES
+    assert _DEFAULT_BASE_URLS["client"] == "http://localhost:8081"
