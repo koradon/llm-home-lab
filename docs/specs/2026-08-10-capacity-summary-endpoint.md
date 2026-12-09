@@ -71,7 +71,10 @@ limits](../adr/0015-per-model-node-limits.md), [node test lease](../adr/0013-nod
 prefix `leases/path.py` rewrites for it (`rewrite_lease_path`). When that lease is live, the host
 it names is included in the sum — using `effective_max_concurrent_requests` for the model, like
 any other counted host — if it is online and the model is healthy on it; a host leased by anyone
-else still contributes nothing. This exists because a caller can hold the only host serving a
+else still contributes nothing. A token that is unknown, expired, or released is not an error
+here: the request gets the same 200 unleased count it would get with no lease token. The caller's
+lease is re-checked after the model inventory lookup, so a lease that expires or is taken over
+while that lookup runs does not keep counting. This exists because a caller can hold the only host serving a
 model — the common case for a routed pilot checking its own leased specialist — and without this,
 `/v1/capacity?model=` would report `0` for a model it can serve right now.
 

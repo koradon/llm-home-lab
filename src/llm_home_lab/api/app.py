@@ -1176,23 +1176,28 @@ def create_app(
             )
             return {"total_max_concurrent_requests": total}
 
-        lease_at = _lease_now()
         token = http_request.headers.get(LEASE_HEADER)
-        own_lease = None
-        if token:
-            with contextlib.suppress(LeaseNotHeldError, LeaseEndedError):
-                own_lease = lease_book.require(token, lease_at)
 
-        def _counts_for_caller(host_id: str, now: datetime) -> bool:
+        def _live_own_lease(now: datetime) -> NodeLease | None:
+            if not token:
+                return None
+            try:
+                return lease_book.require(token, now)
+            except (LeaseNotHeldError, LeaseEndedError):
+                return None
+
+        def _counts_for_caller(host_id: str, now: datetime, own_lease: NodeLease | None) -> bool:
             if own_lease is not None and own_lease.host_id == host_id:
                 return True
             return not lease_book.is_held(host_id, now)
 
+        lease_at = _lease_now()
+        own_lease = _live_own_lease(lease_at)
         online_eligible = [
             host
             for host in registry.hosts()
             if _node_status(host.host_id, at) == "online"
-            and _counts_for_caller(host.host_id, lease_at)
+            and _counts_for_caller(host.host_id, lease_at, own_lease)
             and _is_host_model_healthy(host, model, at)
         ]
         capable, _budget_blocked = await _model_capable_hosts(
@@ -1200,13 +1205,14 @@ def create_app(
         )
         at = _health_now()
         lease_at = _lease_now()
+        own_lease = _live_own_lease(lease_at)
         current_hosts = registry.hosts()
         total = sum(
             host.effective_max_concurrent_requests(model)
             for host in capable
             if any(host is current for current in current_hosts)
             and _node_status(host.host_id, at) == "online"
-            and _counts_for_caller(host.host_id, lease_at)
+            and _counts_for_caller(host.host_id, lease_at, own_lease)
             and _is_host_model_healthy(host, model, at)
         )
         return {"total_max_concurrent_requests": total}

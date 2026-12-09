@@ -1,3 +1,7 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import httpx
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
@@ -51,7 +55,15 @@ class _FakeBackend:
         )
 
 
-def _app(*, backend_factory=None, health_monitor: HealthMonitor | None = None):
+class _Clock:
+    def __init__(self) -> None:
+        self.now = datetime.now(UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _app(*, backend_factory=None, health_monitor: HealthMonitor | None = None, lease_clock=None):
     policy = RoutingPolicy(rules=[PolicyRule(name="flat", score_fn=lambda c, ctx: 0.0)])
     return create_app(
         registry=HostRegistry(new_registry_db_path()),
@@ -64,6 +76,7 @@ def _app(*, backend_factory=None, health_monitor: HealthMonitor | None = None):
         key_store=_permissive_key_store(),
         external_load_probe=inert_external_load_probe(),
         lease_settings=LeaseSettings(min_active_nodes=0),
+        lease_clock=lease_clock,
     )
 
 
@@ -167,6 +180,65 @@ def test_an_unknown_lease_token_gets_the_unleased_count_excluding_held_hosts():
 
     assert capacity.status_code == 200
     assert capacity.json() == {"total_max_concurrent_requests": 4}
+
+
+def test_an_expired_lease_token_gets_the_unleased_count():
+    clock = _Clock()
+    client = TestClient(_app(lease_clock=clock), headers=AUTH_HEADERS)
+    client.post("/v1/nodes/register", json=_node_payload("host-a", allowed_models=["gemma"]))
+    client.post("/v1/nodes/register", json=_node_payload("host-b", allowed_models=["gemma"]))
+    client.get("/health/ready")
+    lease = client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    assert lease.status_code == 201
+    token = lease.json()["token"]
+    clock.now += timedelta(hours=1)
+
+    capacity = client.get(
+        "/v1/capacity", params={"model": "gemma"}, headers={LEASE_HEADER_NAME: token}
+    )
+
+    assert capacity.status_code == 200
+    assert capacity.json() == {"total_max_concurrent_requests": 8}
+
+
+async def test_a_lease_taken_over_during_inventory_lookup_stops_counting():
+    class SlowInventory(_FakeBackend):
+        def __init__(self):
+            super().__init__(models=["gemma"])
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def list_models(self):
+            self.started.set()
+            await self.release.wait()
+            return self._models
+
+    clock = _Clock()
+    backend = SlowInventory()
+    app = _app(backend_factory=lambda caps: backend, lease_clock=clock)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=AUTH_HEADERS
+    ) as client:
+        await client.post("/v1/nodes/register", json=_node_payload("host-a"))
+        await client.get("/health/ready")
+        lease = await client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+        assert lease.status_code == 201
+        token = lease.json()["token"]
+        capacity = asyncio.create_task(
+            client.get(
+                "/v1/capacity", params={"model": "gemma"}, headers={LEASE_HEADER_NAME: token}
+            )
+        )
+        await backend.started.wait()
+        clock.now += timedelta(hours=1)
+        takeover = await client.post("/v1/node-leases", json={"holder": "bea", "host_id": "host-a"})
+        assert takeover.status_code == 201
+        backend.release.set()
+
+        response = await capacity
+
+    assert response.status_code == 200
+    assert response.json() == {"total_max_concurrent_requests": 0}
 
 
 def test_a_request_with_no_model_keeps_todays_total_of_online_hosts():
