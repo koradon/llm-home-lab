@@ -132,6 +132,43 @@ def test_a_host_leased_by_someone_else_stays_excluded():
     assert capacity == {"total_max_concurrent_requests": 4}
 
 
+def test_a_released_lease_token_gets_the_unleased_count():
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    client.post("/v1/nodes/register", json=_node_payload("host-a", allowed_models=["gemma"]))
+    client.post("/v1/nodes/register", json=_node_payload("host-b", allowed_models=["gemma"]))
+    client.get("/health/ready")
+    lease = client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    assert lease.status_code == 201
+    token = lease.json()["token"]
+    released = client.delete("/v1/node-leases", headers={LEASE_HEADER_NAME: token})
+    assert released.status_code == 200
+
+    capacity = client.get(
+        "/v1/capacity", params={"model": "gemma"}, headers={LEASE_HEADER_NAME: token}
+    )
+
+    assert capacity.status_code == 200
+    assert capacity.json() == {"total_max_concurrent_requests": 8}
+
+
+def test_an_unknown_lease_token_gets_the_unleased_count_excluding_held_hosts():
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    client.post("/v1/nodes/register", json=_node_payload("host-a", allowed_models=["gemma"]))
+    client.post("/v1/nodes/register", json=_node_payload("host-b", allowed_models=["gemma"]))
+    client.get("/health/ready")
+    lease = client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    assert lease.status_code == 201
+
+    capacity = client.get(
+        "/v1/capacity",
+        params={"model": "gemma"},
+        headers={LEASE_HEADER_NAME: "not-a-real-lease-token"},
+    )
+
+    assert capacity.status_code == 200
+    assert capacity.json() == {"total_max_concurrent_requests": 4}
+
+
 def test_a_request_with_no_model_keeps_todays_total_of_online_hosts():
     client = TestClient(_app(), headers=AUTH_HEADERS)
     client.post("/v1/nodes/register", json=_node_payload("host-a", allowed_models=["gemma"]))

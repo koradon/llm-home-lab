@@ -1178,7 +1178,10 @@ def create_app(
 
         lease_at = _lease_now()
         token = http_request.headers.get(LEASE_HEADER)
-        own_lease = lease_book.require(token, lease_at) if token else None
+        own_lease = None
+        if token:
+            with contextlib.suppress(LeaseNotHeldError, LeaseEndedError):
+                own_lease = lease_book.require(token, lease_at)
 
         def _counts_for_caller(host_id: str, now: datetime) -> bool:
             if own_lease is not None and own_lease.host_id == host_id:
