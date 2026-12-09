@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
 from llm_home_lab.api.app import create_app
+from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -403,3 +404,154 @@ def test_rewrite_lease_path_ignores_truncated_header_tuple():
 
     assert scope["path"] == RUNTIME
     assert (b"x-llm-node-lease", b"tok-a") in scope["headers"]
+
+
+def _build_client_e4_gateway(
+    *, active_engine: str = "llama-cpp"
+) -> tuple[TestClient, FakeRouter, str]:
+    fake = FakeRouter()
+    book = NodeLeaseBook(LeaseSettings(ttl=timedelta(seconds=30), max_ceiling=timedelta(hours=4)))
+
+    def client_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/node/capabilities":
+            return httpx.Response(
+                200,
+                json={
+                    "contract_version": "1",
+                    "catalog_revision": "rev-1",
+                    "node_id": "router-a",
+                    "hardware": {"os_version": "27.0.1", "chip": "Apple M6"},
+                    "policy": {
+                        "default_engine": "llama-cpp",
+                        "default_model": E4B,
+                        "default_holder_ttl_s": 180,
+                        "drain_timeout_s": 180,
+                        "warm_switch_timeout_s": 300,
+                        "cold_warmup_timeout_s": 1200,
+                    },
+                    "engines": [
+                        {
+                            "name": "llama-cpp",
+                            "kind": "managed",
+                            "models": [
+                                {
+                                    "id": E4B,
+                                    "presence": "hot",
+                                    "weights_present": True,
+                                    "aliases": [],
+                                    "context_window": 1048576,
+                                    "parallel": 8,
+                                    "tool_calling": False,
+                                    "estimated_ram_gb": 4.8,
+                                    "ram_measured": False,
+                                },
+                                {
+                                    "id": ROUTES["gemma26"],
+                                    "presence": "cold",
+                                    "weights_present": True,
+                                    "aliases": [],
+                                    "context_window": 524288,
+                                    "parallel": 2,
+                                    "tool_calling": False,
+                                    "estimated_ram_gb": 15.8,
+                                    "ram_measured": False,
+                                },
+                            ],
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v1/node/status":
+            return httpx.Response(
+                200,
+                json={
+                    "contract_version": "1",
+                    "catalog_revision": "rev-1",
+                    "state": "ready",
+                    "ready": True,
+                    "active_engine": active_engine,
+                    "active_model": E4B,
+                    "engine_total_slots": 8,
+                    "lab_in_flight": 0,
+                    "foreign_in_flight": 0,
+                    "external_load": False,
+                    "memory_pressure": "normal",
+                    "swap_used_mb": 0,
+                    "holder": None,
+                    "holder_expires_at": None,
+                    "transition": None,
+                },
+            )
+        if request.url.path == "/v1/node/switch":
+            return httpx.Response(200, json={"state": "ready"})
+        if request.url.path == "/v1/node/release":
+            return httpx.Response(204)
+        return fake.send(request)
+
+    client = TestClient(
+        create_app(
+            registry=HostRegistry(new_registry_db_path()),
+            router=RoutingEngine(RoutingPolicy(rules=[])),
+            health_monitor=HealthMonitor(),
+            scheduling_queue=SchedulingQueue(),
+            backend_factories={
+                "client": lambda caps: NodeClientBackend(
+                    caps.base_url,
+                    timeout=None,
+                    transport=httpx.MockTransport(client_handler),
+                )
+            },
+            metrics_registry=MetricsRegistry(),
+            alert_evaluator=AlertEvaluator([]),
+            external_load_probe=inert_external_load_probe(),
+            auth_enabled=False,
+            lease_book=book,
+            lease_clock=lambda: fake.now,
+        )
+    )
+    for host_id in ("router-a", "router-b"):
+        announced = client.post(
+            "/v1/nodes/announce",
+            json={
+                "contract_version": "1",
+                "node_id": host_id,
+                "base_url": f"http://{host_id}.invalid:8081",
+                "catalog_revision": "rev-1",
+                "reason": "startup",
+            },
+        )
+        assert announced.status_code == 202
+    lease = book.reserve(
+        holder="e4-client-test",
+        host_id="router-a",
+        hosts=[ReservableHost(host, "online", True, True) for host in ("router-a", "router-b")],
+        model=None,
+        ceiling=None,
+        now=fake.now,
+    )
+    return client, fake, lease.token
+
+
+def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_llama_cpp():
+    client, _fake, token = _build_client_e4_gateway(active_engine="llama-cpp")
+
+    runtime_res = client.get(f"/lease/{token}{RUNTIME}")
+    count_res = client.post(f"/lease/{token}{COUNT}", json=PAYLOAD)
+
+    assert runtime_res.status_code == 200
+    body = runtime_res.json()
+    assert body["backend_type"] == "client"
+    assert body["models"]["e4b"]["slot_class"] == "8x131072"
+    assert body["models"]["gemma26"]["slot_class"] == "2x262144"
+    assert body["models"]["e4b"]["autoload"] is True
+    assert count_res.status_code == 200
+    assert count_res.json()["input_tokens"] == 4
+
+
+def test_e4_runtime_refuses_leased_client_node_when_active_engine_is_not_llama_cpp():
+    client, _fake, token = _build_client_e4_gateway(active_engine="splash")
+
+    result = client.get(f"/lease/{token}{RUNTIME}")
+
+    assert result.status_code == 503
+    assert result.json()["error"]["code"] == "backend_unavailable"

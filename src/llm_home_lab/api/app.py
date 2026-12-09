@@ -33,6 +33,7 @@ from llm_home_lab.backends.client import (
     ClientCapabilitiesSnapshot,
     ClientModelEntry,
     ClientStatusSnapshot,
+    NodeClientBackend,
 )
 from llm_home_lab.backends.http_stream import closing_chunks
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
@@ -1526,21 +1527,45 @@ def create_app(
             raise LeaseEndedError("lease has ended") from None
         return registry.get(lease.host_id)
 
+    def _e4_client_models(host: HostInfo) -> dict[str, tuple[int, int]] | None:
+        if host.capabilities.backend_type != "client":
+            return None
+        state = client_states.get(host.host_id)
+        if state is None or state.capabilities is None:
+            return {}
+        discovered: dict[str, tuple[int, int]] = {}
+        for entry in state.capabilities.models:
+            if entry.engine != "llama-cpp" or not entry.weights_present:
+                continue
+            slots = max(1, entry.parallel)
+            per_slot_ctx = entry.context_window // slots if entry.context_window > 0 else 0
+            discovered[entry.id] = (slots, per_slot_ctx)
+        return discovered
+
     def _e4_target(
         http_request: Request,
-    ) -> tuple[HostInfo, LlamaCPPServerBackend, Callable[[], None]]:
+    ) -> tuple[HostInfo, LlamaCPPServerBackend | NodeClientBackend, Callable[[], None]]:
         tokens = set(http_request.headers.getlist(LEASE_HEADER))
         if len(tokens) > 1:
             raise LeaseNotHeldError("conflicting lease headers")
         token = next(iter(tokens), "")
         host = _e4_leased_host(token)
-        if (
+        if host.capabilities.backend_type == "client":
+            state = client_states.get(host.host_id)
+            if (
+                state is None
+                or state.status is None
+                or not state.status.ready
+                or state.status.active_engine != "llama-cpp"
+            ):
+                raise BackendError("E4 requires a leased llama-server router")
+        elif (
             host.capabilities.backend_type != "llamaserver"
             or host.capabilities.swap_mode != "router"
         ):
             raise BackendError("E4 requires a leased llama-server router")
         backend = _backend_for(host.host_id, host.capabilities)
-        if not isinstance(backend, LlamaCPPServerBackend):
+        if not isinstance(backend, LlamaCPPServerBackend | NodeClientBackend):
             raise BackendError("leased backend does not support E4")
 
         def check_lease() -> None:
@@ -1552,12 +1577,25 @@ def create_app(
     @app.get("/v1/e4/runtime")
     async def e4_runtime(http_request: Request, response: Response) -> dict[str, object]:
         host, backend, check_lease = _e4_target(http_request)
+        client_models = _e4_client_models(host)
         allowed = host.capabilities.allowed_models
-        aliases = E4_ALIASES if allowed is None else E4_ALIASES.intersection(allowed)
+        if client_models is not None:
+            aliases = E4_ALIASES.intersection(client_models)
+            if allowed is not None:
+                aliases = aliases.intersection(allowed)
+            autoload_models = set(aliases)
+        else:
+            aliases = E4_ALIASES if allowed is None else E4_ALIASES.intersection(allowed)
+            autoload_models = _router_autoload_models(host)
         attestation = await backend.attest_router(set(aliases), check_lease)
         response.headers["Cache-Control"] = "no-store"
         return runtime_body(
-            host, attestation, e4_gateway_build, lease_book.settings, _router_autoload_models(host)
+            host,
+            attestation,
+            e4_gateway_build,
+            lease_book.settings,
+            autoload_models,
+            client_models=client_models,
         )
 
     @app.post("/v1/e4/input-tokens", response_model=None)
@@ -1573,8 +1611,11 @@ def create_app(
             )
         check_lease()
         allowed = host.capabilities.allowed_models
-        if payload.model not in E4_ALIASES or (
-            allowed is not None and payload.model not in allowed
+        client_models = _e4_client_models(host)
+        if (
+            payload.model not in E4_ALIASES
+            or (allowed is not None and payload.model not in allowed)
+            or (client_models is not None and payload.model not in client_models)
         ):
             raise ModelNotAvailableError("requested model is not enabled for E4 on the leased node")
         try:

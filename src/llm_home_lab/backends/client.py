@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +21,7 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
+from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, RouterAttestation
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,8 @@ class NodeClientBackend:
         self._max_retries = max_retries
         self.connect_timeout = connect_timeout
         self.health_timeout = health_timeout
+        self._bearer_token = bearer_token
+        self._transport = transport
         headers: dict[str, str] = {}
         if bearer_token:
             headers["Authorization"] = f"Bearer {bearer_token}"
@@ -322,6 +325,38 @@ class NodeClientBackend:
             "backend %s unreachable after %d attempts: %s", self.backend_id, attempts, last_error
         )
         raise BackendConnectionError(str(last_error)) from last_error
+
+    def _router_helper(self) -> LlamaCPPServerBackend:
+        helper = LlamaCPPServerBackend(
+            self.base_url,
+            timeout=self.timeout,
+            max_retries=self._max_retries,
+            connect_timeout=self.connect_timeout,
+            health_timeout=self.health_timeout,
+            transport=self._transport,
+            swap_mode="router",
+        )
+        if self._bearer_token:
+            helper._client.headers["Authorization"] = f"Bearer {self._bearer_token}"
+        return helper
+
+    async def attest_router(
+        self, aliases: set[str], check_lease: Callable[[], None]
+    ) -> RouterAttestation:
+        helper = self._router_helper()
+        try:
+            return await helper.attest_router(aliases, check_lease)
+        finally:
+            await helper._client.aclose()
+
+    async def count_input_tokens(
+        self, request: ChatCompletionRequest, check_lease: Callable[[], None]
+    ) -> int:
+        helper = self._router_helper()
+        try:
+            return await helper.count_input_tokens(request, check_lease)
+        finally:
+            await helper._client.aclose()
 
 
 def _int_or_zero(value: object) -> int:
