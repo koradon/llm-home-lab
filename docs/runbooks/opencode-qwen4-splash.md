@@ -55,7 +55,7 @@ Use `opencode models` to confirm registration. This lists the models from the in
 
 Use a lease for a diagnostic that needs a specific Mini. Lease one Mini at a time through the gateway. The runner switches that node to Splash, renews the lease during the OpenCode run, and releases it on exit. The other Minis remain available for production. Before sending a prompt above 131072 tokens through the lease, apply the Splash setting and verify the per-model context window as described above for the leased Mini.
 
-Run from the repository root. Replace the gateway address and node name as needed. This example creates an isolated configuration from the same provider file and uses the leased gateway URL provided by the runner.
+Run from the repository root. Replace the gateway address and node name as needed. This short smoke test uses a 600-second lease ceiling and asks OpenCode to reply with READY. It creates an isolated configuration from the same provider file and uses the leased gateway URL provided by the runner.
 
 ```sh
 run_dir="$(mktemp -d)"
@@ -93,6 +93,13 @@ curl -fsS http://127.0.0.1:8080/v1/nodes |
   jq '.nodes[] | select(.host_id == "MacMiniM632GB1") | .client_state
       | {state, active_engine, active_model, engine_total_slots, holder}'
 ```
+
+For a full-window diagnostic, set `--ceiling-seconds` to cover model switching,
+prefill, and generation. The measured 1048469-token prompt took about 22 minutes
+(1321 seconds) to the first token. Heartbeats renew the lease only up to the
+hard ceiling. Check the gateway's configured `ORCHESTRATOR_LEASE_MAX_CEILING_S`
+(default `10800` seconds) and choose a ceiling within that maximum. If the
+diagnostic needs more time than the gateway permits, use a shorter prompt.
 
 The leased OpenCode path was exercised on Splash 1.8.0 with a six-test bug-fix task. Measured cold switching took 19–22 seconds, first completions took 37–45 seconds, and release back to Gemma took 5–6 seconds.
 
