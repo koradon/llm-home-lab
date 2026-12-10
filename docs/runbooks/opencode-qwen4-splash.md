@@ -26,7 +26,7 @@ Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B
 
 OpenCode workers (`opc`) use the same installed provider under their launch account. Choose `llm-home-lab/qwen4-35b-a3b` in a worker's model setting or pass it to the native `opencode run --model` option.
 
-Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
+Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Refresh them when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
 
 ## Advanced appendix: isolated node lease
 

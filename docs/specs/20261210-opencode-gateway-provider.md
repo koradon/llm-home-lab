@@ -15,6 +15,10 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 - List the gateway's advertised chat models under their supported request IDs. Use a 131072-token context and an 8192-token output limit for `qwen4-35b-a3b`. Splash serves it with reasoning disabled.
 - Allow at least 60 seconds for the gateway to switch models and return the first tokens.
 
+## Context limit source
+
+The checked-in `limit.context` values for `gemma-4-e4b`, `gemma-4-26B-A4B-it`, `Hy-MT2-30B-A3B`, `EuroLLM-22B-Instruct-2512` and `qwen4-35b-a3b` were verified on 2026-12-10 against three client nodes. The source is the gateway's `GET /v1/nodes`, at the per-model path `nodes[].models[].context_window`. It is not the host-level `effective_context_window`, which describes a whole host rather than one model. Refresh the checked-in model limits whenever the gateway catalog changes.
+
 ## Behavior
 
 OpenCode loads the installed provider as part of its global configuration and sends requests to the configured gateway. The checked-in model map represents the gateway catalog. A catalog entry can require the gateway to load a model before answering. Qwen requires the gateway's on-demand Splash switching support for an ordinary request.
