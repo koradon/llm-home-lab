@@ -12,6 +12,7 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 
 - Supply one ready OpenCode configuration with the default gateway at `http://127.0.0.1:8080/v1`. A deployment changes only the gateway address.
 - Keep existing user settings when adding the provider. The default setup uses no token, environment variable, lease, or launch wrapper.
+- The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 - List the gateway's advertised chat models under their supported request IDs. Use a 131072-token context and an 8192-token output limit for `qwen4-35b-a3b`. Splash serves it with reasoning disabled.
 - Allow at least 60 seconds for the gateway to switch models and return the first tokens.
 

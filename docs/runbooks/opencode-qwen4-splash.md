@@ -8,6 +8,8 @@ active
 
 Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enabled for Qwen. The [ready-to-use provider file](../../config/opencode/llm-home-lab.json) points to `http://127.0.0.1:8080/v1`.
 
+The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
+
 From the repository root, install the provider beside your existing `opencode.jsonc`:
 
 ```sh
