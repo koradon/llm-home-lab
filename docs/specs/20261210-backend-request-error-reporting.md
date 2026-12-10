@@ -21,6 +21,7 @@ When a node refuses a chat completion because of the request, the gateway return
 - When a backend error happens after a chunk was already sent, the gateway emits one SSE `data` object in that error shape, then `data: [DONE]`. It does not raise.
 - A backend 4xx logs one warning containing the request id, node, model, and backend code, and no traceback.
 - A backend `5xx` or connection failure before any chunk keeps today's handling. A router raises it before the response. Any other node commits the event-stream headers and then fails the body. After a chunk has been sent, that failure ends the stream with one SSE error and `data: [DONE]`.
+- A backend `400`, `413`, or `422` is not recorded as a model or host health failure. A router host's model trial is released without changing health. Backend `5xx`, timeouts, and connection errors are still recorded.
 - The gateway does not send a request-caused 4xx to another node. Routing, retries, and model switching are otherwise unchanged.
 
 ## Behavior

@@ -30,3 +30,9 @@ Feature: Report backend request errors before the response starts
     Given two nodes can serve the model and the first refuses the prompt
     When the client posts that completion
     Then only the first node receives the prompt
+
+  Scenario: Request rejection is not a health failure
+    Given a node answers every chat completion with HTTP 400 context_length_exceeded
+    When the client repeats streaming and non-streaming completions
+    Then the node and the model stay healthy
+    But a node that answers HTTP 500 is marked unhealthy

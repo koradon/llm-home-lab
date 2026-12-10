@@ -23,14 +23,14 @@ The same rejection on a non-streaming call was mapped to HTTP 503 `backend_unava
 
 Chosen option: **Option A**, because the caller can act on the node's refusal only when the status and code survive the gateway, and an in-progress stream has to end as SSE rather than an ASGI crash.
 
-Routing, retries, and model switching are unchanged. A request-caused 4xx is not dispatched to another node. Health accounting for that response stays whatever the existing completion path already did.
+Routing, retries, and model switching are unchanged. A request-caused 4xx is not dispatched to another node. A request rejection (HTTP 400, 413, or 422) is not recorded as a model or host health failure, so a client that keeps retrying an oversized prompt cannot get a healthy node ejected from routing. The model trial is released without changing health. Real backend failures (5xx, timeouts, connection errors) are still recorded.
 
 ### Consequences
 
 - Good, because a context overflow is an HTTP 400 with `context_length_exceeded` before any SSE bytes, for both streaming and non-streaming calls.
 - Good, because a failure after the first chunk no longer crashes the worker.
 - Bad, because response headers for a successful stream wait until the first backend chunk, so time-to-headers includes prefill.
-- Bad, because this does not implement ADR-0019's health exemption. A non-streaming request rejection still follows the existing failure recording.
+- Good, because a request rejection leaves model and host health unchanged, which is the health exemption ADR-0019 proposes, without its rewrite of the error code.
 
 ## Related
 
