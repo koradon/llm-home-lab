@@ -2795,7 +2795,11 @@ def create_app(
                     ) from exc
                 if failover_in_play:
                     metrics_registry.record_failover_outcome(False, datetime.now(UTC))
-                if is_router_host and (
+                rejection = _request_rejection(exc)
+                if rejection is not None:
+                    if is_router_host:
+                        health_monitor.release_model_trial(decision.backend_id, request.model)
+                elif is_router_host and (
                     not isinstance(exc, BackendConnectionError)
                     or health_monitor.has_model_trial(decision.backend_id, request.model)
                 ):
@@ -2808,7 +2812,6 @@ def create_app(
                     health_monitor.record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
-                rejection = _request_rejection(exc)
                 if rejection is not None:
                     status_code, error_message, code = rejection
                     _log_backend_request_rejection(
@@ -3023,7 +3026,7 @@ async def _stream_chunks(
                     else:
                         health_monitor.release_model_trial(backend_id, request.model)
                         health_monitor.record_probe(backend_id, healthy=False, at=_health_now())
-                else:
+                elif _request_rejection(exc) is None:
                     health_monitor.record_model_probe(
                         backend_id, request.model, healthy=False, at=_health_now()
                     )

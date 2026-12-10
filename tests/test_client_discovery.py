@@ -383,6 +383,7 @@ def _make_gateway(
     auth_enabled: bool = False,
     node_token: str | None = NODE_TOKEN,
     api_key: str = "gw-admin-key",
+    health_monitor: HealthMonitor | None = None,
     **app_options: Any,
 ) -> tuple[TestClient, HostRegistry]:
     db_path = str(tmp_path / "registry.db")
@@ -420,7 +421,7 @@ def _make_gateway(
     app = create_app(
         registry=registry,
         router=RoutingEngine(policy),
-        health_monitor=HealthMonitor(),
+        health_monitor=health_monitor or HealthMonitor(),
         scheduling_queue=SchedulingQueue(),
         backend_factories=factories,
         metrics_registry=MetricsRegistry(),
@@ -1603,3 +1604,45 @@ def test_context_overflow_is_not_sent_to_another_node(tmp_path: Path) -> None:
     assert plain.json()["error"]["code"] == "context_length_exceeded"
     assert _user_prompts(bad) == ["Answer", "Answer"]
     assert _user_prompts(good) == []
+
+
+def test_repeated_context_overflow_does_not_mark_the_node_unhealthy(tmp_path: Path) -> None:
+    server = _hot_qwen_node("mini-1", chat_http_error=(400, _CONTEXT_OVERFLOW))
+    url = "http://mini-1.example:8081"
+    monitor = HealthMonitor(failure_threshold=1)
+    client, _ = _make_gateway(tmp_path, {url: server}, health_monitor=monitor)
+
+    with client:
+        _announce(client, server.node_id, url)
+
+        responses = [
+            client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream))
+            for stream in (False, True, False, True)
+        ]
+
+    assert [response.status_code for response in responses] == [400, 400, 400, 400]
+    assert monitor.failure_count("mini-1") == 0
+    assert monitor.is_healthy("mini-1", datetime.now(UTC))
+    assert monitor.is_model_healthy("mini-1", "qwen4-35b-a3b", datetime.now(UTC))
+
+
+def test_backend_5xx_still_marks_the_node_unhealthy(tmp_path: Path) -> None:
+    server = _hot_qwen_node(
+        "mini-1",
+        chat_http_error=(
+            500,
+            {"error": {"message": "backend exploded", "type": "server_error", "code": "internal"}},
+        ),
+    )
+    url = "http://mini-1.example:8081"
+    monitor = HealthMonitor(failure_threshold=1)
+    gateway, _ = _make_gateway(tmp_path, {url: server}, health_monitor=monitor)
+    client = TestClient(gateway.app, raise_server_exceptions=False)
+
+    with client:
+        _announce(client, server.node_id, url)
+
+        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
+
+    assert response.status_code >= 500
+    assert not monitor.is_healthy("mini-1", datetime.now(UTC))
