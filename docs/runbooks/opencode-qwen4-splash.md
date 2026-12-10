@@ -10,7 +10,8 @@ Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enable
 
 The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 
-For the home-network setup, `just start` starts the gateway with auth disabled by default.
+For the home-network setup, `just start` starts the gateway on all interfaces (`0.0.0.0`) with
+auth disabled by default, so the Minis can connect over the LAN.
 Run `just tui` in a separate terminal to open the dashboard. It uses
 `ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
 Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.
@@ -22,10 +23,8 @@ just opencode-install
 ```
 
 The installer adds the provider to the existing OpenCode config and saves a timestamped backup
-beside it. Set `ORCHESTRATOR_BASE_URL` when installing to use a different gateway address.
-If the provider is already installed, edit its `settings.baseURL` directly to change the address.
-If the running OpenCode service has not picked up the change, run `opencode reload` and
-`opencode models`.
+beside it. To use a different gateway address, edit the provider's `settings.baseURL`.
+For a running OpenCode service, run `opencode reload` and then `opencode models`.
 
 ## Start OpenCode
 

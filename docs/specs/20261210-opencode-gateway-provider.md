@@ -26,9 +26,9 @@ OpenCode loads the installed provider as part of its global configuration and se
 
 `just opencode-install` selects `opencode.jsonc` before `opencode.json` in the user's XDG OpenCode config directory, creating `opencode.json` on a fresh setup. It makes a timestamped backup of an existing file before adding the provider and preserves its other settings, comments, and formatting. If either file already registers the provider, the command leaves it alone.
 
-Set `ORCHESTRATOR_BASE_URL` to override the default gateway address on first install. The command uses the running OpenCode service to list the provider's models when available. Model listing is informational and does not start a service or require interactive input.
+The command installs the checked-in provider with its default gateway address; edit `settings.baseURL` to use another gateway. It reports whether the provider was installed or already present, then tells the user to run `opencode reload` and `opencode models` for a running OpenCode service.
 
-For the local workflow, `just start` starts the gateway with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set. `just tui` connects to the local gateway by default and uses the existing TUI URL and API key environment variables. With auth disabled, the recipe supplies a non-secret placeholder to satisfy the TUI CLI. Both launch recipes disable the LM Studio CLI probe.
+For the local workflow, `just start` starts the gateway on all interfaces (`0.0.0.0`, the gateway default) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, because the Minis connect over the trusted home LAN. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported. `just tui` connects to the local gateway by default and uses the existing TUI URL environment variable. With auth disabled, the recipe supplies a non-secret placeholder API key; export `ORCHESTRATOR_API_KEY` when gateway auth is enabled.
 
 ## Acceptance scenarios
 

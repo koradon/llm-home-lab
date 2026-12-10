@@ -5,13 +5,11 @@ import json
 import os
 import re
 import stat
-import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import indent
-from urllib.parse import urlsplit
 
 PROVIDER_ID = "llm-home-lab"
 TEMPLATE = Path(__file__).resolve().parents[1] / "config/opencode/llm-home-lab.json"
@@ -81,20 +79,7 @@ def add_provider(source: str, providers: dict) -> str:
 
 
 def gateway_provider() -> dict:
-    providers = json.loads(TEMPLATE.read_text(encoding="utf-8"))["providers"]
-    if address := os.environ.get("ORCHESTRATOR_BASE_URL"):
-        address = address.rstrip("/")
-        url = urlsplit(address)
-        if (
-            url.scheme not in ("http", "https")
-            or not url.hostname
-            or url.username is not None
-            or url.query
-            or url.fragment
-        ):
-            raise ValueError("ORCHESTRATOR_BASE_URL must be an HTTP(S) gateway address")
-        providers[PROVIDER_ID]["settings"]["baseURL"] = address if url.path else address + "/v1"
-    return providers
+    return json.loads(TEMPLATE.read_text(encoding="utf-8"))["providers"]
 
 
 def install(config_dir: Path) -> str:
@@ -135,38 +120,6 @@ def install(config_dir: Path) -> str:
     return f"Installed in {path}."
 
 
-def opencode(*args: str, env: dict[str, str] | None = None) -> str:
-    return subprocess.run(
-        ["opencode", *args],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=15,
-    ).stdout.strip()
-
-
-def list_models() -> None:
-    try:
-        endpoint = opencode("service", "status")
-        if not endpoint or endpoint == "stopped":
-            print("Model listing unavailable. The OpenCode service is stopped.")
-            return
-        password = opencode("service", "get", "password")
-        # An explicit server prevents the models command from starting a service.
-        models = opencode(
-            "models", "--server", endpoint, env={**os.environ, "OPENCODE_PASSWORD": password}
-        )
-    except (OSError, subprocess.SubprocessError):
-        print("Model listing unavailable from the running OpenCode service.")
-        return
-    matches = [line for line in models.splitlines() if line.startswith(f"{PROVIDER_ID}/")]
-    print(
-        "\n".join(matches) if matches else "No llm-home-lab models listed by the running service."
-    )
-
-
 def main() -> None:
     config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
     try:
@@ -179,8 +132,8 @@ def main() -> None:
             os.close(fd)
     except (OSError, ValueError) as error:
         sys.exit(f"OpenCode provider install failed: {error}")
-    print(result, flush=True)
-    list_models()
+    print(result)
+    print("For a running OpenCode service, run `opencode reload`, then `opencode models`.")
 
 
 if __name__ == "__main__":

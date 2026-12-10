@@ -46,10 +46,12 @@ outside your own machine.
 
 ### 3. Start the orchestrator
 
-For a trusted home-network setup, `just start` starts the gateway with auth disabled unless
-`ORCHESTRATOR_AUTH_ENABLED` is set. Run `just tui` in another terminal for the dashboard.
-It defaults to `http://127.0.0.1:8080` and uses `ORCHESTRATOR_BASE_URL` and
-`ORCHESTRATOR_API_KEY` when supplied. Both recipes disable the LM Studio CLI probe.
+For a trusted home-network setup, `just start` starts the gateway listening on all interfaces
+(`0.0.0.0`) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, so hosts on the LAN
+can connect. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is
+exported. Run `just tui` in another terminal for the dashboard. It defaults to
+`http://127.0.0.1:8080` and uses `ORCHESTRATOR_BASE_URL`; export `ORCHESTRATOR_API_KEY` when
+gateway auth is enabled.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
