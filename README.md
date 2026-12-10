@@ -373,6 +373,9 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | Default hard ceiling (3 hours) on a reservation that does not set its own |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | Longest ceiling a reservation may request. Must be at least `ORCHESTRATOR_LEASE_CEILING_S` |
 | `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing |
+| `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Client-backed nodes: minimum time before an on-demand model change is followed by another — see [on-demand model switching](docs/specs/20261210-on-demand-model-switching.md) |
+| `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Client-backed nodes: inactivity before the gateway releases an on-demand model and the node returns to its default |
+| `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Client-backed nodes: ready nodes kept on their configured default model before another is switched away |
 
 **Long-running generations**: the orchestrator always talks to LM Studio via its streaming
 protocol internally, even for a non-streaming caller — so `LMSTUDIO_TIMEOUT` is a *gap* timeout
