@@ -270,7 +270,6 @@ def create_app(
     model_idle_timeout_s: float = 60.0,
     min_curation_nodes: int = 0,
     max_nodes_per_model: int | None = None,
-    scale_out_delay_s: float = 3.0,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -691,12 +690,7 @@ def create_app(
         waiters = scheduling_queue.waiting_for(_names_for_model(model))
         if not waiters:
             return
-        committed_free = _incoming_slots(model)
-        waited_long_enough = (
-            time.monotonic() - min(entry.enqueued_monotonic for entry in waiters)
-            >= scale_out_delay_s
-        )
-        if len(waiters) <= committed_free and not waited_long_enough:
+        if len(waiters) <= _incoming_slots(model):
             return
         if max_nodes_per_model is not None and _nodes_committed_to(model) >= max_nodes_per_model:
             return

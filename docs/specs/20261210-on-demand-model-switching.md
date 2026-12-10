@@ -35,8 +35,8 @@ can load the model on a free node when ordinary routing has no loaded match.
   are waiting, switch another ready, unleased client node with matching weights and no work
   onto the model. Repeat until the configured maximum number of nodes for that model is
   reached. An unset maximum means every eligible node. The default-model floor still wins.
-- Treat the queue as under pressure when a waiting request is older than the scale-out delay,
-  or when more requests are waiting than the free slots already committed to the model.
+- Switch another node only when more requests are waiting than the slots already committed to
+  the model, so one waiting request never pulls a second node while a switch is in progress.
   Committed free slots are unused slots on nodes serving the model plus the slot count of
   nodes already switching to it. Do not scale out while any node serving the model has a free
   slot. A model with several slots stays on the nodes already serving it until those slots
@@ -54,7 +54,6 @@ can load the model on a free node when ordinary routing has no loaded match.
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Inactivity before releasing the automatic holder |
 | `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Ready client nodes to keep on their configured defaults |
 | `ORCHESTRATOR_MAX_NODES_PER_MODEL` | unset | Maximum nodes switched onto one model. Unset means every eligible node |
-| `ORCHESTRATOR_SCALE_OUT_DELAY_S` | `3` | How long a waiting request may sit before another node is switched on, when the queue is not already longer than the committed free slots |
 
 ## Acceptance scenarios
 

@@ -195,7 +195,6 @@ def create_default_app() -> FastAPI:
         model_idle_timeout_s=float(os.environ.get("ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S", "60")),
         min_curation_nodes=int(os.environ.get("ORCHESTRATOR_MIN_CURATION_NODES", "0")),
         max_nodes_per_model=_optional_int_env("ORCHESTRATOR_MAX_NODES_PER_MODEL"),
-        scale_out_delay_s=float(os.environ.get("ORCHESTRATOR_SCALE_OUT_DELAY_S", "3")),
     )
 
 

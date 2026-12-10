@@ -1062,7 +1062,6 @@ def test_saturated_one_slot_model_spreads_across_idle_nodes(tmp_path: Path) -> N
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=30,
         min_model_dwell_s=0,
     )
 
@@ -1115,7 +1114,6 @@ def test_scale_out_stops_at_the_configured_maximum(tmp_path: Path) -> None:
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=0,
         min_model_dwell_s=0,
         max_nodes_per_model=2,
     )
@@ -1144,9 +1142,7 @@ def test_scale_out_stops_at_the_configured_maximum(tmp_path: Path) -> None:
 def test_scale_out_never_uses_a_leased_node(tmp_path: Path) -> None:
     servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
     nodes = list(servers.values())
-    client, _ = _make_gateway(
-        tmp_path, servers, dispatch_poll_interval=0.01, scale_out_delay_s=0, min_model_dwell_s=0
-    )
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
 
     with client, ThreadPoolExecutor(max_workers=3) as pool:
         _announce_all(client, servers)
@@ -1179,7 +1175,6 @@ def test_default_model_floor_wins_over_scale_out(tmp_path: Path) -> None:
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=0,
         min_model_dwell_s=0,
         min_curation_nodes=2,
     )
@@ -1214,9 +1209,7 @@ def test_wide_model_does_not_scale_out_while_slots_remain(tmp_path: Path) -> Non
         "http://node-gemma.example:8081": gemma,
         "http://node-other.example:8081": other,
     }
-    client, _ = _make_gateway(
-        tmp_path, servers, dispatch_poll_interval=0.01, scale_out_delay_s=0, min_model_dwell_s=0
-    )
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
 
     with client, ThreadPoolExecutor(max_workers=3) as pool:
         _announce_all(client, servers)
@@ -1244,9 +1237,7 @@ def test_wide_model_does_not_scale_out_while_slots_remain(tmp_path: Path) -> Non
 def test_two_slots_hold_two_requests_on_one_node(tmp_path: Path) -> None:
     servers = _client_nodes("node-a", "node-b", hold_user_chats=True, splash_parallel=2)
     nodes = list(servers.values())
-    client, _ = _make_gateway(
-        tmp_path, servers, dispatch_poll_interval=0.01, scale_out_delay_s=0, min_model_dwell_s=0
-    )
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
 
     with client, ThreadPoolExecutor(max_workers=2) as pool:
         _announce_all(client, servers)
@@ -1274,7 +1265,6 @@ def test_scale_out_starts_when_the_queue_exceeds_incoming_slots(tmp_path: Path) 
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=30,
         min_model_dwell_s=0,
     )
 
@@ -1296,31 +1286,27 @@ def test_scale_out_starts_when_the_queue_exceeds_incoming_slots(tmp_path: Path) 
     assert [response.status_code for response in responses] == [200, 200, 200]
 
 
-def test_scale_out_waits_before_duplicating_a_switch_in_progress(tmp_path: Path) -> None:
-    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+def test_one_waiting_request_does_not_pull_more_nodes_while_a_switch_is_in_progress(
+    tmp_path: Path,
+) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", "node-d", "node-e", hold_user_chats=True)
     servers["http://node-b.example:8081"].switch_polls_until_ready = 10_000
     nodes = list(servers.values())
     client, _ = _make_gateway(
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=1.5,
         min_model_dwell_s=0,
     )
 
     with client, ThreadPoolExecutor(max_workers=2) as pool:
         _announce_all(client, servers)
-        started = time.monotonic()
         futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(2)]
         try:
             _wait_until(lambda: len(nodes[1].switch_calls) == 1, timeout=4)
+            time.sleep(0.5)
 
-            assert nodes[2].switch_calls == []
-            assert time.monotonic() - started < 1.5
-
-            _wait_until(lambda: len(nodes[2].switch_calls) == 1, timeout=4)
-
-            assert time.monotonic() - started >= 1.5
+            assert [len(node.switch_calls) for node in nodes] == [1, 1, 0, 0, 0]
 
             responses = _release_chats(nodes, futures)
         finally:
@@ -1328,6 +1314,33 @@ def test_scale_out_waits_before_duplicating_a_switch_in_progress(tmp_path: Path)
                 node.release_chats.set()
 
     assert [response.status_code for response in responses] == [200, 200]
+
+
+def test_three_waiting_requests_switch_exactly_three_nodes(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", "node-d", "node-e", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: sum(len(node.user_chats_started) for node in nodes) == 3)
+            time.sleep(0.5)
+
+            assert sum(len(node.switch_calls) for node in nodes) == 3
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
 
 
 def test_scale_out_does_not_move_a_node_serving_another_model(tmp_path: Path) -> None:
@@ -1347,9 +1360,7 @@ def test_scale_out_does_not_move_a_node_serving_another_model(tmp_path: Path) ->
             }
         ]
     nodes = list(servers.values())
-    client, _ = _make_gateway(
-        tmp_path, servers, dispatch_poll_interval=0.01, scale_out_delay_s=0, min_model_dwell_s=0
-    )
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
 
     with client, ThreadPoolExecutor(max_workers=3) as pool:
         _announce_all(client, servers)
@@ -1391,7 +1402,6 @@ def test_scaled_out_nodes_return_to_their_defaults_when_idle(tmp_path: Path) -> 
         tmp_path,
         servers,
         dispatch_poll_interval=0.01,
-        scale_out_delay_s=0,
         min_model_dwell_s=0.15,
         model_idle_timeout_s=0.05,
     )

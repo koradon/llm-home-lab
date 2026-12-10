@@ -34,9 +34,8 @@ default even if the gateway exits.
 
 When a model is already loaded and every slot on every node serving it is busy, switch another
 ready, unleased client node that has the weights and no work onto that model. Do this only under
-queue pressure: a waiting request has waited longer than a short configured delay, or more
-requests are waiting than the free slots already committed to the model (unused slots on nodes
-serving it, plus the slots of nodes already switching to it). Stop at a configured maximum
+queue pressure: more requests are waiting than the slots already committed to the model (unused
+slots on nodes serving it, plus the slots of nodes already switching to it). Stop at a configured maximum
 number of nodes for that model, which defaults to every eligible node. The minimum number of
 nodes kept on their configured defaults still wins. Do not move a node away from a model it is
 already serving in order to scale another model out. Each extra node uses the same dwell, idle
