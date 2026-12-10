@@ -1,4 +1,5 @@
 Feature: Load a client-backed model on demand
+  # Decision documented in ../../adr/0022-on-demand-client-model-switching.md.
 
   Scenario Outline: A cold request waits for the selected node
     Given a free client-backed node has weights for a cold model

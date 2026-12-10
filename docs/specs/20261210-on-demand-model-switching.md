@@ -46,6 +46,6 @@ See [on-demand switching scenarios](features/20261210-on-demand-model-switching.
 
 ## Related
 
-- [Switch client-backed models on demand](../adr/0021-on-demand-client-model-switching.md)
+- [ADR 0022](../adr/0022-on-demand-client-model-switching.md)
 - [Node test lease](20261025-node-test-lease.md)
 - [Client discovery and async lease switch](20261209-client-discovery-announce-and-async-lease-switch.md)

@@ -1,4 +1,4 @@
-# Switch client-backed models on demand
+# ADR 0022 — Switch client-backed models on demand
 
 ## Status
 
