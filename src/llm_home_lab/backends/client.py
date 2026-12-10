@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -21,11 +22,34 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
-from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, RouterAttestation
+from llm_home_lab.backends.llamaserver import (
+    LlamaCPPServerBackend,
+    ModelNotResidentError,
+    RouterAttestation,
+)
 
 logger = logging.getLogger(__name__)
 
 CONTRACT_VERSION = "1"
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+
+
+@dataclass(frozen=True)
+class SplashAttestation:
+    model_name: str
+    build_id: str
+    maximum_context_tokens: int
+    slots: int
+    kv_capacity_tokens: int | None
+    kv_format: str | None
+    hard_budget_bytes: int | None
+    fixed_runtime_bytes: int | None
+    dynamic_budget_bytes: int | None
+    target_weights_bytes: int | None
+    draft_weights_bytes: int | None
+    memory_pressure: str | None
+    thermal_state: str | None
+    pins: dict[str, str | None]
 
 
 class NodeClientError(BackendError):
@@ -357,6 +381,155 @@ class NodeClientBackend:
             return await helper.count_input_tokens(request, check_lease)
         finally:
             await helper._client.aclose()
+
+    async def attest_splash(self, check_lease: Callable[[], None]) -> SplashAttestation:
+        try:
+            response = await self._client.get("/status", timeout=self.health_timeout)
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError("splash runtime status timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError("splash runtime status unreachable") from exc
+        check_lease()
+        if response.status_code != 200:
+            raise BackendError("splash runtime status unavailable")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise BackendError("splash runtime status returned invalid JSON") from exc
+        return _parse_splash_status(payload)
+
+    async def count_splash_input_tokens(
+        self,
+        request: ChatCompletionRequest,
+        canonical_model: str,
+        check_lease: Callable[[], None],
+    ) -> int:
+        attestation = await self.attest_splash(check_lease)
+        if attestation.model_name not in (canonical_model, request.model):
+            raise ModelNotResidentError("requested model is not resident on the leased splash node")
+
+        body: dict[str, Any] = {
+            "model": canonical_model,
+            "messages": [msg.model_dump(exclude_none=True) for msg in request.messages],
+        }
+        if request.tools is not None:
+            body["tools"] = request.tools
+        if request.tool_choice is not None:
+            body["tool_choice"] = request.tool_choice
+        if request.chat_template_kwargs is not None:
+            body["chat_template_kwargs"] = request.chat_template_kwargs
+        if request.reasoning_effort is not None:
+            body["reasoning_effort"] = request.reasoning_effort
+
+        try:
+            response = await self._client.post(
+                "/v1/chat/completions/count_tokens",
+                json=body,
+                timeout=self.health_timeout,
+            )
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError("splash input token count timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError("splash input token count unreachable") from exc
+        check_lease()
+        if response.status_code != 200:
+            raise BackendError("splash input token count unavailable")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise BackendError("splash input token count returned invalid JSON") from exc
+        tokens = payload.get("input_tokens") if isinstance(payload, dict) else None
+        if type(tokens) is not int or tokens <= 0:
+            raise BackendError("splash did not return a valid input_tokens count")
+        return tokens
+
+
+def _sha256_pin(value: object) -> str | None:
+    if isinstance(value, str) and _SHA256_RE.fullmatch(value):
+        return value.lower()
+    return None
+
+
+def _pos_int(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def _nonneg_int(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _parse_splash_status(payload: object) -> SplashAttestation:
+    if not isinstance(payload, dict) or payload.get("ready") is not True:
+        raise BackendError("splash engine is not ready")
+
+    max_ctx = _pos_int(payload.get("maximum_context_tokens"))
+    if max_ctx is None:
+        raise BackendError("splash status missing maximum_context_tokens")
+
+    instance = payload.get("instance")
+    instance_model = instance.get("model") if isinstance(instance, dict) else None
+    memory_plan = payload.get("memory_plan")
+    plan_model_obj = memory_plan.get("model") if isinstance(memory_plan, dict) else None
+    plan_model = plan_model_obj.get("model_name") if isinstance(plan_model_obj, dict) else None
+    if (
+        isinstance(instance_model, str)
+        and instance_model
+        and isinstance(plan_model, str)
+        and plan_model
+        and instance_model != plan_model
+    ):
+        raise BackendError("splash status reported conflicting model identities")
+    model_name = (
+        instance_model
+        if isinstance(instance_model, str) and instance_model
+        else (plan_model if isinstance(plan_model, str) and plan_model else None)
+    )
+    if model_name is None:
+        raise BackendError("splash status missing model identity")
+
+    budget = memory_plan.get("budget") if isinstance(memory_plan, dict) else None
+    if not isinstance(budget, dict):
+        raise BackendError("splash status missing memory budget")
+    slots = _pos_int(budget.get("maximum_batch_width"))
+    if slots is None:
+        raise BackendError("splash status missing maximum_batch_width")
+
+    identity = payload.get("identity")
+    cache_id = identity.get("cache") if isinstance(identity, dict) else None
+    kv_id = identity.get("kv") if isinstance(identity, dict) else None
+    build_id = cache_id.get("build_id") if isinstance(cache_id, dict) else None
+    if not isinstance(build_id, str) or not build_id:
+        raise BackendError("splash status missing build_id")
+
+    kv_format = kv_id.get("format") if isinstance(kv_id, dict) else None
+    memory_pressure = payload.get("memory_pressure")
+    thermal_state = payload.get("thermal_state")
+    pins: dict[str, str | None] = {
+        "weights": _sha256_pin(
+            kv_id.get("target_model_sha256") if isinstance(kv_id, dict) else None
+        ),
+        "tokenizer": None,
+        "chat_template": None,
+        "launch_config": _sha256_pin(
+            cache_id.get("loaded_model_layout_sha256") if isinstance(cache_id, dict) else None
+        ),
+    }
+    return SplashAttestation(
+        model_name=model_name,
+        build_id=build_id,
+        maximum_context_tokens=max_ctx,
+        slots=slots,
+        kv_capacity_tokens=_pos_int(budget.get("kv_capacity_tokens")),
+        kv_format=kv_format if isinstance(kv_format, str) else None,
+        hard_budget_bytes=_nonneg_int(budget.get("hard_budget_bytes")),
+        fixed_runtime_bytes=_nonneg_int(budget.get("fixed_runtime_bytes")),
+        dynamic_budget_bytes=_nonneg_int(budget.get("dynamic_budget_bytes")),
+        target_weights_bytes=_nonneg_int(budget.get("target_weights_bytes")),
+        draft_weights_bytes=_nonneg_int(budget.get("draft_weights_bytes")),
+        memory_pressure=memory_pressure if isinstance(memory_pressure, str) else None,
+        thermal_state=thermal_state if isinstance(thermal_state, str) else None,
+        pins=pins,
+    )
 
 
 def _int_or_zero(value: object) -> int:

@@ -4,6 +4,7 @@ from functools import cache
 from pathlib import Path
 
 from llm_home_lab.api.models import ChatCompletionRequest
+from llm_home_lab.backends.client import SplashAttestation
 from llm_home_lab.backends.llamaserver import MODEL_PIN_FIELDS, RouterAttestation
 from llm_home_lab.leases.models import LeaseSettings
 from llm_home_lab.registry.models import HostInfo
@@ -79,4 +80,55 @@ def runtime_body(
             "min_active_nodes": settings.min_active_nodes,
         },
         "models": models,
+    }
+
+
+def splash_runtime_body(
+    host: HostInfo,
+    attestation: SplashAttestation,
+    build: str,
+    settings: LeaseSettings,
+    aliases: tuple[str, ...] = (),
+) -> dict[str, object]:
+    model_key = aliases[0] if aliases else attestation.model_name
+    return {
+        "schema": "e4-gateway-runtime-v1",
+        "host_id": host.host_id,
+        "backend_type": host.capabilities.backend_type,
+        "active_engine": "splash",
+        "router_max_resident_models": 1,
+        "forwards_seed": "seed" in ChatCompletionRequest.model_fields,
+        "gateway": build,
+        "llama_server": None,
+        "splash": {
+            "build_id": attestation.build_id,
+            "maximum_context_tokens": attestation.maximum_context_tokens,
+            "kv_capacity_tokens": attestation.kv_capacity_tokens,
+            "kv_format": attestation.kv_format,
+            "maximum_batch_width": attestation.slots,
+            "hard_budget_bytes": attestation.hard_budget_bytes,
+            "fixed_runtime_bytes": attestation.fixed_runtime_bytes,
+            "dynamic_budget_bytes": attestation.dynamic_budget_bytes,
+            "target_weights_bytes": attestation.target_weights_bytes,
+            "draft_weights_bytes": attestation.draft_weights_bytes,
+            "memory_pressure": attestation.memory_pressure,
+            "thermal_state": attestation.thermal_state,
+        },
+        "lease_settings": {
+            "ttl_seconds": int(settings.ttl.total_seconds()),
+            "max_ceiling_seconds": int(settings.max_ceiling.total_seconds()),
+            "min_active_nodes": settings.min_active_nodes,
+        },
+        "models": {
+            model_key: {
+                "identity": attestation.model_name,
+                "alias": attestation.model_name,
+                "aliases": list(aliases),
+                "context": attestation.maximum_context_tokens,
+                "slot_class": f"{attestation.slots}x{attestation.maximum_context_tokens}",
+                "pins": dict(attestation.pins),
+                "slots": attestation.slots,
+                "autoload": False,
+            }
+        },
     }
