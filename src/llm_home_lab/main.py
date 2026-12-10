@@ -33,6 +33,13 @@ DEFAULT_HOST_REGISTRY_DB_PATH = "./data/host_registry.db"
 logger = logging.getLogger(__name__)
 
 
+def _optional_int_env(name: str) -> int | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    return int(raw)
+
+
 def _auth_enabled() -> bool:
     return os.environ.get("ORCHESTRATOR_AUTH_ENABLED", "true").strip().lower() not in (
         "false",
@@ -187,6 +194,8 @@ def create_default_app() -> FastAPI:
         min_model_dwell_s=float(os.environ.get("ORCHESTRATOR_MIN_MODEL_DWELL_S", "30")),
         model_idle_timeout_s=float(os.environ.get("ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S", "60")),
         min_curation_nodes=int(os.environ.get("ORCHESTRATOR_MIN_CURATION_NODES", "0")),
+        max_nodes_per_model=_optional_int_env("ORCHESTRATOR_MAX_NODES_PER_MODEL"),
+        scale_out_delay_s=float(os.environ.get("ORCHESTRATOR_SCALE_OUT_DELAY_S", "3")),
     )
 
 
