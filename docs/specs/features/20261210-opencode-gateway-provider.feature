@@ -1,11 +1,18 @@
 Feature: Use the gateway from OpenCode
 
   Scenario: Install alongside existing OpenCode settings
-    Given the user has an existing OpenCode global config
-    When the user adds the llm-home-lab provider and starts OpenCode
-    Then the existing settings still apply
+    Given the user has an OpenCode global config with a provider and comments
+    When the user runs just opencode-install
+    Then a timestamped backup contains the original configuration
+    And the existing provider and comments are preserved
     And qwen4-35b-a3b appears under the llm-home-lab provider
     And selecting the model requires no gateway token
+
+  Scenario: Repeat installation
+    Given llm-home-lab is already registered
+    When the user runs just opencode-install again
+    Then the command reports that the provider is already installed
+    And the config and its backups are unchanged
 
   Scenario: Ask Qwen a question through the ordinary gateway route
     Given the llm-home-lab provider is installed
