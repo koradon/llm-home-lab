@@ -16,7 +16,7 @@ Run `just tui` in a separate terminal to open the dashboard. It uses
 `ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
 Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.
 
-From the repository root, use `just` and Python 3.12 or later to install the provider.
+From the repository root, use `just` and `uv` to install the provider with the project's Python 3.12 or later.
 
 ```sh
 just opencode-install

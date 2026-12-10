@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,8 @@ def recipe_environment(tmp_path):
     config_dir = tmp_path / "config" / "opencode"
     uv = bin_dir / "uv"
     uv.write_text(
-        """#!/bin/sh
+        f"""#!/bin/sh
+[ "$*" = "run python scripts/install_opencode_provider.py" ] && exec "{sys.executable}" "$3"
 printf '%s\n' "$*" "$ORCHESTRATOR_LMS_BINARY_PATH" "$ORCHESTRATOR_AUTH_ENABLED" \
     "$ORCHESTRATOR_BASE_URL" "$ORCHESTRATOR_API_KEY"
 """
