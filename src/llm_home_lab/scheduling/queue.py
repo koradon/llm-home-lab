@@ -43,7 +43,12 @@ class SchedulingQueue:
             tier[session_id] = deque()
             self._rotations.setdefault(priority, deque()).append(session_id)
         tier[session_id].append(
-            QueueEntry(request_id=request_id, session_id=session_id, priority=priority, at=at)
+            QueueEntry(
+                request_id=request_id,
+                session_id=session_id,
+                priority=priority,
+                at=at,
+            )
         )
 
     def depth(self) -> int:
@@ -53,6 +58,18 @@ class SchedulingQueue:
 
     def has_waiters_for(self, models: Collection[str]) -> bool:
         return any(model in models for model in self._entry_models.values())
+
+    def waiting_for(self, models: Collection[str]) -> list[QueueEntry]:
+        wanted = set(models)
+        if not wanted:
+            return []
+        matched: list[QueueEntry] = []
+        for tier in self._tiers.values():
+            for session_queue in tier.values():
+                for entry in session_queue:
+                    if self._entry_models.get(entry.request_id) in wanted:
+                        matched.append(entry)
+        return matched
 
     def cancel(self, request_id: str, session_id: str, priority: int) -> None:
         self._eligibility.pop(request_id, None)

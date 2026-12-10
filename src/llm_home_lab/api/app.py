@@ -269,6 +269,7 @@ def create_app(
     min_model_dwell_s: float = 30.0,
     model_idle_timeout_s: float = 60.0,
     min_curation_nodes: int = 0,
+    max_nodes_per_model: int | None = None,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -582,6 +583,35 @@ def create_app(
                 finally:
                     state.automatic = None
 
+    def _begin_automatic_switch(
+        host: HostInfo,
+        entry: ClientModelEntry,
+        drain_s: int,
+        load_s: int,
+        *,
+        reuse_holder: bool,
+    ) -> bool:
+        state = client_states[host.host_id]
+        if not _can_switch_client(host, state, entry, reuse_holder=reuse_holder):
+            return False
+        backend = _backend_for(host.host_id, host.capabilities)
+        if not isinstance(backend, NodeClientBackend):
+            return False
+        operation = _AutomaticSwitch(entry)
+        previous = state.automatic
+        state.automatic = operation
+        if previous is not None and previous.task is not None:
+            previous.task.cancel()
+        task = asyncio.create_task(
+            _run_client_switch(
+                host, state, backend, operation, drain_s, load_s, reuse_holder=reuse_holder
+            )
+        )
+        operation.task = task
+        automatic_tasks.add(task)
+        task.add_done_callback(automatic_tasks.discard)
+        return True
+
     def _start_client_switch(model: str, attempted: set[str]) -> None:
         pending = {
             host_id
@@ -609,26 +639,76 @@ def create_app(
                 or (entry.engine, entry.id) == (policy.default_engine, policy.default_model)
             ):
                 continue
-            reuse_holder = previous is not None
-            if not _can_switch_client(host, state, entry, reuse_holder=reuse_holder):
+            if _begin_automatic_switch(
+                host, entry, drain_s, load_s, reuse_holder=previous is not None
+            ):
+                attempted.add(host.host_id)
+                return
+
+    def _names_for_model(model: str) -> set[str]:
+        names = {model}
+        for state in client_states.values():
+            if state.capabilities is None:
                 continue
-            backend = _backend_for(host.host_id, host.capabilities)
-            if not isinstance(backend, NodeClientBackend):
+            entry = state.capabilities.find_model(model)
+            if entry is not None:
+                names.add(entry.id)
+                names.update(entry.aliases)
+        return names
+
+    def _nodes_committed_to(model: str) -> int:
+        count = 0
+        for host in registry.hosts():
+            state = client_states.get(host.host_id)
+            operation = None if state is None else state.automatic
+            if operation is not None and operation.entry.matches(model):
+                count += 1
+            elif _client_serves(host, model):
+                count += 1
+        return count
+
+    def _incoming_slots(model: str) -> int:
+        slots = 0
+        for state in client_states.values():
+            operation = state.automatic
+            if operation is None or operation.ready or not operation.entry.matches(model):
                 continue
-            operation = _AutomaticSwitch(entry)
-            state.automatic = operation
-            if previous is not None and previous.task is not None:
-                previous.task.cancel()
-            attempted.add(host.host_id)
-            task = asyncio.create_task(
-                _run_client_switch(
-                    host, state, backend, operation, drain_s, load_s, reuse_holder=reuse_holder
-                )
-            )
-            operation.task = task
-            automatic_tasks.add(task)
-            task.add_done_callback(automatic_tasks.discard)
+            slots += max(1, operation.entry.parallel)
+        return slots
+
+    def _maybe_scale_out(model: str) -> None:
+        """Switch one more idle node onto a model whose serving slots are all busy."""
+        serving = [host for host in registry.hosts() if _client_serves(host, model)]
+        if not serving:
             return
+        free = sum(
+            max(0, host.effective_max_concurrent_requests(model) - host.in_flight)
+            for host in serving
+        )
+        if free > 0:
+            return
+        waiters = scheduling_queue.waiting_for(_names_for_model(model))
+        if not waiters:
+            return
+        if len(waiters) <= _incoming_slots(model):
+            return
+        if max_nodes_per_model is not None and _nodes_committed_to(model) >= max_nodes_per_model:
+            return
+        for host in sorted(registry.hosts(), key=lambda item: item.host_id):
+            state = client_states.get(host.host_id)
+            if (
+                state is None
+                or state.automatic is not None
+                or not _at_client_default(state)
+                or _client_serves(host, model)
+            ):
+                continue
+            target = _auto_target(host, model)
+            if target is None:
+                continue
+            entry, drain_s, load_s = target
+            if _begin_automatic_switch(host, entry, drain_s, load_s, reuse_holder=False):
+                return
 
     def _apply_client_capabilities(
         host_id: str,
@@ -2446,6 +2526,7 @@ def create_app(
                 while (remaining := deadline - time.monotonic()) > 0:
                     if cold_budget is not None and not current_matching_hosts():
                         _start_client_switch(request.model, attempted)
+                    _maybe_scale_out(request.model)
                     await asyncio.sleep(min(dispatch_poll_interval, remaining))
                     for host_id, (probed_host, task) in list(discovery_tasks.items()):
                         if task.done():

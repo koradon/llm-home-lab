@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 import time
-from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,12 @@ class FakeNodeClientServer:
         switch_error: tuple[int, str, str] | None = None,
         switch_ends_in_error: bool = False,
         omit_usage_keys: bool = False,
+        default_engine: str = "llama-cpp",
+        default_model: str = "gemma-4-e4b",
+        active_engine: str | None = None,
+        active_model: str | None = None,
+        splash_parallel: int = 1,
+        hold_user_chats: bool = False,
     ) -> None:
         self.node_id = node_id
         self.token = token
@@ -62,6 +70,12 @@ class FakeNodeClientServer:
         self.switch_error = switch_error
         self.switch_ends_in_error = switch_ends_in_error
         self.omit_usage_keys = omit_usage_keys
+        self.default_engine = default_engine
+        self.default_model = default_model
+        self.splash_parallel = splash_parallel
+        self.hold_user_chats = hold_user_chats
+        self.release_chats = threading.Event()
+        self.user_chats_started: list[str] = []
         self.offline = False
         self.drain_timeout_s = 180
         self.cold_warmup_timeout_s = 1200
@@ -69,8 +83,8 @@ class FakeNodeClientServer:
 
         self.state = "ready"
         self.ready = True
-        self.active_engine: str | None = "llama-cpp"
-        self.active_model: str | None = "gemma-4-e4b"
+        self.active_engine: str | None = active_engine or default_engine
+        self.active_model: str | None = active_model or default_model
         self.holder: str | None = None
         self.holder_expires_at: str | None = None
         self.transition: dict[str, object] | None = None
@@ -85,7 +99,25 @@ class FakeNodeClientServer:
         self.extra_models: list[dict[str, Any]] = []
 
     def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self._handle)
+        return httpx.MockTransport(self._handle_async)
+
+    def _hold_this_chat(self, request: httpx.Request) -> bool:
+        if not self.hold_user_chats or request.url.path != "/v1/chat/completions":
+            return False
+        body = json.loads(request.content.decode())
+        messages = body.get("messages") or []
+        if not messages or not isinstance(messages[0], dict):
+            return False
+        return messages[0].get("content") != "Hello"
+
+    async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        if self._hold_this_chat(request):
+            body = json.loads(request.content.decode())
+            model = body.get("model")
+            self.user_chats_started.append(model if isinstance(model, str) else "")
+            while not self.release_chats.is_set():
+                await asyncio.sleep(0.01)
+        return self._handle(request)
 
     def _capabilities_payload(self) -> dict[str, Any]:
         llama_models: list[dict[str, Any]] = [
@@ -120,7 +152,7 @@ class FakeNodeClientServer:
                 "weights_present": True,
                 "aliases": ["qwen4"],
                 "context_window": 131072,
-                "parallel": 1,
+                "parallel": self.splash_parallel,
                 "tool_calling": True,
                 "estimated_ram_gb": 22.0,
                 "ram_measured": False,
@@ -137,8 +169,8 @@ class FakeNodeClientServer:
                 "wired_limit_mb": 29696,
             },
             "policy": {
-                "default_engine": "llama-cpp",
-                "default_model": "gemma-4-e4b",
+                "default_engine": self.default_engine,
+                "default_model": self.default_model,
                 "default_holder_ttl_s": 180,
                 "drain_timeout_s": self.drain_timeout_s,
                 "warm_switch_timeout_s": 300,
@@ -151,7 +183,7 @@ class FakeNodeClientServer:
         }
 
     def _status_payload(self) -> dict[str, Any]:
-        slots = 1 if self.active_engine == "splash" else self.default_slots
+        slots = self.splash_parallel if self.active_engine == "splash" else self.default_slots
         return {
             "contract_version": "1",
             "catalog_revision": self.catalog_revision,
@@ -253,8 +285,8 @@ class FakeNodeClientServer:
             self.holder_expires_at = None
             self.state = "ready"
             self.ready = True
-            self.active_engine = "llama-cpp"
-            self.active_model = "gemma-4-e4b"
+            self.active_engine = self.default_engine
+            self.active_model = self.default_model
             self.transition = None
             self._pending_target = None
             return httpx.Response(204)
@@ -996,3 +1028,401 @@ def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> No
             ("llama-cpp", "second-llama"),
         ]
         assert node.switch_calls[0]["holder"] == node.switch_calls[1]["holder"]
+
+
+def _client_nodes(*names: str, **node_options: Any) -> dict[str, FakeNodeClientServer]:
+    nodes = [FakeNodeClientServer(node_id=name, **node_options) for name in names]
+    return {f"http://{node.node_id}.example:8081": node for node in nodes}
+
+
+def _announce_all(client: TestClient, servers: Mapping[str, FakeNodeClientServer]) -> None:
+    for url, node in servers.items():
+        _announce(client, node.node_id, url)
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 8.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError("timed out waiting for condition")
+
+
+def _release_chats(nodes: list[FakeNodeClientServer], futures: list[Future[Any]]) -> list[Any]:
+    for node in nodes:
+        node.release_chats.set()
+    return [future.result(timeout=8) for future in futures]
+
+
+def test_saturated_one_slot_model_spreads_across_idle_nodes(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(
+                lambda: (
+                    all(node.active_model == "qwen4-35b-a3b" for node in nodes)
+                    and sum(len(node.user_chats_started) for node in nodes) == 3
+                )
+            )
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert {response.headers["x-backend-id"] for response in responses} == {
+        "node-a",
+        "node-b",
+        "node-c",
+    }
+
+
+def test_one_request_switches_a_single_node(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c")
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
+
+    with client:
+        _announce_all(client, servers)
+
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        assert response.status_code == 200
+        switched = [node for node in servers.values() if node.switch_calls]
+        assert len(switched) == 1
+        assert switched[0].node_id == response.headers["x-backend-id"]
+        assert all(
+            node.active_model == "gemma-4-e4b" for node in servers.values() if not node.switch_calls
+        )
+
+
+def test_scale_out_stops_at_the_configured_maximum(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+        max_nodes_per_model=2,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: sum(len(node.switch_calls) for node in nodes) == 2)
+            time.sleep(0.4)
+
+            assert sum(len(node.switch_calls) for node in nodes) == 2
+            assert nodes[2].switch_calls == []
+            assert nodes[2].active_model == "gemma-4-e4b"
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert {response.headers["x-backend-id"] for response in responses} <= {"node-a", "node-b"}
+    assert nodes[2].switch_calls == []
+
+
+def test_scale_out_never_uses_a_leased_node(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        lease = client.post("/v1/node-leases", json={"host_id": "node-c", "holder": "test"})
+
+        assert lease.status_code == 201
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(
+                lambda: sum(node.active_model == "qwen4-35b-a3b" for node in nodes[:2]) == 2
+            )
+            time.sleep(0.4)
+
+            assert nodes[2].active_model == "gemma-4-e4b"
+            assert all(call["model"] != "qwen4-35b-a3b" for call in nodes[2].switch_calls)
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert all(response.headers["x-backend-id"] != "node-c" for response in responses)
+
+
+def test_default_model_floor_wins_over_scale_out(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+        min_curation_nodes=2,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: sum(len(node.switch_calls) for node in nodes) == 1)
+            time.sleep(0.4)
+
+            assert sum(len(node.switch_calls) for node in nodes) == 1
+            assert sum(node.active_model == "gemma-4-e4b" for node in nodes) == 2
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+
+
+def test_wide_model_does_not_scale_out_while_slots_remain(tmp_path: Path) -> None:
+    gemma = FakeNodeClientServer(node_id="node-gemma", hold_user_chats=True)
+    other = FakeNodeClientServer(
+        node_id="node-other",
+        default_engine="splash",
+        default_model="qwen4-35b-a3b",
+        hold_user_chats=True,
+    )
+    servers = {
+        "http://node-gemma.example:8081": gemma,
+        "http://node-other.example:8081": other,
+    }
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [
+            pool.submit(client.post, "/v1/chat/completions", json=_chat("gemma-4-e4b"))
+            for _ in range(3)
+        ]
+        try:
+            _wait_until(lambda: len(gemma.user_chats_started) == 3)
+            time.sleep(0.4)
+
+            assert other.switch_calls == []
+            assert other.active_model == "qwen4-35b-a3b"
+            assert gemma.user_chats_started == ["gemma-4-e4b"] * 3
+
+            responses = _release_chats([gemma, other], futures)
+        finally:
+            gemma.release_chats.set()
+            other.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert {response.headers["x-backend-id"] for response in responses} == {"node-gemma"}
+
+
+def test_two_slots_hold_two_requests_on_one_node(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", hold_user_chats=True, splash_parallel=2)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
+
+    with client, ThreadPoolExecutor(max_workers=2) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(2)]
+        try:
+            _wait_until(lambda: sum(len(node.user_chats_started) for node in nodes) == 2)
+            time.sleep(0.4)
+
+            assert sum(len(node.switch_calls) for node in nodes) == 1
+            assert sorted(len(node.user_chats_started) for node in nodes) == [0, 2]
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200]
+
+
+def test_scale_out_starts_when_the_queue_exceeds_incoming_slots(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    servers["http://node-b.example:8081"].switch_polls_until_ready = 10_000
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: len(nodes[2].switch_calls) == 1, timeout=4)
+
+            assert len(nodes[0].switch_calls) == 1
+            assert len(nodes[1].switch_calls) == 1
+            assert nodes[1].active_model != "qwen4-35b-a3b"
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+
+
+def test_one_waiting_request_does_not_pull_more_nodes_while_a_switch_is_in_progress(
+    tmp_path: Path,
+) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", "node-d", "node-e", hold_user_chats=True)
+    servers["http://node-b.example:8081"].switch_polls_until_ready = 10_000
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=2) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(2)]
+        try:
+            _wait_until(lambda: len(nodes[1].switch_calls) == 1, timeout=4)
+            time.sleep(0.5)
+
+            assert [len(node.switch_calls) for node in nodes] == [1, 1, 0, 0, 0]
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200]
+
+
+def test_three_waiting_requests_switch_exactly_three_nodes(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", "node-d", "node-e", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: sum(len(node.user_chats_started) for node in nodes) == 3)
+            time.sleep(0.5)
+
+            assert sum(len(node.switch_calls) for node in nodes) == 3
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+
+
+def test_scale_out_does_not_move_a_node_serving_another_model(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    for node in servers.values():
+        node.extra_models = [
+            {
+                "id": "second-llama",
+                "presence": "cold",
+                "weights_present": True,
+                "aliases": [],
+                "context_window": 8192,
+                "parallel": 1,
+                "tool_calling": False,
+                "estimated_ram_gb": 4.0,
+                "ram_measured": False,
+            }
+        ]
+    nodes = list(servers.values())
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01, min_model_dwell_s=0)
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        busy = pool.submit(client.post, "/v1/chat/completions", json=_chat("second-llama"))
+        try:
+            _wait_until(
+                lambda: (
+                    nodes[0].active_model == "second-llama"
+                    and len(nodes[0].user_chats_started) == 1
+                )
+            )
+            futures = [
+                pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(2)
+            ]
+            _wait_until(
+                lambda: (
+                    nodes[1].active_model == "qwen4-35b-a3b"
+                    and nodes[2].active_model == "qwen4-35b-a3b"
+                )
+            )
+            time.sleep(0.3)
+
+            assert nodes[0].active_model == "second-llama"
+            assert all(call["model"] != "qwen4-35b-a3b" for call in nodes[0].switch_calls)
+
+            responses = _release_chats(nodes, [busy, *futures])
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert responses[0].headers["x-backend-id"] == "node-a"
+
+
+def test_scaled_out_nodes_return_to_their_defaults_when_idle(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
+    nodes = list(servers.values())
+    client, _ = _make_gateway(
+        tmp_path,
+        servers,
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0.15,
+        model_idle_timeout_s=0.05,
+    )
+
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
+        _announce_all(client, servers)
+        futures = [pool.submit(client.post, "/v1/chat/completions", json=_chat()) for _ in range(3)]
+        try:
+            _wait_until(lambda: all(node.active_model == "qwen4-35b-a3b" for node in nodes))
+
+            responses = _release_chats(nodes, futures)
+        finally:
+            for node in nodes:
+                node.release_chats.set()
+
+        assert [response.status_code for response in responses] == [200, 200, 200]
+
+        _wait_until(
+            lambda: all(
+                node.active_model == "gemma-4-e4b" and node.holder is None for node in nodes
+            )
+        )
+
+    assert all(node.release_calls for node in nodes)

@@ -31,6 +31,20 @@ can load the model on a free node when ordinary routing has no loaded match.
   same node, the gateway can reuse its holder after dwell if the current model has no work.
 - Preserve a configurable minimum of ready, unleased client nodes serving their configured
   defaults in ordinary routing before automatically moving another node away from its default.
+- When every slot on every node already serving a model is busy, and requests for that model
+  are waiting, switch another ready, unleased client node with matching weights and no work
+  onto the model. Repeat until the configured maximum number of nodes for that model is
+  reached. An unset maximum means every eligible node. The default-model floor still wins.
+- Switch another node only when more requests are waiting than the slots already committed to
+  the model, so one waiting request never pulls a second node while a switch is in progress.
+  Committed free slots are unused slots on nodes serving the model plus the slot count of
+  nodes already switching to it. Do not scale out while any node serving the model has a free
+  slot. A model with several slots stays on the nodes already serving it until those slots
+  are full.
+- Do not move a node off a model it is already serving in order to scale out a different
+  model. Each additional node follows the same dwell, idle return, plain-string check, and
+  lease rules as the first switch.
+- Dispatch a queued request to whichever matching node becomes ready first.
 
 ## Gateway settings
 
@@ -39,6 +53,7 @@ can load the model on a free node when ordinary routing has no loaded match.
 | `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Minimum time before changing a model again |
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Inactivity before releasing the automatic holder |
 | `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Ready client nodes to keep on their configured defaults |
+| `ORCHESTRATOR_MAX_NODES_PER_MODEL` | unset | Maximum nodes switched onto one model. Unset means every eligible node |
 
 ## Acceptance scenarios
 
@@ -47,5 +62,6 @@ See [on-demand switching scenarios](features/20261210-on-demand-model-switching.
 ## Related
 
 - [ADR 0022](../adr/0022-on-demand-client-model-switching.md)
+- [Scale-out tracking issue](https://github.com/koradon/llm-home-lab/issues/124)
 - [Node test lease](20261025-node-test-lease.md)
 - [Client discovery and async lease switch](20261209-client-discovery-announce-and-async-lease-switch.md)

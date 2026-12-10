@@ -36,3 +36,38 @@ Feature: Load a client-backed model on demand
     Given an automatically loaded model rejects a minimal plain-string chat request
     When the gateway checks compatibility after loading
     Then it skips the model on that node
+
+  Scenario: A full one-slot model spreads across idle nodes
+    Given three ready client nodes can load a one-slot model and two of them are idle on their defaults
+    When three requests for that model are in flight together
+    Then each request is served by a different node
+
+  Scenario: A single request uses one node
+    Given several idle client nodes can load a model
+    When one request names that model
+    Then the gateway switches only one node
+
+  Scenario: Scale-out stops at the configured maximum
+    Given the maximum number of nodes for a model is two
+    When more requests are waiting than those two nodes can serve
+    Then the gateway does not switch a third node onto the model
+
+  Scenario: A leased node is never used for scale-out
+    Given one eligible node is held by a live lease
+    When other requests need more nodes for a full model
+    Then the leased node stays on its current model
+
+  Scenario: The default-model floor wins over scale-out
+    Given switching another node would drop ordinary routing below the default-model floor
+    When a full model's queue is under pressure
+    Then the gateway leaves the remaining default models loaded
+
+  Scenario: A model with free slots does not scale out
+    Given a node serving a model still has free slots
+    When several requests for that model are in flight
+    Then the gateway does not switch another node onto it
+
+  Scenario: Idle scale-out nodes return to their defaults
+    Given scale-out has switched several nodes onto a model
+    When that model has no pending or in-flight work and dwell and idle have elapsed
+    Then every switched node returns to its configured default
