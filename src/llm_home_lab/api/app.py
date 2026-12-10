@@ -2722,7 +2722,13 @@ def create_app(
                 _release_stream_slot,
             )
             # Read the backend status or first chunk before any response headers.
-            await chunks.prefetch()
+            try:
+                await chunks.prefetch()
+            except BaseException:
+                await chunks.aclose()
+                if is_router_host:
+                    health_monitor.release_model_trial(decision.backend_id, request.model)
+                raise
             pending = chunks.pending_error()
             if isinstance(pending, BackendError):
                 rejection = _request_rejection(pending)
