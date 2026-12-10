@@ -24,3 +24,4 @@
 | [0020-client-discovery-announce-and-async-lease-switch.md](0020-client-discovery-announce-and-async-lease-switch.md) | Client-backed node discovery, announce endpoint, and async lease switching | accepted |
 | [0021-opencode-gateway-provider.md](0021-opencode-gateway-provider.md) | Register the gateway as an OpenCode provider | accepted |
 | [0022-on-demand-client-model-switching.md](0022-on-demand-client-model-switching.md) | ADR 0022 — Switch client-backed models on demand | accepted |
+| [0023-qwen4-native-context-opencode.md](0023-qwen4-native-context-opencode.md) | Advertise Qwen4's native context in OpenCode | accepted |

@@ -28,11 +28,11 @@ For a running OpenCode service, run `opencode reload` and then `opencode models`
 
 ## Start OpenCode
 
-Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. The provider allows five minutes for headers and five minutes between chunks, with a ten-minute total request limit. Splash serves Qwen with reasoning disabled and a 131072-token context.
+Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. The provider allows 30 minutes for headers and 30 minutes between chunks, with a 60-minute total request limit. Splash serves Qwen with reasoning disabled and a 1048576-token context. On Splash 1.8.0 on a 32 GB Mac Mini, a 128K prompt took about 88 seconds. A prompt of 1048469 tokens took about 22 minutes to the first token (prefill about 793 tokens per second) and recalled a fact from the start of the prompt exactly, with swap unchanged and memory pressure normal. Ordinary sessions stay far below that full-window time because compaction and prompt caching keep the prompt well under the native window.
 
 OpenCode workers (`opc`) use the same installed provider under their launch account. Choose `llm-home-lab/qwen4-35b-a3b` in a worker's model setting or pass it to the native `opencode run --model` option.
 
-Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Refresh them when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
+Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits for models other than Qwen were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Qwen's checked-in context is the native window of 1048576 tokens measured on Splash 1.8.0. The live catalog reports 131072 until each Mini's splash command uses `--max-context 1024K` (`K` is 1024; `1M` is 1000000). Refresh the checked-in limits when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
 
 ## Advanced appendix: isolated node lease
 
@@ -82,5 +82,6 @@ The leased OpenCode path was exercised on Splash 1.8.0 with a six-test bug-fix t
 ## Related
 
 - [OpenCode gateway provider spec](../specs/20261210-opencode-gateway-provider.md)
+- [Qwen4 native context](../adr/0023-qwen4-native-context-opencode.md)
 - [Node test lease](../specs/20261025-node-test-lease.md)
 - [OpenCode provider configuration](https://opencode.ai/docs/providers/)
