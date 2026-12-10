@@ -4,13 +4,13 @@ import re
 
 _LEASE_PREFIX = re.compile(r"^/lease/(?P<token>[^/]+)(?P<rest>/.*)?$")
 _LEASE_HEADER = b"x-llm-node-lease"
-_E4_PATHS = {("GET", "/v1/e4/runtime"), ("POST", "/v1/e4/input-tokens")}
+_LEASE_RUNTIME_PATHS = {("GET", "/v1/lease/runtime"), ("POST", "/v1/lease/input-tokens")}
 
 
 def rewrite_lease_path(scope: dict[str, object]) -> None:
     """Strip ``/lease/{token}`` and pin that token when the request has no lease header.
 
-    Only the completion, capacity and E4 control routes accept the prefix.
+    Only the completion, capacity and lease runtime control routes accept the prefix.
     """
     path = scope.get("path")
     if not isinstance(path, str):
@@ -21,7 +21,7 @@ def rewrite_lease_path(scope: dict[str, object]) -> None:
     token = match.group("token")
     rest = match.group("rest") or "/"
     route = (scope.get("method"), rest)
-    if route not in _E4_PATHS and route not in {
+    if route not in _LEASE_RUNTIME_PATHS and route not in {
         ("POST", "/v1/chat/completions"),
         ("GET", "/v1/capacity"),
         ("GET", "/capacity"),
@@ -42,7 +42,7 @@ def rewrite_lease_path(scope: dict[str, object]) -> None:
             and item[0].lower() == _LEASE_HEADER
         ):
             has_lease_header = True
-            if route in _E4_PATHS:
+            if route in _LEASE_RUNTIME_PATHS:
                 if item[1] != encoded_token:
                     return
             else:

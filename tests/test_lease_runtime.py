@@ -27,8 +27,8 @@ ROUTES = {
     "euro": "EuroLLM-22B-Instruct-2512",
 }
 E4B = ROUTES["e4b"]
-RUNTIME = "/v1/e4/runtime"
-COUNT = "/v1/e4/input-tokens"
+RUNTIME = "/v1/lease/runtime"
+COUNT = "/v1/lease/input-tokens"
 PIN_FIELDS = {"weights", "tokenizer", "chat_template", "launch_config"}
 PAYLOAD = {
     "model": E4B,
@@ -182,7 +182,7 @@ def gateway():
 @pytest.mark.parametrize(
     ("lease_state", "status"), [("missing", 403), ("wrong", 403), ("expired", 409)]
 )
-def test_e4_requires_a_valid_lease_before_contacting_the_node(
+def test_lease_runtime_requires_a_valid_lease_before_contacting_the_node(
     gateway, method, path, lease_state, status
 ):
     client, fake, token = gateway
@@ -207,7 +207,7 @@ def test_runtime_returns_lab_model_keys_and_only_observed_digests(gateway):
     assert result.status_code == 200
     body = result.json()
     assert body == {
-        "schema": "e4-gateway-runtime-v1",
+        "schema": "lease-runtime-v1",
         "host_id": "router-a",
         "backend_type": "llamaserver",
         "router_max_resident_models": 1,
@@ -378,7 +378,9 @@ def test_runtime_rejects_conflicting_pins_between_models_and_props(gateway, mode
 
 
 @pytest.mark.parametrize(("method", "path"), [("GET", RUNTIME), ("POST", COUNT)])
-def test_duplicate_conflicting_lease_headers_are_rejected_on_e4_routes(gateway, method, path):
+def test_duplicate_conflicting_lease_headers_are_rejected_on_lease_runtime_routes(
+    gateway, method, path
+):
     client, fake, token = gateway
     headers = [(LEASE_HEADER_NAME, token), (LEASE_HEADER_NAME, "other-token")]
     kwargs = {"json": PAYLOAD} if method == "POST" else {}
@@ -406,7 +408,7 @@ def test_rewrite_lease_path_ignores_truncated_header_tuple():
     assert (b"x-llm-node-lease", b"tok-a") in scope["headers"]
 
 
-def _build_client_e4_gateway(
+def _build_client_lease_gateway(
     *, active_engine: str = "llama-cpp"
 ) -> tuple[TestClient, FakeRouter, str]:
     fake = FakeRouter()
@@ -522,7 +524,7 @@ def _build_client_e4_gateway(
         )
         assert announced.status_code == 202
     lease = book.reserve(
-        holder="e4-client-test",
+        holder="lease-client-test",
         host_id="router-a",
         hosts=[ReservableHost(host, "online", True, True) for host in ("router-a", "router-b")],
         model=None,
@@ -532,8 +534,8 @@ def _build_client_e4_gateway(
     return client, fake, lease.token
 
 
-def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_llama_cpp():
-    client, _fake, token = _build_client_e4_gateway(active_engine="llama-cpp")
+def test_lease_runtime_runtime_and_input_tokens_work_on_leased_client_node_running_llama_cpp():
+    client, _fake, token = _build_client_lease_gateway(active_engine="llama-cpp")
 
     runtime_res = client.get(f"/lease/{token}{RUNTIME}")
     count_res = client.post(f"/lease/{token}{COUNT}", json=PAYLOAD)
@@ -548,8 +550,8 @@ def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_llama_cp
     assert count_res.json()["input_tokens"] == 4
 
 
-def test_e4_runtime_refuses_leased_client_node_when_active_engine_is_not_supported():
-    client, _fake, token = _build_client_e4_gateway(active_engine="ollama")
+def test_lease_runtime_runtime_refuses_leased_client_node_when_active_engine_is_not_supported():
+    client, _fake, token = _build_client_lease_gateway(active_engine="ollama")
 
     result = client.get(f"/lease/{token}{RUNTIME}")
 
@@ -562,7 +564,7 @@ SPLASH_ALIAS = "qwen4-35b-a3b"
 SPLASH_OTHER = "unsloth/Other-Model:Q4_K_M"
 
 
-def _build_splash_e4_gateway(
+def _build_splash_lease_gateway(
     *,
     resident_model: str = SPLASH_CANONICAL,
     expire_on_status: bool = False,
@@ -638,7 +640,7 @@ def _build_splash_e4_gateway(
                     "external_load": False,
                     "memory_pressure": "normal",
                     "swap_used_mb": 94,
-                    "holder": "e4-splash-test",
+                    "holder": "lease-splash-test",
                     "holder_expires_at": "2026-12-10T00:05:00Z",
                     "transition": None,
                 },
@@ -730,7 +732,7 @@ def _build_splash_e4_gateway(
         )
         assert announced.status_code == 202
     lease = book.reserve(
-        holder="e4-splash-test",
+        holder="lease-splash-test",
         host_id="router-a",
         hosts=[ReservableHost(host, "online", True, True) for host in ("router-a", "router-b")],
         model=None,
@@ -740,8 +742,8 @@ def _build_splash_e4_gateway(
     return client, requests, lease.token
 
 
-def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_splash():
-    client, _requests, token = _build_splash_e4_gateway()
+def test_lease_runtime_runtime_and_input_tokens_work_on_leased_client_node_running_splash():
+    client, _requests, token = _build_splash_lease_gateway()
     splash_payload = {**PAYLOAD, "model": SPLASH_ALIAS}
 
     runtime_res = client.get(f"/lease/{token}{RUNTIME}")
@@ -749,7 +751,7 @@ def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_splash()
 
     assert runtime_res.status_code == 200
     body = runtime_res.json()
-    assert body["schema"] == "e4-gateway-runtime-v1"
+    assert body["schema"] == "lease-runtime-v1"
     assert body["backend_type"] == "client"
     assert body["active_engine"] == "splash"
     assert body["llama_server"] is None
@@ -767,8 +769,8 @@ def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_splash()
     assert count_res.json() == {"host_id": "router-a", "model": SPLASH_ALIAS, "input_tokens": 33}
 
 
-def test_e4_input_tokens_returns_409_when_splash_model_is_not_resident():
-    client, _requests, token = _build_splash_e4_gateway(resident_model=SPLASH_CANONICAL)
+def test_lease_runtime_input_tokens_returns_409_when_splash_model_is_not_resident():
+    client, _requests, token = _build_splash_lease_gateway(resident_model=SPLASH_CANONICAL)
 
     res = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": "other-splash"})
 
@@ -776,8 +778,8 @@ def test_e4_input_tokens_returns_409_when_splash_model_is_not_resident():
     assert res.json()["error"]["code"] == "model_not_resident"
 
 
-def test_e4_splash_input_tokens_stops_before_counting_when_lease_expires_on_status():
-    client, requests, token = _build_splash_e4_gateway(expire_on_status=True)
+def test_lease_runtime_splash_input_tokens_stops_before_counting_when_lease_expires_on_status():
+    client, requests, token = _build_splash_lease_gateway(expire_on_status=True)
 
     res = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_ALIAS})
 
