@@ -10,17 +10,21 @@ Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enable
 
 The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 
-From the repository root, install the provider beside your existing `opencode.jsonc`:
+For the home-network setup, `just start` starts the gateway on all interfaces (`0.0.0.0`) with
+auth disabled by default, so the Minis can connect over the LAN.
+Run `just tui` in a separate terminal to open the dashboard. It uses
+`ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
+Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.
+
+From the repository root, use `just` and `uv` to install the provider with the project's Python 3.12 or later.
 
 ```sh
-config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-mkdir -p "$config_dir" && (
-  set -C
-  cat config/opencode/llm-home-lab.json > "$config_dir/opencode.json"
-)
+just opencode-install
 ```
 
-If `opencode.json` already exists, use `opencode.jsonc` as the destination if it is free. If both files exist, add the ready file's `providers.llm-home-lab` entry to the existing `providers` object, keeping the other entries and settings. For a gateway at a different address, edit only `providers.llm-home-lab.settings.baseURL` in the installed entry and keep the `/v1` suffix. If an OpenCode service was already running, apply the new configuration with `opencode reload`.
+The installer adds the provider to the existing OpenCode config and saves a timestamped backup
+beside it. To use a different gateway address, edit the provider's `settings.baseURL`.
+For a running OpenCode service, run `opencode reload` and then `opencode models`.
 
 ## Start OpenCode
 

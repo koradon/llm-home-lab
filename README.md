@@ -46,7 +46,17 @@ outside your own machine.
 
 ### 3. Start the orchestrator
 
-Both options explicitly set `LMSTUDIO_BASE_URL` to register an LM Studio host; leave it unset to use only persisted or API-registered hosts.
+For a trusted home-network setup, `just start` starts the gateway listening on all interfaces
+(`0.0.0.0`) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, so hosts on the LAN
+can connect. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is
+exported. Run `just tui` in another terminal for the dashboard. It defaults to
+`http://127.0.0.1:8080` and uses `ORCHESTRATOR_BASE_URL`; export `ORCHESTRATOR_API_KEY` when
+gateway auth is enabled.
+Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
+runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
+
+The following uv and Docker examples set `LMSTUDIO_BASE_URL` to register an LM Studio host.
+Leave it unset to use only persisted or API-registered hosts.
 
 **Option A — uv (runs natively on your machine):**
 

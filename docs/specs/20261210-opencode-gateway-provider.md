@@ -24,6 +24,12 @@ The checked-in `limit.context` values for `gemma-4-e4b`, `gemma-4-26B-A4B-it`, `
 
 OpenCode loads the installed provider as part of its global configuration and sends requests to the configured gateway. The checked-in model map represents the gateway catalog. A catalog entry can require the gateway to load a model before answering. Qwen requires the gateway's on-demand Splash switching support for an ordinary request.
 
+`just opencode-install` selects `opencode.jsonc` before `opencode.json` in the user's XDG OpenCode config directory, creating `opencode.json` on a fresh setup. It makes a timestamped backup of an existing file before adding the provider and preserves its other settings, comments, and formatting. If either file already registers the provider, the command leaves it alone.
+
+The command installs the checked-in provider with its default gateway address; edit `settings.baseURL` to use another gateway. It reports whether the provider was installed or already present, then tells the user to run `opencode reload` and `opencode models` for a running OpenCode service.
+
+For the local workflow, `just start` starts the gateway on all interfaces (`0.0.0.0`, the gateway default) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, because the Minis connect over the trusted home LAN. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported. `just tui` connects to the local gateway by default and uses the existing TUI URL environment variable. With auth disabled, the recipe supplies a non-secret placeholder API key; export `ORCHESTRATOR_API_KEY` when gateway auth is enabled.
+
 ## Acceptance scenarios
 
 See [OpenCode gateway provider scenarios](features/20261210-opencode-gateway-provider.feature).
