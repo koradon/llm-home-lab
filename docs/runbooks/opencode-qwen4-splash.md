@@ -16,6 +16,15 @@ Run `just tui` in a separate terminal to open the dashboard. It uses
 `ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
 Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.
 
+Before installing or upgrading the provider, configure each Mini eligible to serve
+Qwen to use `--max-context 1024K` in its Splash command. Splash interprets `K` as
+1024 and `1M` as 1000000. Apply the change in each node's configuration.
+Query `GET /v1/nodes` on the gateway you will use and confirm that
+`nodes[].models[].context_window` is `1048576` for `qwen4-35b-a3b` on every
+eligible Mini. An unupgraded Mini still reports `131072`. Wait for all eligible
+Minis to report the target before rolling out the provider or sending a prompt
+above `131072` tokens.
+
 From the repository root, use `just` and `uv` to install the provider with the project's Python 3.12 or later.
 
 ```sh
@@ -40,11 +49,11 @@ Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B
 
 OpenCode workers (`opc`) use the same installed provider under their launch account. Apply the install or upgrade steps above to that account’s configuration. Choose `llm-home-lab/qwen4-35b-a3b` in a worker's model setting or pass it to the native `opencode run --model` option.
 
-Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits for models other than Qwen were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Qwen's checked-in context is the native window of 1048576 tokens measured on Splash 1.8.0. The live catalog reports 131072 until each Mini's splash command uses `--max-context 1024K` (`K` is 1024; `1M` is 1000000). Refresh the checked-in limits when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
+Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits for models other than Qwen were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Use the live catalog check under One-time setup to confirm Qwen's serving capacity. Refresh the checked-in limits when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
 
 ## Advanced appendix: isolated node lease
 
-Use a lease for a diagnostic that needs a specific Mini. Lease one Mini at a time through the gateway. The runner switches that node to Splash, renews the lease during the OpenCode run, and releases it on exit. The other Minis remain available for production.
+Use a lease for a diagnostic that needs a specific Mini. Lease one Mini at a time through the gateway. The runner switches that node to Splash, renews the lease during the OpenCode run, and releases it on exit. The other Minis remain available for production. Before sending a prompt above 131072 tokens through the lease, apply the Splash setting and verify the per-model context window as described above for the leased Mini.
 
 Run from the repository root. Replace the gateway address and node name as needed. This example creates an isolated configuration from the same provider file and uses the leased gateway URL provided by the runner.
 

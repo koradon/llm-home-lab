@@ -19,11 +19,15 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 
 ## Context limit source
 
-The checked-in `limit.context` values for `gemma-4-e4b`, `gemma-4-26B-A4B-it`, `Hy-MT2-30B-A3B` and `EuroLLM-22B-Instruct-2512` were verified on 2026-12-10 against three client nodes. The source is the gateway's `GET /v1/nodes`, at the per-model path `nodes[].models[].context_window`. It is not the host-level `effective_context_window`, which describes a whole host rather than one model. The checked-in context for `qwen4-35b-a3b` is the native window of 1048576 tokens measured on Splash 1.8.0. The live catalog still reports 131072 until each Mini's splash command uses `--max-context 1024K` (`K` is 1024; `1M` is 1000000). Refresh the checked-in model limits whenever the gateway catalog changes.
+The checked-in `limit.context` values for `gemma-4-e4b`, `gemma-4-26B-A4B-it`, `Hy-MT2-30B-A3B` and `EuroLLM-22B-Instruct-2512` were verified on 2026-12-10 against three client nodes. The source is the gateway's `GET /v1/nodes`, at the per-model path `nodes[].models[].context_window`. It is not the host-level `effective_context_window`, which describes a whole host rather than one model. The checked-in context for `qwen4-35b-a3b` targets the native window of 1048576 tokens measured on Splash 1.8.0.
+
+Each Mini eligible to serve Qwen must use `--max-context 1024K` in its Splash command (`K` is 1024 and `1M` is 1000000). An unupgraded Mini still reports 131072. Before provider rollout or any prompt above 131072 tokens, verify that `GET /v1/nodes` reports `nodes[].models[].context_window` of 1048576 for `qwen4-35b-a3b` on every eligible Mini. Refresh the checked-in model limits whenever the gateway catalog changes.
 
 ## Behavior
 
 OpenCode loads the installed provider as part of its global configuration and sends requests to the configured gateway. The checked-in model map represents the gateway catalog. A catalog entry can require the gateway to load a model before answering. Qwen requires the gateway's on-demand Splash switching support for an ordinary request.
+
+Complete the context window prerequisite above before installing or upgrading the provider for interactive users or worker launch accounts.
 
 `just opencode-install` selects `opencode.jsonc` before `opencode.json` in the user's XDG OpenCode config directory, creating `opencode.json` on a fresh setup. It makes a timestamped backup of an existing file before adding the provider and preserves its other settings, comments, and formatting. If either file already registers the provider, the command leaves it alone.
 

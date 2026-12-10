@@ -14,7 +14,7 @@ We will set the checked-in `limit.context` for `qwen4-35b-a3b` to 1048576 and le
 
 ## Consequences
 
-OpenCode advertises the full native window shared by input and output. A prompt near the window limit can take about 22 minutes before the first token. Ordinary sessions stay far below that because compaction and prompt caching keep the prompt well under the native window. The longer timeouts apply to every model on this provider. The live catalog reports 131072 until each Mini's splash command uses `--max-context 1024K`. The checked-in provider follows the target window so it matches the catalog as soon as those nodes are updated.
+OpenCode advertises the full native window shared by input and output. A prompt near the window limit can take about 22 minutes before the first token. Ordinary sessions stay far below that because compaction and prompt caching keep the prompt well under the native window. The longer timeouts apply to every model on this provider. The checked-in provider advertises the target window independently of each Mini's live capacity. An eligible Mini that still reports 131072 can receive a prompt beyond its window, so rollout requires verifying the native per-model window on every eligible Mini after applying `--max-context 1024K`.
 
 ## Related
 
