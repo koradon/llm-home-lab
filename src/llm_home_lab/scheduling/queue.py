@@ -51,6 +51,9 @@ class SchedulingQueue:
             len(session_queue) for tier in self._tiers.values() for session_queue in tier.values()
         )
 
+    def has_waiters_for(self, models: Collection[str]) -> bool:
+        return any(model in models for model in self._entry_models.values())
+
     def cancel(self, request_id: str, session_id: str, priority: int) -> None:
         self._eligibility.pop(request_id, None)
         self._entry_models.pop(request_id, None)

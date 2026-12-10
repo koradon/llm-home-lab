@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,6 +63,9 @@ class FakeNodeClientServer:
         self.switch_ends_in_error = switch_ends_in_error
         self.omit_usage_keys = omit_usage_keys
         self.offline = False
+        self.drain_timeout_s = 180
+        self.cold_warmup_timeout_s = 1200
+        self.reject_plain_chat = False
 
         self.state = "ready"
         self.ready = True
@@ -135,9 +140,9 @@ class FakeNodeClientServer:
                 "default_engine": "llama-cpp",
                 "default_model": "gemma-4-e4b",
                 "default_holder_ttl_s": 180,
-                "drain_timeout_s": 180,
+                "drain_timeout_s": self.drain_timeout_s,
                 "warm_switch_timeout_s": 300,
-                "cold_warmup_timeout_s": 1200,
+                "cold_warmup_timeout_s": self.cold_warmup_timeout_s,
             },
             "engines": [
                 {"name": "llama-cpp", "kind": "managed", "models": llama_models},
@@ -251,11 +256,16 @@ class FakeNodeClientServer:
             self.active_engine = "llama-cpp"
             self.active_model = "gemma-4-e4b"
             self.transition = None
+            self._pending_target = None
             return httpx.Response(204)
 
         if path == "/v1/chat/completions":
             body = json.loads(request.content.decode())
             self.chat_calls.append(body)
+            if not self.ready:
+                return httpx.Response(503)
+            if self.reject_plain_chat and self.active_engine == "splash":
+                return httpx.Response(422, json={"error": "content must be an array"})
             usage: dict[str, object] = (
                 {"total_tokens": 5}
                 if self.omit_usage_keys
@@ -311,6 +321,7 @@ def _make_gateway(
     auth_enabled: bool = False,
     node_token: str | None = NODE_TOKEN,
     api_key: str = "gw-admin-key",
+    **app_options: Any,
 ) -> tuple[TestClient, HostRegistry]:
     db_path = str(tmp_path / "registry.db")
     registry = HostRegistry(db_path)
@@ -355,6 +366,7 @@ def _make_gateway(
         key_store=key_store,
         auth_enabled=auth_enabled,
         node_token=node_token,
+        **app_options,
     )
     return TestClient(app), registry
 
@@ -787,3 +799,200 @@ def test_partial_usage_without_prompt_or_completion_tokens_does_not_crash_stream
 def test_tui_lists_client_backend_type_with_default_port() -> None:
     assert "client" in _KNOWN_BACKEND_TYPES
     assert _DEFAULT_BASE_URLS["client"] == "http://localhost:8081"
+
+
+def _announce(client: TestClient, node_id: str, url: str) -> None:
+    response = client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": node_id,
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+
+    assert response.status_code == 202
+
+
+def _chat(model: str = "qwen4", *, stream: bool = False) -> dict[str, object]:
+    return {"model": model, "messages": [{"role": "user", "content": "Answer"}], "stream": stream}
+
+
+def test_cold_alias_and_canonical_requests_share_switch_and_dispatch(tmp_path: Path) -> None:
+    node = FakeNodeClientServer(switch_polls_until_ready=5)
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+
+    with client, ThreadPoolExecutor(max_workers=2) as pool:
+        _announce(client, node.node_id, url)
+        plain = pool.submit(client.post, "/v1/chat/completions", json=_chat())
+        streamed = pool.submit(
+            client.post, "/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=True)
+        )
+
+        response = plain.result(timeout=5)
+        stream = streamed.result(timeout=5)
+
+        assert response.status_code == stream.status_code == 200
+        assert response.json()["choices"][0]["message"]["content"] == "hello from client"
+        assert response.json()["model"] == "qwen4"
+        assert stream.headers["content-type"].startswith("text/event-stream")
+        assert "hello from client" in stream.text and "data: [DONE]" in stream.text
+        assert len(node.switch_calls) == 1
+        assert node.switch_calls[0]["engine"] == "splash"
+        assert [chat["model"] for chat in node.chat_calls] == ["qwen4-35b-a3b"] * 3
+
+
+def test_cold_request_waits_for_drain_and_load_budget_before_503(tmp_path: Path) -> None:
+    node = FakeNodeClientServer(switch_polls_until_ready=10_000)
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+
+    with client:
+        _announce(client, node.node_id, url)
+        started = time.monotonic()
+
+        response = client.post("/v1/chat/completions", json=_chat(stream=True))
+        elapsed = time.monotonic() - started
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "model_loading"
+        assert int(response.headers["retry-after"]) > 0
+        assert 1.9 <= elapsed < 4
+        assert len(node.switch_calls) == 1
+        assert not node.chat_calls
+        assert client.app.state.scheduling_queue.depth() == 0  # type: ignore[attr-defined]
+
+
+def test_automatic_switch_respects_dwell_and_releases_after_idle(tmp_path: Path) -> None:
+    node = FakeNodeClientServer()
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.3,
+        model_idle_timeout_s=0.01,
+        dispatch_poll_interval=0.01,
+    )
+
+    with client:
+        _announce(client, node.node_id, url)
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        assert response.status_code == 200
+        assert node.active_model == "qwen4-35b-a3b"
+        assert not node.release_calls
+
+        default = client.post("/v1/chat/completions", json=_chat("gemma-4-e4b"))
+
+        assert default.status_code == 200
+        assert node.active_model == "gemma-4-e4b"
+        assert node.holder is None
+        assert len(node.switch_calls) == len(node.release_calls) == 1
+
+
+def test_automatic_switch_skips_a_test_lease(tmp_path: Path) -> None:
+    leased = FakeNodeClientServer(node_id="node-a")
+    free = FakeNodeClientServer(node_id="node-b")
+    servers = {f"http://{node.node_id}.example:8081": node for node in (leased, free)}
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01)
+
+    with client:
+        for url, node in servers.items():
+            _announce(client, node.node_id, url)
+        lease = client.post("/v1/node-leases", json={"host_id": "node-a", "holder": "test"})
+        lease_token = lease.json()["token"]
+
+        response = client.post("/v1/chat/completions", json=_chat())
+        mismatch = client.post(f"/lease/{lease_token}/v1/chat/completions", json=_chat())
+        pinned = client.post(f"/lease/{lease_token}/v1/chat/completions", json=_chat("gemma-4-e4b"))
+
+        assert response.status_code == 200
+        assert response.headers["x-backend-id"] == "node-b"
+        assert mismatch.status_code == 400
+        assert pinned.status_code == 200
+        assert pinned.headers["x-backend-id"] == "node-a"
+        assert leased.active_model == "gemma-4-e4b"
+        assert [call["holder"] for call in leased.switch_calls] == ["test"]
+
+
+def test_default_model_floor_queues_cold_request_without_switching(tmp_path: Path) -> None:
+    node = FakeNodeClientServer()
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(
+        tmp_path, {url: node}, min_curation_nodes=1, dispatch_poll_interval=0.01
+    )
+
+    with client:
+        _announce(client, node.node_id, url)
+
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "model_loading"
+        assert not node.switch_calls
+        assert node.active_model == "gemma-4-e4b"
+
+
+def test_plain_chat_rejection_skips_node_and_tries_another(tmp_path: Path) -> None:
+    bad = FakeNodeClientServer(node_id="node-a")
+    bad.reject_plain_chat = True
+    good = FakeNodeClientServer(node_id="node-b")
+    servers = {f"http://{node.node_id}.example:8081": node for node in (bad, good)}
+    client, _ = _make_gateway(tmp_path, servers, dispatch_poll_interval=0.01)
+
+    with client:
+        for url, node in servers.items():
+            _announce(client, node.node_id, url)
+
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        assert response.status_code == 200
+        assert response.headers["x-backend-id"] == "node-b"
+        assert bad.active_model == "gemma-4-e4b"
+        assert len(bad.chat_calls) == 1
+        assert bad.chat_calls[0]["messages"] == [{"role": "user", "content": "Hello"}]
+        assert len(bad.release_calls) == 1
+
+
+def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> None:
+    node = FakeNodeClientServer()
+    node.extra_models = [
+        {
+            **node._capabilities_payload()["engines"][0]["models"][0],
+            "id": "second-llama",
+            "presence": "cold",
+            "aliases": [],
+        }
+    ]
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.25,
+        model_idle_timeout_s=60,
+        dispatch_poll_interval=0.01,
+    )
+
+    with client:
+        _announce(client, node.node_id, url)
+        first = client.post("/v1/chat/completions", json=_chat())
+        started = time.monotonic()
+
+        second = client.post("/v1/chat/completions", json=_chat("second-llama"))
+        elapsed = time.monotonic() - started
+
+        assert first.status_code == second.status_code == 200
+        assert elapsed >= 0.2
+        assert node.active_model == "second-llama"
+        assert not node.release_calls
+        assert [(call["engine"], call["model"]) for call in node.switch_calls] == [
+            ("splash", "qwen4-35b-a3b"),
+            ("llama-cpp", "second-llama"),
+        ]
+        assert node.switch_calls[0]["holder"] == node.switch_calls[1]["holder"]

@@ -23,3 +23,4 @@
 | [0019-request-errors-and-autoload-servability.md](0019-request-errors-and-autoload-servability.md) | Treat request-caused backend 4xx as client errors and require servability evidence before autoload routing | proposed |
 | [0020-client-discovery-announce-and-async-lease-switch.md](0020-client-discovery-announce-and-async-lease-switch.md) | Client-backed node discovery, announce endpoint, and async lease switching | accepted |
 | [0021-opencode-gateway-provider.md](0021-opencode-gateway-provider.md) | Register the gateway as an OpenCode provider | accepted |
+| [0022-on-demand-client-model-switching.md](0022-on-demand-client-model-switching.md) | ADR 0022 — Switch client-backed models on demand | accepted |
