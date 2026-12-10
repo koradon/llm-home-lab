@@ -61,12 +61,29 @@ class SlotStream(AsyncIterator[str]):
         self._release = release
         self._closed = False
         self._prefetched: str | None = None
+        self._pending_error: BaseException | None = None
 
     async def prefetch(self) -> None:
+        """Pull the first chunk or the failure that happens before it.
+
+        A failure is kept on the stream. The caller either discards it and
+        answers with an HTTP error, or leaves it so the first body read raises
+        after response headers have been sent.
+        """
+        if self._closed or self._prefetched is not None or self._pending_error is not None:
+            return
         try:
-            self._prefetched = await self.__anext__()
+            self._prefetched = await anext(self._chunks)
         except StopAsyncIteration:
             pass
+        except BaseException as exc:
+            self._pending_error = exc
+
+    def pending_error(self) -> BaseException | None:
+        return self._pending_error
+
+    def discard_pending_error(self) -> None:
+        self._pending_error = None
 
     def __aiter__(self) -> "SlotStream":
         return self
@@ -74,6 +91,11 @@ class SlotStream(AsyncIterator[str]):
     async def __anext__(self) -> str:
         if self._closed:
             raise StopAsyncIteration
+        if self._pending_error is not None:
+            exc = self._pending_error
+            self._pending_error = None
+            await self.aclose()
+            raise exc
         if self._prefetched is not None:
             chunk, self._prefetched = self._prefetched, None
             return chunk

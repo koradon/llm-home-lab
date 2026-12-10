@@ -36,6 +36,23 @@ from llm_home_lab.tui.app import _DEFAULT_BASE_URLS, _KNOWN_BACKEND_TYPES
 
 NODE_TOKEN = "shared-node-secret"
 
+_CONTEXT_OVERFLOW = {
+    "error": {
+        "message": (
+            "prompt exceeds the context window: 131384 tokens > 131071 maximum input tokens"
+        ),
+        "type": "invalid_request_error",
+        "code": "context_length_exceeded",
+    }
+}
+
+
+class _DropAfterFirstChunk(httpx.AsyncByteStream):
+    async def __aiter__(self) -> Any:
+        payload = {"choices": [{"delta": {"content": "partial"}, "finish_reason": None}]}
+        yield f"data: {json.dumps(payload)}\n\n".encode()
+        raise httpx.ReadError("connection dropped mid-stream")
+
 
 class FakeNodeClientServer:
     """In-memory fake of ``llm-home-lab-client`` contract v1 behind an ``httpx.MockTransport``."""
@@ -58,6 +75,8 @@ class FakeNodeClientServer:
         active_model: str | None = None,
         splash_parallel: int = 1,
         hold_user_chats: bool = False,
+        chat_http_error: tuple[int, dict[str, Any]] | None = None,
+        drop_chat_after_first_chunk: bool = False,
     ) -> None:
         self.node_id = node_id
         self.token = token
@@ -74,6 +93,8 @@ class FakeNodeClientServer:
         self.default_model = default_model
         self.splash_parallel = splash_parallel
         self.hold_user_chats = hold_user_chats
+        self.chat_http_error = chat_http_error
+        self.drop_chat_after_first_chunk = drop_chat_after_first_chunk
         self.release_chats = threading.Event()
         self.user_chats_started: list[str] = []
         self.offline = False
@@ -298,6 +319,15 @@ class FakeNodeClientServer:
                 return httpx.Response(503)
             if self.reject_plain_chat and self.active_engine == "splash":
                 return httpx.Response(422, json={"error": "content must be an array"})
+            if self.chat_http_error is not None:
+                status_code, error_body = self.chat_http_error
+                return httpx.Response(status_code, json=error_body)
+            if self.drop_chat_after_first_chunk:
+                return httpx.Response(
+                    200,
+                    stream=_DropAfterFirstChunk(),
+                    headers={"content-type": "text/event-stream"},
+                )
             usage: dict[str, object] = (
                 {"total_tokens": 5}
                 if self.omit_usage_keys
@@ -1426,3 +1456,150 @@ def test_scaled_out_nodes_return_to_their_defaults_when_idle(tmp_path: Path) -> 
         )
 
     assert all(node.release_calls for node in nodes)
+
+
+def _hot_qwen_node(node_id: str, **options: Any) -> FakeNodeClientServer:
+    return FakeNodeClientServer(
+        node_id=node_id,
+        active_engine="splash",
+        active_model="qwen4-35b-a3b",
+        **options,
+    )
+
+
+def _user_prompts(node: FakeNodeClientServer) -> list[str]:
+    prompts: list[str] = []
+    for call in node.chat_calls:
+        messages = call.get("messages")
+        if not isinstance(messages, list):
+            continue
+        for message in messages:
+            if isinstance(message, dict) and message.get("content") == "Answer":
+                prompts.append("Answer")
+    return prompts
+
+
+def test_streaming_context_overflow_is_returned_before_response_headers(
+    tmp_path: Path, caplog: Any
+) -> None:
+    server = _hot_qwen_node("mini-1", chat_http_error=(400, _CONTEXT_OVERFLOW))
+    url = "http://mini-1.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: server})
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.api"), client:
+        _announce(client, server.node_id, url)
+
+        response = client.post(
+            "/v1/chat/completions",
+            json=_chat("qwen4-35b-a3b", stream=True),
+            headers={"X-Request-ID": "req-overflow"},
+        )
+
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["error"] == _CONTEXT_OVERFLOW["error"]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "llm_home_lab.api" and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is None
+    assert "request_id=req-overflow" in warnings[0].message
+    assert "node=mini-1" in warnings[0].message
+    assert "model=qwen4-35b-a3b" in warnings[0].message
+    assert "backend_code=context_length_exceeded" in warnings[0].message
+    assert "response already started" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_non_streaming_context_overflow_keeps_backend_status_and_code(
+    tmp_path: Path, caplog: Any
+) -> None:
+    server = _hot_qwen_node("mini-1", chat_http_error=(400, _CONTEXT_OVERFLOW))
+    url = "http://mini-1.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: server})
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.api"), client:
+        _announce(client, server.node_id, url)
+
+        response = client.post(
+            "/v1/chat/completions",
+            json=_chat("qwen4-35b-a3b"),
+            headers={"X-Request-ID": "req-overflow"},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == _CONTEXT_OVERFLOW["error"]
+    assert "response already started" not in caplog.text
+
+
+def test_streaming_error_after_first_chunk_ends_with_sse_error_and_done(
+    tmp_path: Path, caplog: Any
+) -> None:
+    server = _hot_qwen_node("mini-1", drop_chat_after_first_chunk=True)
+    url = "http://mini-1.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: server})
+
+    with caplog.at_level("DEBUG"), client:
+        _announce(client, server.node_id, url)
+
+        response = client.post(
+            "/v1/chat/completions",
+            json=_chat("qwen4-35b-a3b", stream=True),
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    body = response.text
+    error_at = body.index('"code": "backend_unavailable"')
+    assert body.index("partial") < error_at < body.index("data: [DONE]")
+    assert "response already started" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_streaming_backend_5xx_before_a_chunk_still_commits_headers(tmp_path: Path) -> None:
+    server = _hot_qwen_node(
+        "mini-1",
+        chat_http_error=(
+            500,
+            {"error": {"message": "backend exploded", "type": "server_error", "code": "internal"}},
+        ),
+    )
+    url = "http://mini-1.example:8081"
+    gateway, _ = _make_gateway(tmp_path, {url: server})
+    client = TestClient(gateway.app, raise_server_exceptions=False)
+
+    with client:
+        _announce(client, server.node_id, url)
+
+        response = client.post(
+            "/v1/chat/completions",
+            json=_chat("qwen4-35b-a3b", stream=True),
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["x-backend-id"] == "mini-1"
+
+
+def test_context_overflow_is_not_sent_to_another_node(tmp_path: Path) -> None:
+    bad = _hot_qwen_node("node-a", chat_http_error=(400, _CONTEXT_OVERFLOW))
+    good = _hot_qwen_node("node-b")
+    servers = {
+        "http://node-a.example:8081": bad,
+        "http://node-b.example:8081": good,
+    }
+    client, _ = _make_gateway(tmp_path, servers)
+
+    with client:
+        _announce_all(client, servers)
+
+        streamed = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=True))
+        plain = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
+
+    assert streamed.status_code == plain.status_code == 400
+    assert streamed.json()["error"]["code"] == "context_length_exceeded"
+    assert plain.json()["error"]["code"] == "context_length_exceeded"
+    assert _user_prompts(bad) == ["Answer", "Answer"]
+    assert _user_prompts(good) == []
