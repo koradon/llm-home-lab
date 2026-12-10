@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.types import Receive
 
-from llm_home_lab.api.e4 import E4_ALIASES, gateway_build, runtime_body
+from llm_home_lab.api.e4 import E4_ALIASES, gateway_build, runtime_body, splash_runtime_body
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, SlotStreamingResponse
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
@@ -1544,7 +1544,7 @@ def create_app(
 
     def _e4_target(
         http_request: Request,
-    ) -> tuple[HostInfo, LlamaCPPServerBackend | NodeClientBackend, Callable[[], None]]:
+    ) -> tuple[HostInfo, LlamaCPPServerBackend | NodeClientBackend, str, Callable[[], None]]:
         tokens = set(http_request.headers.getlist(LEASE_HEADER))
         if len(tokens) > 1:
             raise LeaseNotHeldError("conflicting lease headers")
@@ -1556,27 +1556,49 @@ def create_app(
                 state is None
                 or state.status is None
                 or not state.status.ready
-                or state.status.active_engine != "llama-cpp"
+                or state.status.active_engine not in ("llama-cpp", "splash")
             ):
-                raise BackendError("E4 requires a leased llama-server router")
+                raise BackendError("E4 requires a leased llama-server router or splash engine")
+            active_engine = state.status.active_engine
         elif (
             host.capabilities.backend_type != "llamaserver"
             or host.capabilities.swap_mode != "router"
         ):
             raise BackendError("E4 requires a leased llama-server router")
+        else:
+            active_engine = "llama-cpp"
         backend = _backend_for(host.host_id, host.capabilities)
         if not isinstance(backend, LlamaCPPServerBackend | NodeClientBackend):
             raise BackendError("leased backend does not support E4")
+        if active_engine == "splash" and not isinstance(backend, NodeClientBackend):
+            raise BackendError("leased backend does not support Splash E4")
 
         def check_lease() -> None:
             if _e4_leased_host(token) is not host:
                 raise BackendError("leased node registration changed during the request")
 
-        return host, backend, check_lease
+        return host, backend, active_engine, check_lease
 
     @app.get("/v1/e4/runtime")
     async def e4_runtime(http_request: Request, response: Response) -> dict[str, object]:
-        host, backend, check_lease = _e4_target(http_request)
+        host, backend, active_engine, check_lease = _e4_target(http_request)
+        if active_engine == "splash" and isinstance(backend, NodeClientBackend):
+            splash_attestation = await backend.attest_splash(check_lease)
+            state = client_states.get(host.host_id)
+            entry = (
+                state.capabilities.find_engine_model("splash", splash_attestation.model_name)
+                if state is not None and state.capabilities is not None
+                else None
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return splash_runtime_body(
+                host,
+                splash_attestation,
+                e4_gateway_build,
+                lease_book.settings,
+                aliases=entry.aliases if entry is not None else (),
+            )
+
         client_models = _e4_client_models(host)
         allowed = host.capabilities.allowed_models
         if client_models is not None:
@@ -1602,7 +1624,7 @@ def create_app(
     async def e4_input_tokens(
         http_request: Request, response: Response
     ) -> dict[str, object] | JSONResponse:
-        host, backend, check_lease = _e4_target(http_request)
+        host, backend, active_engine, check_lease = _e4_target(http_request)
         try:
             payload = ChatCompletionRequest.model_validate_json(await http_request.body())
         except ValidationError:
@@ -1611,6 +1633,38 @@ def create_app(
             )
         check_lease()
         allowed = host.capabilities.allowed_models
+        if active_engine == "splash" and isinstance(backend, NodeClientBackend):
+            if allowed is not None and payload.model not in allowed:
+                raise ModelNotAvailableError(
+                    "requested model is not enabled for E4 on the leased node"
+                )
+            state = client_states.get(host.host_id)
+            entry = (
+                state.capabilities.find_model(payload.model)
+                if state is not None and state.capabilities is not None
+                else None
+            )
+            if entry is not None and entry.engine == "splash" and entry.weights_present:
+                canonical_model = entry.id
+            elif (
+                state is not None
+                and state.status is not None
+                and payload.model == state.status.active_model
+            ):
+                canonical_model = payload.model
+            else:
+                raise ModelNotAvailableError(
+                    "requested model is not enabled for E4 on the leased node"
+                )
+            try:
+                count = await backend.count_splash_input_tokens(
+                    payload, canonical_model, check_lease
+                )
+            except ModelNotResidentError as exc:
+                return _error_response(409, str(exc), "invalid_request_error", "model_not_resident")
+            response.headers["Cache-Control"] = "no-store"
+            return {"host_id": host.host_id, "model": payload.model, "input_tokens": count}
+
         client_models = _e4_client_models(host)
         if (
             payload.model not in E4_ALIASES

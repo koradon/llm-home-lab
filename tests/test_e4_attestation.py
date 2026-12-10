@@ -548,10 +548,239 @@ def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_llama_cp
     assert count_res.json()["input_tokens"] == 4
 
 
-def test_e4_runtime_refuses_leased_client_node_when_active_engine_is_not_llama_cpp():
-    client, _fake, token = _build_client_e4_gateway(active_engine="splash")
+def test_e4_runtime_refuses_leased_client_node_when_active_engine_is_not_supported():
+    client, _fake, token = _build_client_e4_gateway(active_engine="ollama")
 
     result = client.get(f"/lease/{token}{RUNTIME}")
 
     assert result.status_code == 503
     assert result.json()["error"]["code"] == "backend_unavailable"
+
+
+SPLASH_CANONICAL = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+SPLASH_ALIAS = "qwen4-35b-a3b"
+SPLASH_OTHER = "unsloth/Other-Model:Q4_K_M"
+
+
+def _build_splash_e4_gateway(
+    *,
+    resident_model: str = SPLASH_CANONICAL,
+    expire_on_status: bool = False,
+) -> tuple[TestClient, list[httpx.Request], str]:
+    now = [datetime(2026, 12, 10, tzinfo=UTC)]
+    requests: list[httpx.Request] = []
+    book = NodeLeaseBook(LeaseSettings(ttl=timedelta(seconds=30), max_ceiling=timedelta(hours=4)))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert LEASE_HEADER_NAME not in request.headers
+        if request.url.path == "/v1/node/capabilities":
+            return httpx.Response(
+                200,
+                json={
+                    "contract_version": "1",
+                    "catalog_revision": "rev-splash-1",
+                    "node_id": "router-a",
+                    "hardware": {"os_version": "27.0.1", "chip": "Apple M6"},
+                    "policy": {
+                        "default_engine": "llama-cpp",
+                        "default_model": E4B,
+                        "default_holder_ttl_s": 180,
+                        "drain_timeout_s": 180,
+                        "warm_switch_timeout_s": 300,
+                        "cold_warmup_timeout_s": 1200,
+                    },
+                    "engines": [
+                        {
+                            "name": "splash",
+                            "kind": "managed",
+                            "models": [
+                                {
+                                    "id": SPLASH_CANONICAL,
+                                    "presence": "hot",
+                                    "weights_present": True,
+                                    "aliases": [SPLASH_ALIAS, "Qwen4-35B-A3B"],
+                                    "context_window": 131072,
+                                    "parallel": 1,
+                                    "tool_calling": True,
+                                    "estimated_ram_gb": 32.77,
+                                    "ram_measured": False,
+                                },
+                                {
+                                    "id": SPLASH_OTHER,
+                                    "presence": "cold",
+                                    "weights_present": True,
+                                    "aliases": ["other-splash"],
+                                    "context_window": 131072,
+                                    "parallel": 1,
+                                    "tool_calling": True,
+                                    "estimated_ram_gb": 10.0,
+                                    "ram_measured": False,
+                                },
+                            ],
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v1/node/status":
+            return httpx.Response(
+                200,
+                json={
+                    "contract_version": "1",
+                    "catalog_revision": "rev-splash-1",
+                    "state": "ready",
+                    "ready": True,
+                    "active_engine": "splash",
+                    "active_model": resident_model,
+                    "engine_total_slots": 1,
+                    "lab_in_flight": 0,
+                    "foreign_in_flight": 0,
+                    "external_load": False,
+                    "memory_pressure": "normal",
+                    "swap_used_mb": 94,
+                    "holder": "e4-splash-test",
+                    "holder_expires_at": "2026-12-10T00:05:00Z",
+                    "transition": None,
+                },
+            )
+        if request.url.path == "/status":
+            if expire_on_status:
+                now[0] += timedelta(minutes=3)
+            return httpx.Response(
+                200,
+                json={
+                    "schema_version": 8,
+                    "ready": True,
+                    "maximum_context_tokens": 131072,
+                    "memory_pressure": "normal",
+                    "thermal_state": "nominal",
+                    "identity": {
+                        "cache": {
+                            "build_id": "src-f614a88df512",
+                            "loaded_model_layout_sha256": "5" * 64,
+                        },
+                        "kv": {
+                            "target_model_sha256": "e" * 64,
+                            "format": "int8",
+                        },
+                    },
+                    "memory_plan": {
+                        "valid": True,
+                        "maximum_context_tokens": 865195,
+                        "model": {
+                            "model_name": resident_model,
+                            "maximum_context_tokens": 1048576,
+                            "kv_format": "int8",
+                        },
+                        "budget": {
+                            "hard_budget_bytes": 27917287424,
+                            "fixed_runtime_bytes": 25926566912,
+                            "dynamic_budget_bytes": 1990720512,
+                            "target_weights_bytes": 23055303680,
+                            "draft_weights_bytes": 406208512,
+                            "maximum_batch_width": 1,
+                            "kv_capacity_tokens": 163840,
+                        },
+                    },
+                    "instance": {"model": resident_model},
+                },
+            )
+        if request.url.path == "/v1/chat/completions/count_tokens":
+            body = json.loads(request.content)
+            assert body["model"] == SPLASH_CANONICAL
+            assert "seed" not in body
+            return httpx.Response(200, json={"input_tokens": 33})
+        if request.url.path == "/v1/node/switch":
+            return httpx.Response(200, json={"state": "ready"})
+        if request.url.path == "/v1/node/release":
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    client = TestClient(
+        create_app(
+            registry=HostRegistry(new_registry_db_path()),
+            router=RoutingEngine(RoutingPolicy(rules=[])),
+            health_monitor=HealthMonitor(),
+            scheduling_queue=SchedulingQueue(),
+            backend_factories={
+                "client": lambda caps: NodeClientBackend(
+                    caps.base_url,
+                    timeout=None,
+                    transport=httpx.MockTransport(handler),
+                )
+            },
+            metrics_registry=MetricsRegistry(),
+            alert_evaluator=AlertEvaluator([]),
+            external_load_probe=inert_external_load_probe(),
+            auth_enabled=False,
+            lease_book=book,
+            lease_clock=lambda: now[0],
+        )
+    )
+    for host_id in ("router-a", "router-b"):
+        announced = client.post(
+            "/v1/nodes/announce",
+            json={
+                "contract_version": "1",
+                "node_id": host_id,
+                "base_url": f"http://{host_id}.invalid:8081",
+                "catalog_revision": "rev-splash-1",
+                "reason": "startup",
+            },
+        )
+        assert announced.status_code == 202
+    lease = book.reserve(
+        holder="e4-splash-test",
+        host_id="router-a",
+        hosts=[ReservableHost(host, "online", True, True) for host in ("router-a", "router-b")],
+        model=None,
+        ceiling=None,
+        now=now[0],
+    )
+    return client, requests, lease.token
+
+
+def test_e4_runtime_and_input_tokens_work_on_leased_client_node_running_splash():
+    client, _requests, token = _build_splash_e4_gateway()
+    splash_payload = {**PAYLOAD, "model": SPLASH_ALIAS}
+
+    runtime_res = client.get(f"/lease/{token}{RUNTIME}")
+    count_res = client.post(f"/lease/{token}{COUNT}", json=splash_payload)
+
+    assert runtime_res.status_code == 200
+    body = runtime_res.json()
+    assert body["schema"] == "e4-gateway-runtime-v1"
+    assert body["backend_type"] == "client"
+    assert body["active_engine"] == "splash"
+    assert body["llama_server"] is None
+    assert body["splash"]["maximum_context_tokens"] == 131072
+    assert body["splash"]["kv_capacity_tokens"] == 163840
+    assert body["splash"]["hard_budget_bytes"] == 27917287424
+    model_entry = body["models"][SPLASH_ALIAS]
+    assert model_entry["identity"] == SPLASH_CANONICAL
+    assert model_entry["slot_class"] == "1x131072"
+    assert model_entry["slots"] == 1
+    assert model_entry["context"] == 131072
+    assert model_entry["pins"]["weights"] == "e" * 64
+    assert model_entry["pins"]["launch_config"] == "5" * 64
+    assert count_res.status_code == 200
+    assert count_res.json() == {"host_id": "router-a", "model": SPLASH_ALIAS, "input_tokens": 33}
+
+
+def test_e4_input_tokens_returns_409_when_splash_model_is_not_resident():
+    client, _requests, token = _build_splash_e4_gateway(resident_model=SPLASH_CANONICAL)
+
+    res = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": "other-splash"})
+
+    assert res.status_code == 409
+    assert res.json()["error"]["code"] == "model_not_resident"
+
+
+def test_e4_splash_input_tokens_stops_before_counting_when_lease_expires_on_status():
+    client, requests, token = _build_splash_e4_gateway(expire_on_status=True)
+
+    res = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_ALIAS})
+
+    assert res.status_code == 409
+    assert res.json()["error"]["code"] == "lease_ended"
+    assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
