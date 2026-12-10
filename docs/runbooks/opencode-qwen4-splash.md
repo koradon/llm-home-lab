@@ -45,11 +45,17 @@ For a running OpenCode service, run `opencode reload` after the install or edit,
 
 ## Start OpenCode
 
-Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. The provider allows 30 minutes for headers and 30 minutes between chunks, with a 60-minute total request limit. Splash serves Qwen with reasoning disabled and a 1048576-token context. On Splash 1.8.0 on a 32 GB Mac Mini, a 128K prompt took about 88 seconds. A prompt of 1048469 tokens took about 22 minutes to the first token (prefill about 793 tokens per second) and recalled a fact from the start of the prompt exactly, with swap unchanged and memory pressure normal. The measured completion used 10 tokens. To reserve the full 8192-token output budget, keep total input at or below 1040384 tokens. Ordinary sessions stay far below that full-window time because compaction and prompt caching keep the prompt well under the native window.
+Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. Splash serves Qwen with reasoning disabled.
+
+The provider's context window is shared by input and output. For the input
+budget when reserving the full output allowance, see the
+[provider limits](../specs/20261210-opencode-gateway-provider.md#requirements).
+A prompt near the window limit can take about 22 minutes to return the first
+token. See the [Qwen4 benchmark](../adr/0023-qwen4-native-context-opencode.md#context).
 
 OpenCode workers (`opc`) use the same installed provider under their launch account. Apply the install or upgrade steps above to that account’s configuration. Choose `llm-home-lab/qwen4-35b-a3b` in a worker's model setting or pass it to the native `opencode run --model` option.
 
-Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. The checked-in context limits for models other than Qwen were verified on 2026-12-10 from each model's `context_window` in `GET /v1/nodes` (`nodes[].models[].context_window`, not the host-level `effective_context_window`). Use the live catalog check under One-time setup to confirm Qwen's serving capacity. Refresh the checked-in limits when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
+Use `opencode models` to confirm registration. This lists the models from the installed provider file. The gateway's `GET /v1/nodes` shows the live catalog and which models are loaded. See the [context limit source](../specs/20261210-opencode-gateway-provider.md#context-limit-source) for how the other models' limits were verified. Use the live catalog check under One-time setup to confirm Qwen's serving capacity. Refresh the checked-in limits when the catalog changes. On gateways that predate on-demand Splash switching, Qwen can appear in the picker before it can answer ordinary requests.
 
 ## Advanced appendix: isolated node lease
 
@@ -95,8 +101,8 @@ curl -fsS http://127.0.0.1:8080/v1/nodes |
 ```
 
 For a full-window diagnostic, set `--ceiling-seconds` to cover model switching,
-prefill, and generation. The measured 1048469-token prompt took about 22 minutes
-(1321 seconds) to the first token. Heartbeats renew the lease only up to the
+prefill, and generation. Use the Qwen4 benchmark above to estimate prefill time.
+Heartbeats renew the lease only up to the
 hard ceiling. Check the gateway's configured `ORCHESTRATOR_LEASE_MAX_CEILING_S`
 (default `10800` seconds) and choose a ceiling within that maximum. If the
 diagnostic needs more time than the gateway permits, use a shorter prompt.
