@@ -9,14 +9,14 @@ from llm_home_lab.backends.llamaserver import MODEL_PIN_FIELDS, RouterAttestatio
 from llm_home_lab.leases.models import LeaseSettings
 from llm_home_lab.registry.models import HostInfo
 
-# These are the fixed keys, aliases and identity labels in the E4 protocol.
-E4_MODELS = {
+# These are the fixed keys, aliases and identity labels in the lease runtime protocol.
+CANONICAL_MODELS = {
     "e4b": ("gemma-4-e4b", "gemma-4-e4b"),
     "gemma26": ("gemma-4-26B-A4B-it", "Gemma 4 26B-A4B-it UD-Q4_K_M"),
     "hy": ("Hy-MT2-30B-A3B", "Hy-MT2-30B-A3B Q4_K_M"),
     "euro": ("EuroLLM-22B-Instruct-2512", "EuroLLM-22B-Instruct-2512 Q4_K_M"),
 }
-E4_ALIASES = frozenset(alias for alias, _ in E4_MODELS.values())
+CANONICAL_MODEL_ALIASES = frozenset(alias for alias, _ in CANONICAL_MODELS.values())
 
 
 @cache
@@ -41,7 +41,7 @@ def runtime_body(
 ) -> dict[str, object]:
     caps = host.capabilities
     models = {}
-    for key, (alias, identity) in E4_MODELS.items():
+    for key, (alias, identity) in CANONICAL_MODELS.items():
         if caps.allowed_models is not None and alias not in caps.allowed_models:
             continue
         if (
@@ -66,7 +66,7 @@ def runtime_body(
             "autoload": alias in autoload_models and alias in attestation.model_pins,
         }
     return {
-        "schema": "e4-gateway-runtime-v1",
+        "schema": "lease-runtime-v1",
         "host_id": host.host_id,
         "backend_type": caps.backend_type,
         "router_max_resident_models": attestation.max_resident_models,
@@ -92,7 +92,7 @@ def splash_runtime_body(
 ) -> dict[str, object]:
     model_key = aliases[0] if aliases else attestation.model_name
     return {
-        "schema": "e4-gateway-runtime-v1",
+        "schema": "lease-runtime-v1",
         "host_id": host.host_id,
         "backend_type": host.capabilities.backend_type,
         "active_engine": "splash",

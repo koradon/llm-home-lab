@@ -17,7 +17,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.types import Receive
 
-from llm_home_lab.api.e4 import E4_ALIASES, gateway_build, runtime_body, splash_runtime_body
+from llm_home_lab.api.lease_runtime import (
+    CANONICAL_MODEL_ALIASES,
+    gateway_build,
+    runtime_body,
+    splash_runtime_body,
+)
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, SlotStreamingResponse
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
@@ -256,7 +261,7 @@ def create_app(
     completion_log = completion_log or CompletionLog()
     activity_log = activity_log or ActivityLog()
     lease_book = lease_book or NodeLeaseBook(lease_settings)
-    e4_gateway_build = gateway_build()
+    lease_gateway_build = gateway_build()
 
     def _lease_now() -> datetime:
         if lease_clock is None:
@@ -1520,14 +1525,14 @@ def create_app(
         await _release_client_holder(lease.host_id, lease.holder, force=True)
         return {"status": "force_released"}
 
-    def _e4_leased_host(token: str) -> HostInfo:
+    def _lease_runtime_leased_host(token: str) -> HostInfo:
         try:
             lease = lease_book.require(token, _lease_now())
         except LeaseEndedError:
             raise LeaseEndedError("lease has ended") from None
         return registry.get(lease.host_id)
 
-    def _e4_client_models(host: HostInfo) -> dict[str, tuple[int, int]] | None:
+    def _lease_runtime_client_models(host: HostInfo) -> dict[str, tuple[int, int]] | None:
         if host.capabilities.backend_type != "client":
             return None
         state = client_states.get(host.host_id)
@@ -1542,14 +1547,14 @@ def create_app(
             discovered[entry.id] = (slots, per_slot_ctx)
         return discovered
 
-    def _e4_target(
+    def _lease_runtime_target(
         http_request: Request,
     ) -> tuple[HostInfo, LlamaCPPServerBackend | NodeClientBackend, str, Callable[[], None]]:
         tokens = set(http_request.headers.getlist(LEASE_HEADER))
         if len(tokens) > 1:
             raise LeaseNotHeldError("conflicting lease headers")
         token = next(iter(tokens), "")
-        host = _e4_leased_host(token)
+        host = _lease_runtime_leased_host(token)
         if host.capabilities.backend_type == "client":
             state = client_states.get(host.host_id)
             if (
@@ -1558,30 +1563,32 @@ def create_app(
                 or not state.status.ready
                 or state.status.active_engine not in ("llama-cpp", "splash")
             ):
-                raise BackendError("E4 requires a leased llama-server router or splash engine")
+                raise BackendError(
+                    "this route requires a leased llama-server router or splash engine"
+                )
             active_engine = state.status.active_engine
         elif (
             host.capabilities.backend_type != "llamaserver"
             or host.capabilities.swap_mode != "router"
         ):
-            raise BackendError("E4 requires a leased llama-server router")
+            raise BackendError("this route requires a leased llama-server router")
         else:
             active_engine = "llama-cpp"
         backend = _backend_for(host.host_id, host.capabilities)
         if not isinstance(backend, LlamaCPPServerBackend | NodeClientBackend):
-            raise BackendError("leased backend does not support E4")
+            raise BackendError("leased backend does not support this route")
         if active_engine == "splash" and not isinstance(backend, NodeClientBackend):
-            raise BackendError("leased backend does not support Splash E4")
+            raise BackendError("leased backend does not support Splash on this route")
 
         def check_lease() -> None:
-            if _e4_leased_host(token) is not host:
+            if _lease_runtime_leased_host(token) is not host:
                 raise BackendError("leased node registration changed during the request")
 
         return host, backend, active_engine, check_lease
 
-    @app.get("/v1/e4/runtime")
-    async def e4_runtime(http_request: Request, response: Response) -> dict[str, object]:
-        host, backend, active_engine, check_lease = _e4_target(http_request)
+    @app.get("/v1/lease/runtime")
+    async def lease_runtime(http_request: Request, response: Response) -> dict[str, object]:
+        host, backend, active_engine, check_lease = _lease_runtime_target(http_request)
         if active_engine == "splash" and isinstance(backend, NodeClientBackend):
             splash_attestation = await backend.attest_splash(check_lease)
             state = client_states.get(host.host_id)
@@ -1594,37 +1601,41 @@ def create_app(
             return splash_runtime_body(
                 host,
                 splash_attestation,
-                e4_gateway_build,
+                lease_gateway_build,
                 lease_book.settings,
                 aliases=entry.aliases if entry is not None else (),
             )
 
-        client_models = _e4_client_models(host)
+        client_models = _lease_runtime_client_models(host)
         allowed = host.capabilities.allowed_models
         if client_models is not None:
-            aliases = E4_ALIASES.intersection(client_models)
+            aliases = CANONICAL_MODEL_ALIASES.intersection(client_models)
             if allowed is not None:
                 aliases = aliases.intersection(allowed)
             autoload_models = set(aliases)
         else:
-            aliases = E4_ALIASES if allowed is None else E4_ALIASES.intersection(allowed)
+            aliases = (
+                CANONICAL_MODEL_ALIASES
+                if allowed is None
+                else CANONICAL_MODEL_ALIASES.intersection(allowed)
+            )
             autoload_models = _router_autoload_models(host)
         attestation = await backend.attest_router(set(aliases), check_lease)
         response.headers["Cache-Control"] = "no-store"
         return runtime_body(
             host,
             attestation,
-            e4_gateway_build,
+            lease_gateway_build,
             lease_book.settings,
             autoload_models,
             client_models=client_models,
         )
 
-    @app.post("/v1/e4/input-tokens", response_model=None)
-    async def e4_input_tokens(
+    @app.post("/v1/lease/input-tokens", response_model=None)
+    async def lease_input_tokens(
         http_request: Request, response: Response
     ) -> dict[str, object] | JSONResponse:
-        host, backend, active_engine, check_lease = _e4_target(http_request)
+        host, backend, active_engine, check_lease = _lease_runtime_target(http_request)
         try:
             payload = ChatCompletionRequest.model_validate_json(await http_request.body())
         except ValidationError:
@@ -1636,7 +1647,7 @@ def create_app(
         if active_engine == "splash" and isinstance(backend, NodeClientBackend):
             if allowed is not None and payload.model not in allowed:
                 raise ModelNotAvailableError(
-                    "requested model is not enabled for E4 on the leased node"
+                    "requested model is not enabled for lease runtime on the leased node"
                 )
             state = client_states.get(host.host_id)
             entry = (
@@ -1654,7 +1665,7 @@ def create_app(
                 canonical_model = payload.model
             else:
                 raise ModelNotAvailableError(
-                    "requested model is not enabled for E4 on the leased node"
+                    "requested model is not enabled for lease runtime on the leased node"
                 )
             try:
                 count = await backend.count_splash_input_tokens(
@@ -1665,13 +1676,15 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
             return {"host_id": host.host_id, "model": payload.model, "input_tokens": count}
 
-        client_models = _e4_client_models(host)
+        client_models = _lease_runtime_client_models(host)
         if (
-            payload.model not in E4_ALIASES
+            payload.model not in CANONICAL_MODEL_ALIASES
             or (allowed is not None and payload.model not in allowed)
             or (client_models is not None and payload.model not in client_models)
         ):
-            raise ModelNotAvailableError("requested model is not enabled for E4 on the leased node")
+            raise ModelNotAvailableError(
+                "requested model is not enabled for lease runtime on the leased node"
+            )
         try:
             count = await backend.count_input_tokens(payload, check_lease)
         except ModelNotResidentError as exc:
