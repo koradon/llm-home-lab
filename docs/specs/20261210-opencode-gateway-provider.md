@@ -13,7 +13,7 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 - Supply one ready OpenCode configuration with the default gateway at `http://127.0.0.1:8080/v1`. A deployment changes only the gateway address.
 - Keep existing user settings when adding the provider. The default setup uses no token, environment variable, lease, or launch wrapper.
 - The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
-- List the gateway's advertised chat models under their supported request IDs. Use a 1048576-token context and an 8192-token output limit for `qwen4-35b-a3b`. Splash serves it with reasoning disabled.
+- List the gateway's advertised chat models under their supported request IDs. Use a 1048576-token total context window and an 8192-token output limit for `qwen4-35b-a3b`. Reserving all 8192 output tokens leaves at most 1040384 tokens for total input. Splash serves it with reasoning disabled.
 - Allow at least 60 seconds for the gateway to switch models and return the first tokens.
 - Allow 1800000 ms for response headers and between chunks, and 3600000 ms for the whole request. A full-window Qwen prefill took 1321 seconds to the first token, so the previous 300000 ms and 600000 ms limits would cut it off.
 
@@ -27,7 +27,7 @@ OpenCode loads the installed provider as part of its global configuration and se
 
 `just opencode-install` selects `opencode.jsonc` before `opencode.json` in the user's XDG OpenCode config directory, creating `opencode.json` on a fresh setup. It makes a timestamped backup of an existing file before adding the provider and preserves its other settings, comments, and formatting. If either file already registers the provider, the command leaves it alone.
 
-The command installs the checked-in provider with its default gateway address; edit `settings.baseURL` to use another gateway. It reports whether the provider was installed or already present, then tells the user to run `opencode reload` and `opencode models` for a running OpenCode service.
+The command installs the checked-in provider with its default gateway address; edit `settings.baseURL` to use another gateway. It reports whether the provider was installed or already present, then tells the user to run `opencode reload` and `opencode models` for a running OpenCode service. To upgrade an older registration, edit the reported file before reloading. Set Qwen’s `limit.context` to `1048576`, the provider’s `settings.headerTimeout` and `settings.chunkTimeout` to `1800000` ms, and `settings.timeout` to `3600000` ms.
 
 For the local workflow, `just start` starts the gateway on all interfaces (`0.0.0.0`, the gateway default) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, because the Minis connect over the trusted home LAN. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported. `just tui` connects to the local gateway by default and uses the existing TUI URL environment variable. With auth disabled, the recipe supplies a non-secret placeholder API key; export `ORCHESTRATOR_API_KEY` when gateway auth is enabled.
 
