@@ -1,4 +1,3 @@
-import time
 from collections import deque
 from collections.abc import Callable, Collection
 from datetime import datetime
@@ -49,7 +48,6 @@ class SchedulingQueue:
                 session_id=session_id,
                 priority=priority,
                 at=at,
-                enqueued_monotonic=time.monotonic(),
             )
         )
 
