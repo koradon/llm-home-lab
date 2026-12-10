@@ -1,0 +1,29 @@
+# OpenCode gateway provider
+
+## Status
+
+accepted
+
+## Summary
+
+Register the `llm-home-lab` provider once so interactive users and OpenCode workers can pick a gateway model from an ordinary OpenCode launch.
+
+## Requirements
+
+- Supply one ready OpenCode configuration with the default gateway at `http://127.0.0.1:8080/v1`. A deployment changes only the gateway address.
+- Keep existing user settings when adding the provider. The default setup uses no token, environment variable, lease, or launch wrapper.
+- List the gateway's advertised chat models under their supported request IDs. Use a 131072-token context and an 8192-token output limit for `qwen4-35b-a3b`. Splash serves it with reasoning disabled.
+- Allow at least 60 seconds for the gateway to switch models and return the first tokens.
+
+## Behavior
+
+OpenCode loads the installed provider as part of its global configuration and sends requests to the configured gateway. The checked-in model map represents the gateway catalog. A catalog entry can require the gateway to load a model before answering. Qwen requires the gateway's on-demand Splash switching support for an ordinary request.
+
+## Acceptance scenarios
+
+See [OpenCode gateway provider scenarios](features/20261210-opencode-gateway-provider.feature).
+
+## Related
+
+- [Provider decision](../adr/0021-opencode-gateway-provider.md)
+- [Setup and troubleshooting](../runbooks/opencode-qwen4-splash.md)
