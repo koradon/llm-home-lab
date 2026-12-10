@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -138,10 +138,23 @@ class NodeAnnounceRequest(BaseModel):
 
 
 @dataclass
+class _AutomaticSwitch:
+    entry: ClientModelEntry
+    ready: bool = False
+    last_used: float = 0.0
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass
 class _ClientNodeState:
     capabilities: ClientCapabilitiesSnapshot | None = None
     status: ClientStatusSnapshot | None = None
     catalog_stale: bool = True
+    last_ready_model: tuple[str, str] | None = None
+    changed_at: float | None = None
+    automatic: _AutomaticSwitch | None = None
+    plain_chat: dict[tuple[str, str, str], bool] = field(default_factory=dict)
+    status_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class NodeRegistrationRequest(BaseModel):
@@ -253,6 +266,9 @@ def create_app(
     lease_clock: Callable[[], datetime] | None = None,
     health_clock: Callable[[], datetime] | None = None,
     node_token: str | None = None,
+    min_model_dwell_s: float = 30.0,
+    model_idle_timeout_s: float = 60.0,
+    min_curation_nodes: int = 0,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -303,6 +319,8 @@ def create_app(
     router_models: dict[str, list[RouterModelState]] = {}
     router_models_available: set[str] = set()
     client_states: dict[str, _ClientNodeState] = {}
+    automatic_tasks: set[asyncio.Task[None]] = set()
+    automatic_holder = f"gateway-autoswap-{uuid.uuid4().hex}"
 
     def _is_client_host(host: HostInfo) -> bool:
         return host.capabilities.discovery == "client" or host.capabilities.backend_type == "client"
@@ -312,6 +330,305 @@ def create_app(
         if state is None or state.capabilities is None:
             return None
         return state.capabilities.find_model(model)
+
+    def _record_client_status(state: _ClientNodeState, status: ClientStatusSnapshot | None) -> None:
+        state.status = status
+        if status is not None and status.ready and status.active_engine and status.active_model:
+            pair = (status.active_engine, status.active_model)
+            if state.last_ready_model is not None and state.last_ready_model != pair:
+                state.changed_at = time.monotonic()
+            state.last_ready_model = pair
+
+    def _client_serves(host: HostInfo, model: str) -> bool:
+        state = client_states.get(host.host_id)
+        if state is None or state.status is None or not state.status.ready:
+            return False
+        status = state.status
+        allowed = host.capabilities.allowed_models
+        if allowed is not None and model not in allowed:
+            return False
+        if state.automatic is not None or status.holder == automatic_holder:
+            if (
+                state.automatic is None
+                or not state.automatic.ready
+                or status.holder != automatic_holder
+            ):
+                return False
+        if status.holder is not None and status.holder != automatic_holder:
+            if not lease_book.is_held(host.host_id, _lease_now()):
+                return False
+        if state.capabilities is not None and status.active_engine and status.active_model:
+            entry = state.capabilities.find_engine_model(status.active_engine, status.active_model)
+            if entry is not None:
+                return entry.weights_present and entry.matches(model)
+        return status.active_model == model
+
+    def _auto_target(host: HostInfo, model: str) -> tuple[ClientModelEntry, int, int] | None:
+        state = client_states.get(host.host_id)
+        if not _is_client_host(host) or state is None or state.capabilities is None:
+            return None
+        allowed = host.capabilities.allowed_models
+        if allowed is not None and model not in allowed:
+            return None
+        caps = state.capabilities
+        entry = caps.find_model(model)
+        if (
+            entry is None
+            or entry.engine_kind != "managed"
+            or not entry.weights_present
+            or state.plain_chat.get((caps.catalog_revision, entry.engine, entry.id)) is False
+        ):
+            return None
+        policy = caps.policy
+        load_s = (
+            policy.warm_switch_timeout_s
+            if entry.presence == "hot"
+            else policy.cold_warmup_timeout_s
+        )
+        return entry, max(1, policy.drain_timeout_s), max(1, load_s)
+
+    def _at_client_default(state: _ClientNodeState) -> bool:
+        if state.status is None or state.capabilities is None or not state.status.ready:
+            return False
+        policy = state.capabilities.policy
+        return (state.status.active_engine, state.status.active_model) == (
+            policy.default_engine,
+            policy.default_model,
+        )
+
+    def _can_switch_client(
+        host: HostInfo,
+        state: _ClientNodeState,
+        entry: ClientModelEntry,
+        *,
+        reuse_holder: bool = False,
+    ) -> bool:
+        status = state.status
+        at = _lease_now()
+        if (
+            status is None
+            or not status.ready
+            or status.holder != (automatic_holder if reuse_holder else None)
+            or state.catalog_stale
+            or host.in_flight
+            or status.lab_in_flight
+            or status.foreign_in_flight
+            or status.external_load
+            or not health_monitor.is_healthy(host.host_id, _health_now())
+            or lease_book.is_held(host.host_id, at)
+            or (
+                state.changed_at is not None
+                and time.monotonic() - state.changed_at < min_model_dwell_s
+            )
+            or (status.active_engine == entry.engine and entry.engine != "llama-cpp")
+        ):
+            return False
+        if not min_curation_nodes or not _at_client_default(state):
+            return True
+        remaining_defaults = sum(
+            1
+            for other in registry.hosts()
+            if other.host_id != host.host_id
+            and _is_client_host(other)
+            and (other_state := client_states.get(other.host_id)) is not None
+            and other_state.automatic is None
+            and other_state.status is not None
+            and other_state.status.holder is None
+            and not other_state.catalog_stale
+            and _at_client_default(other_state)
+            and health_monitor.is_healthy(other.host_id, _health_now())
+            and not lease_book.is_held(other.host_id, at)
+        )
+        return remaining_defaults >= min_curation_nodes
+
+    async def _run_client_switch(
+        host: HostInfo,
+        state: _ClientNodeState,
+        backend: NodeClientBackend,
+        operation: _AutomaticSwitch,
+        drain_s: int,
+        load_s: int,
+        *,
+        reuse_holder: bool,
+    ) -> None:
+        entry = operation.entry
+        poll_s = min(1.0, max(0.05, dispatch_poll_interval))
+        claimed = reuse_holder
+        try:
+            async with asyncio.timeout(drain_s + load_s):
+                async with state.status_lock:
+                    await _read_client_host(host, state)
+                    if not _same_client(host, state):
+                        return
+                    current = registry.get(host.host_id)
+                    target = _auto_target(current, entry.id)
+                    if target is None or target[0].engine != entry.engine:
+                        return
+                    if state.status is not None and (
+                        state.status.active_engine,
+                        state.status.active_model,
+                    ) == (entry.engine, entry.id):
+                        return
+                    if not _can_switch_client(current, state, entry, reuse_holder=reuse_holder):
+                        return
+                    assert state.capabilities is not None
+                    ttl_s = max(1, state.capabilities.policy.default_holder_ttl_s)
+                    state.changed_at = time.monotonic()
+                    claimed = True  # A transport error can hide a switch accepted by the node.
+                    _, accepted = await backend.switch_model(
+                        engine=entry.engine,
+                        model=entry.id,
+                        holder=automatic_holder,
+                        ttl_s=ttl_s,
+                        drain_timeout_s=drain_s,
+                        warmup_timeout_s=load_s,
+                    )
+                    _record_client_status(state, accepted)
+                while _same_client(host, state):
+                    await _sync_client_host(registry.get(host.host_id))
+                    status = state.status
+                    if status is not None:
+                        if status.holder != automatic_holder or status.state == "error":
+                            return
+                        if status.ready and (status.active_engine, status.active_model) == (
+                            entry.engine,
+                            entry.id,
+                        ):
+                            break
+                    await asyncio.sleep(poll_s)
+                else:
+                    return
+
+                assert status is not None
+                renew_at = time.monotonic() + ttl_s / 2
+                check_key = (status.catalog_revision, entry.engine, entry.id)
+                if check_key not in state.plain_chat:
+                    try:
+                        async with asyncio.timeout(ttl_s / 2):
+                            await backend.complete(
+                                ChatCompletionRequest(
+                                    model=entry.id,
+                                    messages=[Message(role="user", content="Hello")],
+                                    max_tokens=1,
+                                )
+                            )
+                    except BackendResponseError as exc:
+                        if exc.status_code in (400, 422):
+                            state.plain_chat[check_key] = False
+                        raise
+                    state.plain_chat[check_key] = True
+                if not state.plain_chat[check_key]:
+                    return
+                operation.last_used = time.monotonic()
+                operation.ready = True
+
+            model_names = {entry.id, *entry.aliases}
+            while _same_client(host, state):
+                now = time.monotonic()
+                status = state.status
+                if status is not None and status.holder != automatic_holder:
+                    break
+                if (
+                    status is not None
+                    and status.ready
+                    and not status.lab_in_flight
+                    and not status.foreign_in_flight
+                    and not status.external_load
+                    and not registry.in_flight(host.host_id)
+                    and not scheduling_queue.has_waiters_for(model_names)
+                    and now - operation.last_used >= model_idle_timeout_s
+                    and (state.changed_at is None or now - state.changed_at >= min_model_dwell_s)
+                ):
+                    break
+                if now >= renew_at and status is not None and status.ready:
+                    async with state.status_lock:
+                        status = state.status
+                        if (
+                            status is None
+                            or not status.ready
+                            or status.holder != automatic_holder
+                            or (status.active_engine, status.active_model)
+                            != (entry.engine, entry.id)
+                        ):
+                            break
+                        _, renewed = await backend.switch_model(
+                            engine=entry.engine,
+                            model=entry.id,
+                            holder=automatic_holder,
+                            ttl_s=ttl_s,
+                        )
+                        _record_client_status(state, renewed)
+                    renew_at = time.monotonic() + ttl_s / 2
+                await asyncio.sleep(min(poll_s, ttl_s / 4))
+                if _same_client(host, state):
+                    await _sync_client_host(registry.get(host.host_id))
+        except (BackendError, TimeoutError) as exc:
+            health_logger.warning("automatic model switch on %s failed: %s", host.host_id, exc)
+        finally:
+            operation.ready = False
+            if state.automatic is operation:  # A newer switch can take ownership of the holder.
+                try:
+                    if claimed:
+                        async with state.status_lock:
+                            try:
+                                _, status = await backend.release_holder(holder=automatic_holder)
+                                _record_client_status(state, status)
+                            except BackendError as exc:
+                                health_logger.warning(
+                                    "automatic holder release on %s failed: %s", host.host_id, exc
+                                )
+                            if _same_client(host, state):
+                                await _read_client_host(registry.get(host.host_id), state)
+                finally:
+                    state.automatic = None
+
+    def _start_client_switch(model: str, attempted: set[str]) -> None:
+        pending = {
+            host_id
+            for host_id, state in client_states.items()
+            if state.automatic is not None and state.automatic.entry.matches(model)
+        }
+        attempted.update(pending)
+        if pending:
+            return
+        hosts = sorted(
+            registry.hosts(), key=lambda host: (_client_switch_held(host.host_id), host.host_id)
+        )
+        for host in hosts:
+            target = _auto_target(host, model)
+            if target is None or host.host_id in attempted:
+                continue
+            state = client_states[host.host_id]
+            entry, drain_s, load_s = target
+            previous = state.automatic
+            assert state.capabilities is not None
+            policy = state.capabilities.policy
+            if previous is not None and (
+                not previous.ready
+                or scheduling_queue.has_waiters_for({previous.entry.id, *previous.entry.aliases})
+                or (entry.engine, entry.id) == (policy.default_engine, policy.default_model)
+            ):
+                continue
+            reuse_holder = previous is not None
+            if not _can_switch_client(host, state, entry, reuse_holder=reuse_holder):
+                continue
+            backend = _backend_for(host.host_id, host.capabilities)
+            if not isinstance(backend, NodeClientBackend):
+                continue
+            operation = _AutomaticSwitch(entry)
+            state.automatic = operation
+            if previous is not None and previous.task is not None:
+                previous.task.cancel()
+            attempted.add(host.host_id)
+            task = asyncio.create_task(
+                _run_client_switch(
+                    host, state, backend, operation, drain_s, load_s, reuse_holder=reuse_holder
+                )
+            )
+            operation.task = task
+            automatic_tasks.add(task)
+            task.add_done_callback(automatic_tasks.discard)
+            return
 
     def _apply_client_capabilities(
         host_id: str,
@@ -359,6 +676,24 @@ def create_app(
     async def _sync_client_host(
         host: HostInfo, *, force_capabilities: bool = False
     ) -> dict[str, object]:
+        state = client_states.setdefault(host.host_id, _ClientNodeState())
+        async with state.status_lock:
+            return await _read_client_host(host, state, force_capabilities=force_capabilities)
+
+    def _same_client(host: HostInfo, state: _ClientNodeState) -> bool:
+        return client_states.get(host.host_id) is state and any(
+            current.host_id == host.host_id
+            and current.registration_id is host.registration_id
+            and current.capabilities.base_url == host.capabilities.base_url
+            and _is_client_host(current)
+            for current in registry.hosts()
+        )
+
+    async def _read_client_host(
+        host: HostInfo, state: _ClientNodeState, *, force_capabilities: bool = False
+    ) -> dict[str, object]:
+        if not _same_client(host, state):
+            return {"id": host.host_id, "healthy": False, "detail": "client registration changed"}
         backend = _backend_for(host.host_id, host.capabilities)
         get_status = getattr(backend, "get_status", None)
         get_capabilities = getattr(backend, "get_capabilities", None)
@@ -368,10 +703,12 @@ def create_app(
             health_monitor.record_probe(host.host_id, health.healthy, now)
             return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
 
-        state = client_states.setdefault(host.host_id, _ClientNodeState())
         status: ClientStatusSnapshot | None = await get_status()
+        if not _same_client(host, state):
+            return {"id": host.host_id, "healthy": False, "detail": "client registration changed"}
         now = _health_now()
         if status is None:
+            state.status = None
             state.catalog_stale = True
             health_monitor.record_probe(host.host_id, False, now)
             external_loads[host.host_id] = ExternalLoadStatus(
@@ -379,7 +716,7 @@ def create_app(
             )
             return {"id": host.host_id, "healthy": False, "detail": "client status unreachable"}
 
-        state.status = status
+        _record_client_status(state, status)
         needs_caps = (
             force_capabilities
             or state.capabilities is None
@@ -388,9 +725,20 @@ def create_app(
         )
         if needs_caps:
             caps: ClientCapabilitiesSnapshot | None = await get_capabilities()
+            if not _same_client(host, state):
+                return {
+                    "id": host.host_id,
+                    "healthy": False,
+                    "detail": "client registration changed",
+                }
             if caps is not None:
+                if (
+                    state.capabilities is None
+                    or state.capabilities.catalog_revision != caps.catalog_revision
+                ):
+                    state.plain_chat.clear()
                 state.capabilities = caps
-                state.catalog_stale = False
+                state.catalog_stale = caps.catalog_revision != status.catalog_revision
             else:
                 state.catalog_stale = True
 
@@ -407,7 +755,8 @@ def create_app(
             total_slots=status.engine_total_slots,
             busy_slots=status.lab_in_flight + status.foreign_in_flight,
         )
-        health_monitor.record_probe(host.host_id, status.ready, now)
+        if state.automatic is None or status.state not in ("draining", "switching", "releasing"):
+            health_monitor.record_probe(host.host_id, status.ready, now)
         return {"id": host.host_id, "healthy": status.ready, "detail": status.state}
 
     def _serialize_client_models(host: HostInfo, at: datetime) -> list[dict[str, object]] | None:
@@ -613,6 +962,9 @@ def create_app(
         if model in _router_autoload_models(host) and model not in host.in_flight_by_model:
             host.router_inventory_epoch = object()
         registry.acquire_slot_for_model(host.host_id, model=model)
+        state = client_states.get(host.host_id)
+        if state is not None and state.automatic is not None:
+            state.automatic.last_used = time.monotonic()
 
     def _release_model_slot(host: HostInfo, model: str) -> None:
         try:
@@ -626,6 +978,9 @@ def create_app(
         ):
             current.router_inventory_epoch = object()
         registry.release_owned_slot(host.host_id, host.registration_id, model=model)
+        state = client_states.get(host.host_id)
+        if state is not None and state.automatic is not None:
+            state.automatic.last_used = time.monotonic()
 
     async def _model_capable_hosts(
         model: str,
@@ -641,25 +996,10 @@ def create_app(
                 state = client_states.get(host.host_id)
                 if state is None or state.status is None:
                     await _sync_client_host(host)
-                    state = client_states.get(host.host_id)
                 current = next((h for h in registry.hosts() if h.host_id == host.host_id), None)
-                if current is None or state is None or state.status is None:
-                    return None, False
-                allowed = current.capabilities.allowed_models
-                if allowed is not None and model not in allowed:
-                    return None, False
-                if not state.status.ready or not state.status.active_model:
-                    return None, False
-                entry = (
-                    state.capabilities.find_model(model) if state.capabilities is not None else None
-                )
-                if entry is not None:
-                    if not entry.weights_present:
-                        return None, False
-                    if entry.id == state.status.active_model:
-                        return current, False
-                    return None, False
-                return (current if state.status.active_model == model else None), False
+                return (
+                    current if current is not None and _client_serves(current, model) else None
+                ), False
             epoch = host.router_inventory_epoch
             conflicting_work = _router_has_conflicting_work(host, model)
             loaded = None
@@ -808,6 +1148,8 @@ def create_app(
                 continue
             if not _host_model_may_admit(host, model, at):
                 continue
+            if model is not None and _is_client_host(host) and not _client_serves(host, model):
+                continue
             if model is not None and _is_router_model_loading(host, model):
                 continue
             if model is not None and _router_swap_blocks(host, model):
@@ -855,11 +1197,16 @@ def create_app(
             ReservableHost(
                 host_id=host.host_id,
                 status=_node_status(host.host_id, now),
-                healthy=health_monitor.is_healthy(host.host_id, now),
+                healthy=health_monitor.is_healthy(host.host_id, now)
+                and not _client_switch_held(host.host_id),
                 serves_requested_model=capable_ids is None or host.host_id in capable_ids,
             )
             for host in registry.hosts()
         ]
+
+    def _client_switch_held(host_id: str) -> bool:
+        state = client_states.get(host_id)
+        return state is not None and state.automatic is not None
 
     # Last external-load result per host, written only by _probe_all_hosts. /v1/nodes serves
     # this instead of probing inline so a slow host (`lms ps --host` can take its full timeout)
@@ -1059,6 +1406,10 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            switches = list(automatic_tasks)
+            for switch in switches:
+                switch.cancel()
+            await asyncio.gather(*switches, return_exceptions=True)
 
     app = FastAPI(lifespan=_lifespan)
     app.state.registry = registry
@@ -1305,6 +1656,8 @@ def create_app(
         capacity = (
             existing.capacity if existing is not None else HostCapacity(max_concurrent_requests=1)
         )
+        if existing is not None and existing.capabilities.base_url != payload.base_url:
+            client_states.pop(payload.node_id, None)
         registry.register(payload.node_id, capabilities, capacity, at=now)
         host = registry.get(payload.node_id)
         await _sync_client_host(host, force_capabilities=True)
@@ -1389,6 +1742,8 @@ def create_app(
     @app.post("/v1/node-leases", status_code=201)
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
         hosts = await _reservable_hosts(payload.model)
+        if payload.host_id is not None and _client_switch_held(payload.host_id):
+            raise LeaseRefusedError(f"{payload.host_id} is serving an automatic model switch")
         now = _lease_now()
         ceiling = None if payload.ceiling_s is None else timedelta(seconds=payload.ceiling_s)
         lease = lease_book.reserve(
@@ -1424,7 +1779,7 @@ def create_app(
             raise LeaseRefusedError(f"node switch refused on {host.host_id}: {exc}") from exc
 
         node_state = client_states.setdefault(host.host_id, _ClientNodeState())
-        node_state.status = client_status
+        _record_client_status(node_state, client_status)
         health_monitor.record_probe(host.host_id, client_status.ready, _health_now())
         is_ready = client_status.ready and client_status.active_model == model_id
         if is_ready and node_state.capabilities is not None:
@@ -1457,7 +1812,7 @@ def create_app(
         if client_status is None:
             return _lease_body(lease, now, include_token=False, ready=False, state="unreachable")
         node_state = client_states.setdefault(host.host_id, _ClientNodeState())
-        node_state.status = client_status
+        _record_client_status(node_state, client_status)
         target = _resolve_client_switch_target(host, lease.requested_model)
         target_model = target[1] if target is not None else lease.requested_model
         is_ready = client_status.ready and (
@@ -1484,7 +1839,7 @@ def create_app(
                         holder=lease.holder,
                         ttl_s=ttl_s,
                     )
-                    node_state.status = renewed
+                    _record_client_status(node_state, renewed)
                     client_status = renewed
                 except BackendError as exc:
                     health_logger.warning("client TTL renewal failed on %s: %s", host.host_id, exc)
@@ -1932,6 +2287,7 @@ def create_app(
         lease_now = _lease_now()
         token = http_request.headers.get(LEASE_HEADER)
         pinned = lease_book.require(token, lease_now) if token else None
+        cold_budget: int | None = None
         probed_hosts = {host.host_id: host for host in registry.hosts()}
         observations: dict[str, object] = {}
         model_hosts, budget_blocked = await _model_capable_hosts(
@@ -1981,15 +2337,26 @@ def create_app(
                 unleased_hosts = [
                     h for h in registry.hosts() if not lease_book.is_held(h.host_id, lease_now)
                 ]
-                if _any_loading_router_host(unleased_hosts, request.model, now):
+                targets = [
+                    drain_s + load_s
+                    for host in registry.hosts()
+                    if (target := _auto_target(host, request.model)) is not None
+                    for _, drain_s, load_s in (target,)
+                ]
+                if targets:
+                    cold_budget = max(targets)
+                elif _any_loading_router_host(unleased_hosts, request.model, now):
                     raise ModelLoadingError(
                         f"model {request.model!r} is currently loading; retry shortly"
                     )
-                if budget_blocked:
+                elif budget_blocked:
                     raise ModelCapacityExceededError(
                         f"model {request.model!r} would exceed a host's memory budget right now"
                     )
-                raise ModelNotAvailableError(f"no registered host serves model {request.model!r}")
+                else:
+                    raise ModelNotAvailableError(
+                        f"no registered host serves model {request.model!r}"
+                    )
             model_hosts = open_hosts
 
         failover_in_play = any(
@@ -2018,15 +2385,14 @@ def create_app(
             ]
 
         def current_matching_hosts() -> list[HostInfo]:
-            return [
-                host
-                for host in lease_eligible_hosts()
-                if (
-                    request.model in host.capabilities.allowed_models
-                    if host.capabilities.allowed_models is not None
-                    else known_model_hosts.get(host.host_id) is host and catalog_is_current(host)
-                )
-            ]
+            def matches(host: HostInfo) -> bool:
+                if _is_client_host(host):
+                    return _client_serves(host, request.model)
+                if host.capabilities.allowed_models is not None:
+                    return request.model in host.capabilities.allowed_models
+                return known_model_hosts.get(host.host_id) is host and catalog_is_current(host)
+
+            return [host for host in lease_eligible_hosts() if matches(host)]
 
         def current_candidates() -> list[RoutingCandidate]:
             return _eligible_candidates(
@@ -2040,7 +2406,7 @@ def create_app(
                 return set()
 
         candidates = current_candidates()
-        if not candidates:
+        if not candidates or cold_budget is not None:
             check_now = _health_now()
             matching_now = current_matching_hosts()
             healthy_matching = [
@@ -2049,15 +2415,19 @@ def create_app(
                 if health_monitor.is_healthy(host.host_id, check_now)
                 and _host_model_may_admit(host, request.model, check_now)
             ]
-            if healthy_matching and all(
-                _is_router_model_loading(host, request.model) for host in healthy_matching
+            if (
+                cold_budget is None
+                and healthy_matching
+                and all(_is_router_model_loading(host, request.model) for host in healthy_matching)
             ):
                 raise ModelLoadingError(
                     f"model {request.model!r} is currently loading; retry shortly"
                 )
             request_id = uuid.uuid4().hex
             queue_session_id = request.session_id or request_id
-            deadline = time.monotonic() + dispatch_wait_timeout
+            deadline = time.monotonic() + (
+                cold_budget if cold_budget is not None else dispatch_wait_timeout
+            )
             scheduling_queue.enqueue(
                 request_id,
                 session_id=queue_session_id,
@@ -2071,8 +2441,11 @@ def create_app(
             ] = {}
             decision = None
             reserved_host = None
+            attempted: set[str] = set()
             try:
                 while (remaining := deadline - time.monotonic()) > 0:
+                    if cold_budget is not None and not current_matching_hosts():
+                        _start_client_switch(request.model, attempted)
                     await asyncio.sleep(min(dispatch_poll_interval, remaining))
                     for host_id, (probed_host, task) in list(discovery_tasks.items()):
                         if task.done():
@@ -2088,7 +2461,8 @@ def create_app(
                             del discovery_tasks[host_id]
                     for host in registry.hosts():
                         if (
-                            host.capabilities.allowed_models is None
+                            not _is_client_host(host)
+                            and host.capabilities.allowed_models is None
                             and (
                                 probed_hosts.get(host.host_id) is not host
                                 or not catalog_is_current(host)
@@ -2122,7 +2496,9 @@ def create_app(
                         break
                 else:
                     timeout_now = _health_now()
-                    if _any_loading_router_host(lease_eligible_hosts(), request.model, timeout_now):
+                    if cold_budget is not None or _any_loading_router_host(
+                        lease_eligible_hosts(), request.model, timeout_now
+                    ):
                         raise ModelLoadingError(
                             f"model {request.model!r} is currently loading; retry shortly"
                         )
@@ -2164,6 +2540,7 @@ def create_app(
                     or _is_router_model_loading(current, request.model)
                     or not catalog_is_current(current)
                     or _router_swap_blocks(current, request.model)
+                    or (_is_client_host(current) and not _client_serves(current, request.model))
                     or (live is not None and live.host_id != decision.backend_id)
                     or (live is None and lease_book.is_held(decision.backend_id, at))
                 ):
@@ -2177,6 +2554,12 @@ def create_app(
             _reserve_model_slot(reserved_host, request.model)
 
         backend = backends_by_id[decision.backend_id]
+        client_state = client_states.get(decision.backend_id)
+        backend_model = (
+            client_state.automatic.entry.id
+            if client_state is not None and client_state.automatic is not None
+            else None
+        )
         _set_activity_node(decision.backend_id)
         is_router_host = reserved_host.capabilities.swap_mode == "router"
         if is_router_host and not health_monitor.claim_model_trial(
@@ -2200,6 +2583,7 @@ def create_app(
                     health_monitor,
                     decision.backend_id,
                     router_mode=is_router_host,
+                    backend_model=backend_model,
                     health_clock=health_clock,
                     on_activity_finish=record_activity,
                 ),
@@ -2243,7 +2627,11 @@ def create_app(
         backend_call_start = time.perf_counter()
         try:
             try:
-                result = await backend.complete(request)
+                result = await backend.complete(
+                    request
+                    if backend_model is None
+                    else request.model_copy(update={"model": backend_model})
+                )
             except BackendError as exc:
                 if is_router_host and _is_loading_response_error(exc):
                     health_monitor.release_model_trial(decision.backend_id, request.model)
@@ -2314,7 +2702,7 @@ def create_app(
                 "id": f"chatcmpl-{uuid.uuid4().hex}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": result.model,
+                "model": request.model if backend_model is not None else result.model,
                 "choices": [
                     {
                         "index": 0,
@@ -2393,6 +2781,7 @@ async def _stream_chunks(
     backend_id: str,
     *,
     router_mode: bool = False,
+    backend_model: str | None = None,
     health_clock: Callable[[], datetime] | None = None,
     on_activity_finish: Callable[[ActivityStatus], None] | None = None,
 ) -> AsyncGenerator[str, None]:
@@ -2415,7 +2804,12 @@ async def _stream_chunks(
     stream_start = time.perf_counter()
     try:
         try:
-            async with closing_chunks(backend.stream(request)) as chunks:
+            backend_request = (
+                request
+                if backend_model is None
+                else request.model_copy(update={"model": backend_model})
+            )
+            async with closing_chunks(backend.stream(backend_request)) as chunks:
                 async for chunk in chunks:
                     if chunk.usage is not None:
                         usage = chunk.usage
