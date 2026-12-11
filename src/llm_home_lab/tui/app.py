@@ -303,6 +303,67 @@ def _chart_model_rows(host: dict[str, object], parsed: ParsedMetrics) -> list[_M
     return [row for row in rows if active(row)]
 
 
+def _default_loaded_models(host: dict[str, object]) -> set[str]:
+    """The models a node loads by default when no lease pins another model onto it.
+
+    Router nodes mark them with the ``autoload`` flag on ``model_limits``, mirroring the
+    gateway's own autoload predicate (it applies only to unrestricted router nodes); client
+    nodes advertise their policy default through ``client_state.default_model``.
+    """
+    if host.get("swap_mode") == "router":
+        if host.get("allowed_models") is not None or host.get("memory_budget_gb") is not None:
+            return set()
+        limits = host.get("model_limits")
+        if not isinstance(limits, dict):
+            return set()
+        return {
+            model
+            for model, entry in limits.items()
+            if isinstance(entry, dict) and entry.get("autoload") is True
+        }
+    client_state = host.get("client_state")
+    if isinstance(client_state, dict):
+        default_model = client_state.get("default_model")
+        if isinstance(default_model, str) and default_model:
+            return {default_model}
+    return set()
+
+
+def _model_chart_rows(
+    host: dict[str, object], parsed: ParsedMetrics, window_model_ids: set[str]
+) -> list[_ModelRow]:
+    """The model rows whose sub-chart stays mounted under this node's chart.
+
+    A model's chart is shown when the model was used inside the displayed window — its history
+    series holds at least one observation — or when it is the node's default model and the node
+    has no lease, so a default-loaded model stays visible after its lease is released. The
+    sub-charts only mount once two or more distinct models appear in the window; a node whose
+    model never changed keeps its single node chart alone.
+    """
+    if len(window_model_ids) < 2:
+        return []
+    visible = set(window_model_ids)
+    if host.get("lease") is None:
+        visible |= _default_loaded_models(host)
+    rows = [row for row in _node_model_rows(host, parsed) if row.model_id in visible]
+    mounted = {row.model_id for row in rows}
+    for model_id in sorted(visible - mounted):
+        # A default-loaded model the node has never reported still gets its chart; it fills in
+        # as soon as the node loads the model and reports it.
+        rows.append(
+            _ModelRow(
+                model_id=model_id,
+                state=None,
+                healthy=True,
+                in_flight=0,
+                max_concurrent=_model_slots_for_host(host, model_id),
+                recent_failures=0,
+                throughput=None,
+            )
+        )
+    return rows
+
+
 def _load_label(host: dict[str, object]) -> Text:
     in_flight = host["in_flight"]
     max_concurrent = _node_effective_slots(host)
@@ -1281,12 +1342,24 @@ class DashboardApp(App[None]):
         elif event.button.id == "remove-node-button":
             self.action_remove_node()
 
+    def _window_model_ids(self, host_id: str) -> set[str]:
+        """The models whose series holds at least one observation inside the retained window.
+
+        The history keeps a series for up to DEFAULT_MAX_POINTS samples after its last
+        observation, so this answers "was the model used inside the displayed time window".
+        """
+        prefix = f"{host_id}\x00"
+        return {
+            key[len(prefix) :]
+            for key, samples in self._model_load_history.items()
+            if key.startswith(prefix) and any(sample.ratio is not None for sample in samples)
+        }
+
     async def _render_load_sparklines(
         self, nodes: dict[str, object], parsed: ParsedMetrics, now: datetime
     ) -> None:
         ratios: dict[str, float] = {}
         model_ratios: dict[str, float] = {}
-        active_models_by_host: dict[str, list[_ModelRow]] = {}
         hosts: dict[str, dict[str, object]] = {}
         for host in cast("list[dict[str, object]]", nodes.get("nodes", [])):
             host_id = cast(str, host["host_id"])
@@ -1295,14 +1368,10 @@ class DashboardApp(App[None]):
             ratios[host_id] = cast(int, host["in_flight"]) / max_concurrent
 
             if self._show_model_charts:
-                active_rows = _chart_model_rows(host, parsed)
-            else:
-                active_rows = []
-            active_models_by_host[host_id] = active_rows
-            for row in active_rows:
-                m_key = f"{host_id}\x00{row.model_id}"
-                m_max = row.max_concurrent or 1
-                model_ratios[m_key] = row.in_flight / m_max
+                for row in _chart_model_rows(host, parsed):
+                    m_key = f"{host_id}\x00{row.model_id}"
+                    m_max = row.max_concurrent or 1
+                    model_ratios[m_key] = row.in_flight / m_max
 
         history = update_load_history(
             {**self._load_history, **self._model_load_history},
@@ -1311,6 +1380,17 @@ class DashboardApp(App[None]):
         )
         self._load_history = {key: points for key, points in history.items() if "\x00" not in key}
         self._model_load_history = {key: points for key, points in history.items() if "\x00" in key}
+
+        # Visibility is decided after the history update so a model that first appears this poll
+        # already counts towards the window its own sub-charts are gated on.
+        chart_rows_by_host: dict[str, list[_ModelRow]] = {}
+        for host_id in ratios:
+            if self._show_model_charts:
+                chart_rows_by_host[host_id] = _model_chart_rows(
+                    hosts[host_id], parsed, self._window_model_ids(host_id)
+                )
+            else:
+                chart_rows_by_host[host_id] = []
 
         container = self.query_one("#load-sparklines", Vertical)
         for stale_host_id in [hid for hid in self._node_group_ids if hid not in ratios]:
@@ -1323,12 +1403,10 @@ class DashboardApp(App[None]):
                 self._model_label_ids.pop(key, None)
             await self.query_one(f"#{stale_group_id}").remove()
 
-        active_model_keys = {
-            (host_id, row.model_id)
-            for host_id, rows in active_models_by_host.items()
-            for row in rows
+        mounted_model_keys = {
+            (host_id, row.model_id) for host_id, rows in chart_rows_by_host.items() for row in rows
         }
-        for stale_key in [k for k in self._model_group_ids if k not in active_model_keys]:
+        for stale_key in [k for k in self._model_group_ids if k not in mounted_model_keys]:
             stale_model_group_id = self._model_group_ids.pop(stale_key)
             self._model_sparkline_ids.pop(stale_key, None)
             self._model_label_ids.pop(stale_key, None)
@@ -1366,10 +1444,10 @@ class DashboardApp(App[None]):
             )
 
             group_widget = self.query_one(f"#{self._node_group_ids[host_id]}", Vertical)
-            active_rows = active_models_by_host[host_id]
-            for idx, row in enumerate(active_rows):
+            chart_rows = chart_rows_by_host[host_id]
+            for idx, row in enumerate(chart_rows):
                 m_tuple = (host_id, row.model_id)
-                is_last = idx == len(active_rows) - 1
+                is_last = idx == len(chart_rows) - 1
                 m_label = _model_load_label(row, hosts[host_id]["status"], is_last=is_last)
                 if m_tuple not in self._model_group_ids:
                     composite = f"{host_id}_{row.model_id}"
@@ -1388,12 +1466,11 @@ class DashboardApp(App[None]):
                         )
                     )
                 self.query_one(f"#{self._model_label_ids[m_tuple]}", Label).update(m_label)
+                # A default-loaded model the node has never reported has no series yet; its
+                # chart stays empty until the node loads the model and samples start.
+                samples = self._model_load_history.get(f"{host_id}\x00{row.model_id}", [])
                 self.query_one(f"#{self._model_sparkline_ids[m_tuple]}", LoadChart).data = cast(
-                    "list[float]",
-                    [
-                        sample.ratio
-                        for sample in self._model_load_history[f"{host_id}\x00{row.model_id}"]
-                    ],
+                    "list[float]", [sample.ratio for sample in samples]
                 )
 
         # Keep the groups in the same order as the Nodes table rows.
