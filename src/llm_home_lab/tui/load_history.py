@@ -1,3 +1,6 @@
+from dataclasses import dataclass
+from datetime import datetime
+
 # The sparkline compresses whatever history it's given down to the terminal's column count, so
 # points beyond the widest realistic terminal can never be displayed even after a resize — no
 # reason to keep them and grow memory forever. 1000 comfortably covers that (no real terminal
@@ -6,16 +9,37 @@
 DEFAULT_MAX_POINTS = 1000
 
 
+@dataclass(frozen=True)
+class LoadSample:
+    """One poll's observation of a load series: when it was taken and the ratio (None = missing).
+
+    Every series shares one poll axis, so a sample's position is its poll index and ``at``
+    carries the wall-clock time its poll ran. Keeping the time with the ratio is what lets the
+    dashboard tell "this model was active at that time" from "this model was absent", and it
+    keeps a model's span drawable after the model stops being the node's active model.
+    """
+
+    at: datetime | None
+    ratio: float | None
+
+
 def update_load_history(
-    history: dict[str, list[float | None]],
+    history: dict[str, list[LoadSample]],
     current_ratios: dict[str, float],
+    now: datetime | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
-) -> dict[str, list[float | None]]:
-    updated: dict[str, list[float | None]] = {}
+) -> dict[str, list[LoadSample]]:
+    updated: dict[str, list[LoadSample]] = {}
     length = max((len(points) for points in history.values()), default=0)
-    for host_id in history.keys() | current_ratios.keys():
-        points = history.get(host_id, [None] * length)
-        points = [*points, current_ratios.get(host_id)][-max_points:]
-        if any(point is not None for point in points):
-            updated[host_id] = points
+    for key in history.keys() | current_ratios.keys():
+        points = history.get(key)
+        if points is None:
+            # A series that appears mid-session is padded back to the shared poll axis so its
+            # samples line up with every other series' columns.
+            points = [LoadSample(None, None)] * length
+        points = [*points, LoadSample(now, current_ratios.get(key))][-max_points:]
+        # A series lives on for up to max_points samples after its last observation, so an idle
+        # model keeps its span (and its chart) until its activity ages out of the window.
+        if any(sample.ratio is not None for sample in points):
+            updated[key] = points
     return updated

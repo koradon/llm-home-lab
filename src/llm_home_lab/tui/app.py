@@ -29,7 +29,7 @@ from textual.widgets import (
 from llm_home_lab.diagnostics.metrics_parser import ParsedMetrics, parse_metrics_text
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
-from llm_home_lab.tui.load_history import update_load_history
+from llm_home_lab.tui.load_history import LoadSample, update_load_history
 from llm_home_lab.tui.rates import compute_token_rates
 
 logger = logging.getLogger(__name__)
@@ -898,8 +898,8 @@ class DashboardApp(App[None]):
         self._client = client
         self._interval_s = interval_s
         self._clock = clock or (lambda: datetime.now(UTC))
-        self._load_history: dict[str, list[float | None]] = {}
-        self._model_load_history: dict[str, list[float | None]] = {}
+        self._load_history: dict[str, list[LoadSample]] = {}
+        self._model_load_history: dict[str, list[LoadSample]] = {}
         self._sparkline_ids: dict[str, str] = {}
         self._label_ids: dict[str, str] = {}
         self._node_group_ids: dict[str, str] = {}
@@ -982,7 +982,9 @@ class DashboardApp(App[None]):
             nodes_dict = cast("dict[str, object]", nodes)
             metrics_text_str = cast(str, metrics_text)
             self._render_nodes(nodes_dict, metrics_text_str, now)
-            await self._render_load_sparklines(nodes_dict, parse_metrics_text(metrics_text_str))
+            await self._render_load_sparklines(
+                nodes_dict, parse_metrics_text(metrics_text_str), now
+            )
         except Exception:
             logger.exception("dashboard render failed for this poll cycle")
             self._show_banner("dashboard render error, retrying")
@@ -1280,7 +1282,7 @@ class DashboardApp(App[None]):
             self.action_remove_node()
 
     async def _render_load_sparklines(
-        self, nodes: dict[str, object], parsed: ParsedMetrics
+        self, nodes: dict[str, object], parsed: ParsedMetrics, now: datetime
     ) -> None:
         ratios: dict[str, float] = {}
         model_ratios: dict[str, float] = {}
@@ -1303,7 +1305,9 @@ class DashboardApp(App[None]):
                 model_ratios[m_key] = row.in_flight / m_max
 
         history = update_load_history(
-            {**self._load_history, **self._model_load_history}, {**ratios, **model_ratios}
+            {**self._load_history, **self._model_load_history},
+            {**ratios, **model_ratios},
+            now=now,
         )
         self._load_history = {key: points for key, points in history.items() if "\x00" not in key}
         self._model_load_history = {key: points for key, points in history.items() if "\x00" in key}
@@ -1358,7 +1362,7 @@ class DashboardApp(App[None]):
                 _load_label(hosts[host_id])
             )
             self.query_one(f"#{self._sparkline_ids[host_id]}", LoadChart).data = cast(
-                "list[float]", self._load_history[host_id]
+                "list[float]", [sample.ratio for sample in self._load_history[host_id]]
             )
 
             group_widget = self.query_one(f"#{self._node_group_ids[host_id]}", Vertical)
@@ -1385,7 +1389,11 @@ class DashboardApp(App[None]):
                     )
                 self.query_one(f"#{self._model_label_ids[m_tuple]}", Label).update(m_label)
                 self.query_one(f"#{self._model_sparkline_ids[m_tuple]}", LoadChart).data = cast(
-                    "list[float]", self._model_load_history[f"{host_id}\x00{row.model_id}"]
+                    "list[float]",
+                    [
+                        sample.ratio
+                        for sample in self._model_load_history[f"{host_id}\x00{row.model_id}"]
+                    ],
                 )
 
         # Keep the groups in the same order as the Nodes table rows.
