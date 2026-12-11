@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_home_lab.main import BACKEND_FACTORIES, _load_alert_evaluator, create_default_app
-from llm_home_lab.registry.models import HostCapabilities, HostCapacity
+from llm_home_lab.registry.models import HostCapabilities, HostCapacity, NodeAddress
 from llm_home_lab.registry.registry import HostRegistry
 
 
@@ -67,6 +67,34 @@ def test_default_app_preserves_saved_node_order_on_startup(monkeypatch, tmp_path
         assert response.status_code == 200
         expected_order = [base_url, "other"] if position is not None else ["other", base_url]
         assert [node["host_id"] for node in response.json()["nodes"]] == expected_order
+
+
+def test_default_app_startup_keeps_operator_addresses_on_the_configured_node(monkeypatch, tmp_path):
+    base_url = "http://gpu-box.home:1234"
+    tailscale_url = "http://gpu-box.tail1234.ts.net:1234"
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", base_url)
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", "false")
+
+    first = TestClient(create_default_app())
+    response = first.patch(
+        f"/v1/nodes/{base_url}",
+        json={"addresses": [{"url": tailscale_url, "network_type": "tailscale"}]},
+    )
+    assert response.status_code == 200
+
+    # A second startup over the same database must not erase the operator entry.
+    app = create_default_app()
+
+    host = app.state.registry.get(base_url)
+    assert host.capabilities.addresses == [
+        NodeAddress(url=tailscale_url, network_type="tailscale", origin="operator")
+    ]
+    listing = TestClient(app).get("/v1/nodes").json()["nodes"]
+    assert listing[0]["addresses"] == [
+        {"url": tailscale_url, "network_type": "tailscale", "origin": "operator"}
+    ]
+    persisted = HostRegistry(str(tmp_path / "host_registry.db"))
+    assert persisted.get(base_url).capabilities.addresses == host.capabilities.addresses
 
 
 def test_default_app_uses_a_120_second_dispatch_wait_timeout_by_default(monkeypatch):
