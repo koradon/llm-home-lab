@@ -73,6 +73,7 @@ from llm_home_lab.registry.models import (
     HostInfo,
     HostNotRegisteredError,
     ModelLimits,
+    NodeAddress,
     SwapMode,
 )
 from llm_home_lab.registry.registry import HostRegistry
@@ -241,6 +242,22 @@ def _serialize_model_limits(
     if limits is None:
         return None
     return {model: entry.to_dict() for model, entry in limits.items()}
+
+
+def _serialize_addresses(
+    addresses: list[NodeAddress] | None,
+) -> list[dict[str, str]] | None:
+    """Serialize node addresses for API response without exposing secrets."""
+    if addresses is None:
+        return None
+    return [
+        {
+            "url": addr.url,
+            "network_type": addr.network_type,
+            "origin": addr.origin,
+        }
+        for addr in addresses
+    ]
 
 
 def _error_response(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
@@ -2195,6 +2212,7 @@ def create_app(
                     "context_window": host.capabilities.context_window,
                     "effective_context_window": host.effective_context_window(),
                     "base_url": host.capabilities.base_url,
+                    "addresses": _serialize_addresses(host.capabilities.addresses),
                     "allowed_models": host.capabilities.allowed_models,
                     "memory_budget_gb": host.capabilities.memory_budget_gb,
                     "model_sizes_gb": host.capabilities.model_sizes_gb,
