@@ -349,3 +349,116 @@ def test_nodes_endpoint_exposes_only_url_type_and_origin_per_address(tmp_path):
 
     assert addresses is not None
     assert [set(entry) for entry in addresses] == [{"url", "network_type", "origin"}]
+
+
+@pytest.mark.parametrize("payload", [{"addresses": None}, {"addresses": []}])
+def test_patch_clearing_operator_addresses_keeps_nonconflicting_announced(tmp_path, payload):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": TAILNET, "network_type": "tailscale"}]),
+        headers=_NODE_AUTH,
+    )
+    client.patch("/v1/nodes/mini-a", json={"addresses": [{"url": LAN, "network_type": "lan"}]})
+
+    response = client.patch("/v1/nodes/mini-a", json=payload)
+
+    assert response.status_code == 200
+    assert _addresses(client) == [
+        {"url": TAILNET, "network_type": "tailscale", "origin": "announced"}
+    ]
+
+
+def test_reannounce_without_addresses_clears_announced_entries(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": LAN, "network_type": "lan"}]),
+        headers=_NODE_AUTH,
+    )
+
+    response = client.post("/v1/nodes/announce", json=_announce_body(LAN), headers=_NODE_AUTH)
+
+    assert response.status_code == 202
+    assert _addresses(client) is None
+
+
+def test_full_reregistration_without_addresses_resets_both_origins(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": LAN, "network_type": "lan"}]),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": TAILNET, "network_type": "tailscale"}]),
+        headers=_NODE_AUTH,
+    )
+
+    response = client.post("/v1/nodes/register", json=_register_body())
+
+    assert response.status_code == 200
+    assert _addresses(client) is None
+
+
+def test_two_operator_entries_of_the_same_network_type_are_kept_as_given(tmp_path):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post(
+        "/v1/nodes/register",
+        json=_register_body(
+            addresses=[
+                {"url": LAN, "network_type": "lan"},
+                {"url": OTHER_LAN, "network_type": "lan"},
+            ]
+        ),
+    )
+
+    assert response.status_code == 200
+    assert _addresses(client) == [
+        {"url": LAN, "network_type": "lan", "origin": "operator"},
+        {"url": OTHER_LAN, "network_type": "lan", "origin": "operator"},
+    ]
+
+
+def test_reannounce_with_two_addresses_and_new_base_url_keeps_one_row_and_live_reservation(
+    tmp_path,
+):
+    # The node reports the same slot count the host was registered with, so
+    # capacity must come through the re-announce unchanged and undoubled.
+    servers = {
+        url: FakeNodeClientServer(node_id="mini-a", default_slots=2)
+        for url in (LAN, TAILNET, OTHER_LAN)
+    }
+    client, registry = _make_gateway(tmp_path, servers, auth_enabled=False)
+    client.post("/v1/nodes/register", json=_register_body())
+    before = registry.get("mini-a")
+    registry.acquire_slot_for_model("mini-a", "gemma-4-e4b")
+
+    response = client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(
+            OTHER_LAN,
+            [{"url": LAN, "network_type": "lan"}, {"url": TAILNET, "network_type": "tailscale"}],
+        ),
+        headers=_NODE_AUTH,
+    )
+
+    assert response.status_code == 202
+    with sqlite3.connect(tmp_path / "registry.db") as conn:
+        rows = conn.execute("SELECT host_id FROM hosts").fetchall()
+    assert rows == [("mini-a",)]
+    after = registry.get("mini-a")
+    assert after.registration_id is before.registration_id
+    assert after.capacity.max_concurrent_requests == before.capacity.max_concurrent_requests
+    assert after.in_flight == 1
+    assert after.in_flight_by_model == {"gemma-4-e4b": 1}
+    assert after.capabilities.base_url == OTHER_LAN
+    assert _addresses(client) == [
+        {"url": LAN, "network_type": "lan", "origin": "announced"},
+        {"url": TAILNET, "network_type": "tailscale", "origin": "announced"},
+    ]
+
+    registry.release_owned_slot("mini-a", before.registration_id, "gemma-4-e4b")
+    assert registry.get("mini-a").in_flight == 0
+    assert registry.get("mini-a").in_flight_by_model == {}
