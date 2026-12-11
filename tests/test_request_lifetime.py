@@ -403,7 +403,8 @@ async def test_never_started_stream_releases_once(lab, close_via_send_error):
 
     from llm_home_lab.api.models import ChatCompletionRequest
 
-    instance = await lab()
+    # The handler reads the first backend chunk before it returns, so the backend must answer.
+    instance = await lab(mode="stream")
     endpoint = next(
         route.endpoint
         for route in instance.app.routes
@@ -433,7 +434,7 @@ async def test_never_started_stream_releases_once(lab, close_via_send_error):
         await response.body_iterator.aclose()
     await response.body_iterator.aclose()
 
-    assert instance.accepted == 0
+    assert instance.accepted == 1
     await instance.assert_released(1)
 
 

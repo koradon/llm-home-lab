@@ -30,3 +30,4 @@
 | [20261209-client-discovery-announce-and-async-lease-switch.md](20261209-client-discovery-announce-and-async-lease-switch.md) | Client discovery, node announce, and async lease switch | accepted |
 | [20261210-on-demand-model-switching.md](20261210-on-demand-model-switching.md) | On-demand model switching | accepted |
 | [20261210-opencode-gateway-provider.md](20261210-opencode-gateway-provider.md) | OpenCode gateway provider | accepted |
+| [20261210-backend-request-error-reporting.md](20261210-backend-request-error-reporting.md) | Backend request error reporting | accepted |

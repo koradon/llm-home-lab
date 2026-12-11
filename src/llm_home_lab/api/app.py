@@ -84,6 +84,11 @@ from llm_home_lab.security.key_store import ApiKeyStore
 access_logger = logging.getLogger("llm_home_lab.access")
 audit_logger = logging.getLogger("llm_home_lab.audit")
 health_logger = logging.getLogger("llm_home_lab.health")
+api_logger = logging.getLogger("llm_home_lab.api")
+
+# A backend uses these when the request itself is unacceptable. Other 4xx stay
+# configuration or catalog failures and keep today's 503 mapping.
+_REQUEST_REJECTION_STATUSES = frozenset({400, 413, 422})
 
 AUTH_EXEMPT_PATHS = {"/health/live", "/health/ready", "/metrics"}
 
@@ -243,6 +248,50 @@ def _error_response(status_code: int, message: str, error_type: str, code: str) 
         status_code=status_code,
         content={"error": {"message": message, "type": error_type, "code": code}},
     )
+
+
+def _request_rejection(exc: BackendError) -> tuple[int, str, str] | None:
+    """Return status, message, and backend code when the request itself was refused."""
+    if not isinstance(exc, BackendResponseError):
+        return None
+    if exc.status_code not in _REQUEST_REJECTION_STATUSES:
+        return None
+    message = exc.body.strip()
+    code = "backend_rejected_request"
+    try:
+        payload = json.loads(exc.body)
+    except json.JSONDecodeError:
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        raw_message = error.get("message")
+        raw_code = error.get("code")
+        if isinstance(raw_message, str) and raw_message.strip():
+            message = raw_message
+        if isinstance(raw_code, str) and raw_code.strip():
+            code = raw_code
+    elif isinstance(error, str) and error.strip():
+        message = error
+    if not message:
+        message = f"backend responded with status {exc.status_code}"
+    return exc.status_code, message, code
+
+
+def _log_backend_request_rejection(request_id: str, node: str, model: str, code: str) -> None:
+    api_logger.warning(
+        "request_id=%s node=%s model=%s backend_code=%s",
+        request_id,
+        node,
+        model,
+        code,
+    )
+
+
+def _http_request_id(http_request: Request) -> str:
+    stored = getattr(http_request.state, "request_id", None)
+    if isinstance(stored, str) and stored:
+        return stored
+    return http_request.headers.get("x-request-id") or ""
 
 
 def create_app(
@@ -1505,6 +1554,7 @@ def create_app(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        request.state.request_id = request_id
         start = time.perf_counter()
 
         response = await call_next(request)
@@ -2314,7 +2364,7 @@ def create_app(
         request: ChatCompletionRequest,
         response: Response,
         http_request: Request,
-    ) -> StreamingResponse | dict[str, object]:
+    ) -> StreamingResponse | JSONResponse | dict[str, object]:
         started = time.perf_counter()
         client_label = client_label_from_headers(
             x_client=http_request.headers.get("X-Client"),
@@ -2359,7 +2409,7 @@ def create_app(
         http_request: Request,
         activity_node_holder: dict[str, str | None],
         record_activity: Callable[[ActivityStatus], None],
-    ) -> StreamingResponse | dict[str, object]:
+    ) -> StreamingResponse | JSONResponse | dict[str, object]:
         def _set_activity_node(node_id: str) -> None:
             activity_node_holder["node"] = node_id
 
@@ -2667,20 +2717,43 @@ def create_app(
                     backend_model=backend_model,
                     health_clock=health_clock,
                     on_activity_finish=record_activity,
+                    request_id=_http_request_id(http_request),
                 ),
                 _release_stream_slot,
             )
-            if is_router_host:
-                try:
-                    await chunks.prefetch()
-                except BackendError as exc:
+            # Read the backend status or first chunk before any response headers.
+            try:
+                await chunks.prefetch()
+            except BaseException:
+                await chunks.aclose()
+                if is_router_host:
+                    health_monitor.release_model_trial(decision.backend_id, request.model)
+                raise
+            pending = chunks.pending_error()
+            if isinstance(pending, BackendError):
+                rejection = _request_rejection(pending)
+                if rejection is not None:
+                    chunks.discard_pending_error()
                     await chunks.aclose()
-                    if _is_loading_response_error(exc):
+                    status_code, error_message, code = rejection
+                    _log_backend_request_rejection(
+                        _http_request_id(http_request),
+                        decision.backend_id,
+                        request.model,
+                        code,
+                    )
+                    return _error_response(
+                        status_code, error_message, "invalid_request_error", code
+                    )
+                if is_router_host:
+                    chunks.discard_pending_error()
+                    await chunks.aclose()
+                    if _is_loading_response_error(pending):
                         health_monitor.release_model_trial(decision.backend_id, request.model)
                         raise ModelLoadingError(
                             f"model {request.model!r} is currently loading; retry shortly"
-                        ) from exc
-                    if isinstance(exc, BackendConnectionError):
+                        ) from pending
+                    if isinstance(pending, BackendConnectionError):
                         if health_monitor.has_model_trial(decision.backend_id, request.model):
                             health_monitor.record_model_probe(
                                 decision.backend_id,
@@ -2692,11 +2765,12 @@ def create_app(
                             health_monitor.release_model_trial(decision.backend_id, request.model)
                     if failover_in_play:
                         metrics_registry.record_failover_outcome(False, datetime.now(UTC))
-                    raise
-                except BaseException:
-                    await chunks.aclose()
-                    health_monitor.release_model_trial(decision.backend_id, request.model)
-                    raise
+                    raise pending
+            elif pending is not None and is_router_host:
+                chunks.discard_pending_error()
+                await chunks.aclose()
+                health_monitor.release_model_trial(decision.backend_id, request.model)
+                raise pending
             if failover_in_play:
                 metrics_registry.record_failover_outcome(True, datetime.now(UTC))
             return SlotStreamingResponse(
@@ -2721,7 +2795,11 @@ def create_app(
                     ) from exc
                 if failover_in_play:
                     metrics_registry.record_failover_outcome(False, datetime.now(UTC))
-                if is_router_host and (
+                rejection = _request_rejection(exc)
+                if rejection is not None:
+                    if is_router_host:
+                        health_monitor.release_model_trial(decision.backend_id, request.model)
+                elif is_router_host and (
                     not isinstance(exc, BackendConnectionError)
                     or health_monitor.has_model_trial(decision.backend_id, request.model)
                 ):
@@ -2733,6 +2811,18 @@ def create_app(
                         health_monitor.release_model_trial(decision.backend_id, request.model)
                     health_monitor.record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
+                    )
+                if rejection is not None:
+                    status_code, error_message, code = rejection
+                    _log_backend_request_rejection(
+                        _http_request_id(http_request),
+                        decision.backend_id,
+                        request.model,
+                        code,
+                    )
+                    record_activity("failed")
+                    return _error_response(
+                        status_code, error_message, "invalid_request_error", code
                     )
                 raise
             finally:
@@ -2865,6 +2955,7 @@ async def _stream_chunks(
     backend_model: str | None = None,
     health_clock: Callable[[], datetime] | None = None,
     on_activity_finish: Callable[[ActivityStatus], None] | None = None,
+    request_id: str = "",
 ) -> AsyncGenerator[str, None]:
     def _health_now() -> datetime:
         if health_clock is None:
@@ -2877,6 +2968,7 @@ async def _stream_chunks(
     saw_content = False
     saw_tool_calls = False
     last_finish_reason: str | None = None
+    emitted = False
 
     def _finish_activity(status: ActivityStatus) -> None:
         if on_activity_finish is not None:
@@ -2921,6 +3013,7 @@ async def _stream_chunks(
                         ],
                     }
                     yield f"data: {json.dumps(payload)}\n\n"
+                    emitted = True
         except BackendError as exc:
             if router_mode:
                 if _is_loading_response_error(exc):
@@ -2933,10 +3026,25 @@ async def _stream_chunks(
                     else:
                         health_monitor.release_model_trial(backend_id, request.model)
                         health_monitor.record_probe(backend_id, healthy=False, at=_health_now())
-                else:
+                elif _request_rejection(exc) is None:
                     health_monitor.record_model_probe(
                         backend_id, request.model, healthy=False, at=_health_now()
                     )
+            if emitted:
+                rejection = _request_rejection(exc)
+                if rejection is not None:
+                    _, message, code = rejection
+                    error_type = "invalid_request_error"
+                    _log_backend_request_rejection(request_id, backend_id, request.model, code)
+                else:
+                    message = str(exc)
+                    code = "backend_unavailable"
+                    error_type = "backend_error"
+                _finish_activity("failed")
+                error_payload = {"error": {"message": message, "type": error_type, "code": code}}
+                yield f"data: {json.dumps(error_payload)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
             _finish_activity(
                 "loading" if router_mode and _is_loading_response_error(exc) else "failed"
             )
