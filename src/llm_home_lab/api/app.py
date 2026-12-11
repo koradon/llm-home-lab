@@ -130,6 +130,7 @@ _ANNOUNCE_URL_RE = re.compile(
 )
 
 _ADDRESS_HOST_RE = re.compile(r"[A-Za-z0-9.-]+\Z")
+_BRACKETED_NETLOC_RE = re.compile(r"\[[0-9A-Fa-f:]+\](?::[0-9]+)?\Z")
 
 
 def _validate_node_address_url(value: str) -> str:
@@ -155,7 +156,15 @@ def _validate_node_address_url(value: str) -> str:
         raise ValueError("url must not contain a query string or fragment")
     if port is not None and not 0 <= port <= 65535:
         raise ValueError("url port must be between 0 and 65535")
-    if not parts.hostname or not _ADDRESS_HOST_RE.match(parts.hostname):
+    host = parts.hostname or ""
+    if not host:
+        raise ValueError("url must be a valid http(s) URL")
+    if "[" in parts.netloc:
+        # urlsplit already rejected a malformed bracketed host literal; the
+        # netloc shape check rules out trailing junk after the bracket.
+        if not _BRACKETED_NETLOC_RE.match(parts.netloc):
+            raise ValueError("url must be a valid http(s) URL")
+    elif not _ADDRESS_HOST_RE.match(host):
         raise ValueError("url must be a valid http(s) URL")
     return value
 

@@ -277,6 +277,67 @@ def test_address_urls_with_credentials_query_or_fragment_are_rejected(tmp_path, 
     assert client.get("/v1/nodes").json()["nodes"] == []
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[fd00::10]:8081",
+        "http://[fd00::10]:8081/v1",
+        "http://[2001:db8::1]:8081",
+        "http://192.168.1.50:8081",
+        "http://mini-a.local:8081",
+        "https://mini-a.local:8443",
+    ],
+)
+def test_typed_addresses_accept_bracketed_ipv6_ipv4_and_hostname_urls(tmp_path, url):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": url, "network_type": "lan"}]),
+    )
+
+    assert response.status_code == 200
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["addresses"] == [{"url": url, "network_type": "lan", "origin": "operator"}]
+    reloaded = HostRegistry(str(tmp_path / "registry.db")).get("mini-a")
+    assert [addr.url for addr in reloaded.capabilities.addresses or []] == [url]
+
+
+def test_announce_accepts_a_bracketed_ipv6_typed_address(tmp_path):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": "http://[fd00::10]:8081", "network_type": "tailscale"}]),
+        headers=_NODE_AUTH,
+    )
+
+    assert response.status_code == 202
+    assert _addresses(client) == [
+        {"url": "http://[fd00::10]:8081", "network_type": "tailscale", "origin": "announced"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[fd00::10]x:8081",
+        "http://[not-an-ip]:8081",
+        "http://[fd00::10]:99999",
+        "http://host:99999",
+        "http://host:notaport",
+    ],
+)
+def test_typed_addresses_reject_malformed_hosts_and_ports(tmp_path, url):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post(
+        "/v1/nodes/register", json=_register_body(addresses=[{"url": url, "network_type": "lan"}])
+    )
+
+    assert response.status_code == 400
+
+
 def test_nodes_endpoint_exposes_only_url_type_and_origin_per_address(tmp_path):
     client, _ = _gateway(tmp_path)
     client.post(
