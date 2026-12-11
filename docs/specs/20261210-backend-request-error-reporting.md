@@ -43,7 +43,7 @@ See `docs/specs/features/20261210-backend-request-error-reporting.feature`.
 
 ## OpenCode 2.4.1
 
-A fake gateway on a free port, returning the node's HTTP 400 `context_length_exceeded` body for the original user turn, makes OpenCode 2.4.1 compact. The next completion is the overflow summary prompt (`You MUST summarize the conversation above`), not a retry of the same user turn. `config/opencode/llm-home-lab.json` stays at the catalog `limit.context` of 131072. The node's maximum input is 131071, and the refused prompt was counted by the node as 131384, so a one-token lower limit would not have kept that prompt inside the window.
+One-off manual observation on 2026-12-10, not a checked-in test: a fake gateway on a free port returned the node's HTTP 400 `context_length_exceeded` body for the original user turn, and OpenCode 2.4.1's next completion was the overflow summary prompt (`You MUST summarize the conversation above`), not a retry of the same user turn. The refused prompt was counted by the node as 131384 tokens against a maximum input of 131071. `config/opencode/llm-home-lab.json` sets `qwen4-35b-a3b` to `limit.context` 1048576 and `limit.output` 8192, and this change does not alter the provider file.
 
 ## Open Questions
 
