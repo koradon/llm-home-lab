@@ -573,6 +573,31 @@ def test_announce_persists_offline_node_exposes_all_slots_and_keeps_memory_press
     assert registry.get("mini-1").capabilities.discovery == "client"
 
 
+def test_client_state_exposes_the_policy_default_engine_and_model(tmp_path: Path) -> None:
+    server = FakeNodeClientServer(
+        node_id="mini-1", default_engine="splash", default_model="qwen4-35b-a3b"
+    )
+    url = "http://mini-1.example:8081"
+    client, _registry = _make_gateway(tmp_path, {url: server})
+
+    announce_resp = client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-1",
+            "base_url": url,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+    )
+
+    assert announce_resp.status_code == 202
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["client_state"]["default_engine"] == "splash"
+    assert node["client_state"]["default_model"] == "qwen4-35b-a3b"
+
+
 def test_static_and_client_nodes_coexist_and_missing_weights_cannot_be_leased(
     tmp_path: Path,
 ) -> None:

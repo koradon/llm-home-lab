@@ -1017,6 +1017,7 @@ def create_app(
         if state is None:
             return {"catalog_stale": True}
         status = state.status
+        policy = state.capabilities.policy if state.capabilities is not None else None
         return {
             "catalog_revision": (
                 status.catalog_revision
@@ -1028,6 +1029,10 @@ def create_app(
             "ready": status.ready if status is not None else False,
             "active_engine": status.active_engine if status is not None else None,
             "active_model": status.active_model if status is not None else None,
+            # The client policy's default model, so consumers can tell which model a node falls
+            # back to once its lease is released; additive, alongside the active model above.
+            "default_engine": policy.default_engine if policy is not None else None,
+            "default_model": policy.default_model if policy is not None else None,
             "engine_total_slots": status.engine_total_slots if status is not None else None,
             "lab_in_flight": status.lab_in_flight if status is not None else 0,
             "foreign_in_flight": status.foreign_in_flight if status is not None else 0,
