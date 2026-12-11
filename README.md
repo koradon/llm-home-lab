@@ -152,6 +152,13 @@ The orchestrator then routes and load-balances across every registered, healthy 
 `GET /v1/nodes` to list registered hosts, `POST /v1/nodes/{host_id}/heartbeat` to keep one alive,
 and `DELETE /v1/nodes/{host_id}` to remove one.
 
+**Several addresses per node**: a node can also carry optional typed `addresses` (for example a
+`lan` and a `tailscale` URL) in the register, `PATCH`, or announce payload, as
+`[{"url": "http://...", "network_type": "lan"}]`. `GET /v1/nodes` lists them with their
+`origin` (`operator` or `announced`; an operator entry wins over an announced one of the same
+type). Traffic still uses `base_url`. See the
+[registry spec](docs/specs/20260717-multi-node-registry-and-scheduler.md#typed-node-addresses).
+
 **Backend types**: `backend_type` is `"lmstudio"` or `"llamaserver"` (for a llama.cpp
 `llama-server` host, standard default port `8080`). Both implement the same routing, health,
 capacity, and auth contract — see

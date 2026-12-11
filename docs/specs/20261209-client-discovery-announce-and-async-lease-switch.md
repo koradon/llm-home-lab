@@ -16,7 +16,7 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - `BACKEND_FACTORIES` registers `"client"` backed by `NodeClientBackend` using `LLM_HOME_LAB_NODE_TOKEN` for `Authorization: Bearer` headers.
    - TUI backend selection includes `"client"` with default base URL `http://localhost:8081`.
 2. **Node announcement (`POST /v1/nodes/announce`)**:
-   - Validates the contract v1 `Announce` schema (`contract_version == "1"`, non-blank `node_id`, `http(s)://` `base_url`, `catalog_revision`, `reason`, no extra properties); rejects malformed bodies with `400`.
+   - Validates the contract v1 `Announce` schema (`contract_version == "1"`, non-blank `node_id`, `http(s)://` `base_url`, `catalog_revision`, `reason`, optional typed `addresses` per [the registry spec](20260717-multi-node-registry-and-scheduler.md), no other extra properties); rejects malformed bodies with `400`.
    - Rejects missing or invalid Bearer tokens with `403` (`invalid_bearer`) when authentication or `node_token` is enabled.
    - Upserts the node into SQLite (`discovery="client"`, `backend_type="client"`, preserving operator `position` and `model_limits`), immediately pulls `/v1/node/capabilities` and `/v1/node/status`, and returns `202 Accepted`.
 3. **Background polling, full slots, and passive telemetry**:

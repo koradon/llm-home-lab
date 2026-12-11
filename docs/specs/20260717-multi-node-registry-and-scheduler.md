@@ -123,6 +123,28 @@ for.
 - `POST /v1/nodes/register` accepts an optional `allowed_models` field in its payload, threaded
   straight into `HostCapabilities`.
 
+## Typed node addresses
+
+A node can carry an optional list of typed addresses (`HostCapabilities.addresses`) so one `host_id`
+can be reachable over more than one network (for example a LAN URL and a Tailscale URL). This is
+registry data only: `base_url` stays the URL the gateway uses for traffic, and existing callers that
+only send `base_url` are unaffected (`addresses` is `null`).
+
+- Each entry has `url` (`http(s)://`), `network_type` (`"lan"` or `"tailscale"`), and `origin`
+  (`"operator"` or `"announced"`).
+- `POST /v1/nodes/register` and `PATCH /v1/nodes/{host_id}` accept `addresses` as `{url,
+  network_type}` entries and store them with `origin: "operator"`. `PATCH` replaces the operator
+  entries; `{"addresses": null}` clears them.
+- `POST /v1/nodes/announce` accepts the same optional `addresses` and stores them with `origin:
+  "announced"`; each announce replaces the node's previous announced entries and keeps the
+  operator ones.
+- When both origins give an address for the same `network_type`, the operator entry wins and the
+  announced one is dropped (`merge_addresses`).
+- Announced entries are dropped when a `PATCH` changes `base_url`, since they no longer describe
+  the node's current URL.
+- `GET /v1/nodes` returns `addresses` (`url`, `network_type`, `origin` per entry, or `null`). The
+  registry holds no credentials in addresses, so nothing secret is exposed.
+
 ## Partial node updates
 
 Added because changing one field of an already-registered host (e.g. bumping
