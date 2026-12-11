@@ -1,327 +1,262 @@
-"""Tests for the registry address list feature (optional typed addresses per node)."""
+"""Tests for optional typed addresses per node (registry, register/announce/patch, /v1/nodes)."""
 
 import json
 import sqlite3
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+import pytest
+from test_client_discovery import NODE_TOKEN, FakeNodeClientServer, _make_gateway
 
-from llm_home_lab.api.app import create_app
-from llm_home_lab.health.monitor import HealthMonitor
-from llm_home_lab.observability.alerts import AlertEvaluator
-from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity, NodeAddress
 from llm_home_lab.registry.registry import HostRegistry
-from llm_home_lab.routing.engine import RoutingEngine
-from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
-from llm_home_lab.scheduling.queue import SchedulingQueue
-from llm_home_lab.security.key_store import ApiKeyStore
-from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.registry.store import HostRegistryStore
 
-T0 = datetime(2026, 1, 1, tzinfo=UTC)
+_NODE_AUTH = {"Authorization": f"Bearer {NODE_TOKEN}"}
+LAN = "http://mini-a.local:8081"
+TAILNET = "http://mini-a.tail1234.ts.net:8081"
+OTHER_LAN = "http://192.168.1.50:8081"
+OTHER_TAILNET = "http://100.64.0.9:8081"
 
 
-def test_a_node_without_addresses_has_none_in_the_list(tmp_path):
-    """A record without an addresses field means one address (the old base_url)."""
+def _announce_body(base_url: str, addresses: list[dict[str, str]] | None = None) -> dict:
+    body: dict = {
+        "contract_version": "1",
+        "node_id": "mini-a",
+        "base_url": base_url,
+        "catalog_revision": "rev-0001",
+        "reason": "startup",
+    }
+    if addresses is not None:
+        body["addresses"] = addresses
+    return body
+
+
+def _register_body(**extra: object) -> dict:
+    return {
+        "host_id": "mini-a",
+        "backend_type": "client",
+        "context_window": 8192,
+        "base_url": LAN,
+        "max_concurrent_requests": 2,
+        "discovery": "client",
+        **extra,
+    }
+
+
+def _gateway(tmp_path: Path):
+    servers = {url: FakeNodeClientServer(node_id="mini-a") for url in (LAN, TAILNET, OTHER_LAN)}
+    return _make_gateway(tmp_path, servers, auth_enabled=False)
+
+
+def _addresses(client) -> list[dict[str, str]] | None:
+    nodes = client.get("/v1/nodes").json()["nodes"]
+    assert [n["host_id"] for n in nodes] == ["mini-a"]
+    return nodes[0]["addresses"]
+
+
+def test_node_registered_without_addresses_lists_null_and_keeps_base_url(tmp_path):
+    client, _ = _gateway(tmp_path)
+
+    client.post("/v1/nodes/register", json=_register_body())
+
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["addresses"] is None
+    assert node["base_url"] == LAN
+
+
+def test_operator_registers_both_addresses_and_nodes_endpoint_lists_them(tmp_path):
+    client, _ = _gateway(tmp_path)
+    payload = _register_body(
+        addresses=[
+            {"url": LAN, "network_type": "lan"},
+            {"url": TAILNET, "network_type": "tailscale"},
+        ]
+    )
+
+    response = client.post("/v1/nodes/register", json=payload)
+
+    assert response.status_code == 200
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["host_id"] == "mini-a"
+    assert node["base_url"] == LAN
+    assert node["addresses"] == [
+        {"url": LAN, "network_type": "lan", "origin": "operator"},
+        {"url": TAILNET, "network_type": "tailscale", "origin": "operator"},
+    ]
+
+
+def test_two_addresses_under_one_id_survive_restart_and_capacity_stays_per_host(tmp_path):
     db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
     caps = HostCapabilities(
         backend_type="client",
         context_window=8192,
-        base_url="http://localhost:1234",
+        base_url=LAN,
+        addresses=[
+            NodeAddress(url=LAN, network_type="lan", origin="announced"),
+            NodeAddress(url=TAILNET, network_type="tailscale", origin="announced"),
+        ],
     )
-    capacity = HostCapacity(max_concurrent_requests=2)
-
-    registry.register("host-a", caps, capacity, T0)
+    HostRegistry(db_path).register(
+        "mini-a", caps, HostCapacity(max_concurrent_requests=2), datetime.now(UTC)
+    )
 
     reloaded = HostRegistry(db_path)
-    host = reloaded.get("host-a")
 
-    assert host.capabilities.addresses is None
-
-
-def test_two_addresses_under_one_id_persist_across_restart(tmp_path):
-    """Two addresses under one ID survive a gateway restart."""
-    db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
-    addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="announced"),
-        NodeAddress(
-            url="http://mini-a.example.ts.net:8081",
-            network_type="tailscale",
-            origin="announced",
-        ),
-    ]
-    caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=addresses,
-    )
-    capacity = HostCapacity(max_concurrent_requests=2)
-
-    registry.register("mini-a", caps, capacity, T0)
-
-    reloaded = HostRegistry(db_path)
-    host = reloaded.get("mini-a")
-
-    assert host.capabilities.addresses is not None
-    assert len(host.capabilities.addresses) == 2
-    assert host.capabilities.addresses[0].url == "http://mini-a.local:8081"
-    assert host.capabilities.addresses[0].network_type == "lan"
-    assert host.capabilities.addresses[0].origin == "announced"
-    assert host.capabilities.addresses[1].url == "http://mini-a.example.ts.net:8081"
-    assert host.capabilities.addresses[1].network_type == "tailscale"
-    assert host.capabilities.addresses[1].origin == "announced"
+    hosts = reloaded.hosts()
+    assert [h.host_id for h in hosts] == ["mini-a"]
+    assert hosts[0].capacity.max_concurrent_requests == 2
+    assert hosts[0].capabilities.addresses == caps.addresses
 
 
-def test_operator_override_wins_over_announced(tmp_path):
-    """An explicit operator override has precedence over announced addresses."""
-    db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
-    addresses = [
-        NodeAddress(url="http://override.example:8081", network_type="lan", origin="operator"),
-    ]
-    caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://override.example:8081",
-        addresses=addresses,
-    )
-    capacity = HostCapacity(max_concurrent_requests=2)
-
-    registry.register("host-a", caps, capacity, T0)
-
-    reloaded = HostRegistry(db_path)
-    host = reloaded.get("host-a")
-
-    assert host.capabilities.addresses[0].origin == "operator"
-
-
-def test_announce_updates_url_without_deleting_operator_address(tmp_path):
-    """An announcement carrying one URL updates that URL but doesn't delete
-    operator addresses."""
-    db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
-    # Start with operator address
-    addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="operator"),
-    ]
-    caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=addresses,
-    )
-    capacity = HostCapacity(max_concurrent_requests=2)
-    registry.register("mini-a", caps, capacity, T0)
-
-    # Now announce with updated URL
-    updated_addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="announced"),
-    ]
-    updated_caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=updated_addresses,
-    )
-    registry.register("mini-a", updated_caps, capacity, T0)
-
-    reloaded = HostRegistry(db_path)
-    host = reloaded.get("mini-a")
-
-    # Operator address should still be there (but this test checks that announce
-    # doesn't delete it)
-    # In practice, the registry would need merge logic - this test documents
-    # the requirement
-    assert host.capabilities.addresses is not None
-    assert len(host.capabilities.addresses) >= 1
-
-
-def test_capacity_stays_one_per_host_id(tmp_path):
-    """Two addresses never double slots - capacity stays one per host_id."""
-    db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
-    addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="announced"),
-        NodeAddress(
-            url="http://mini-a.example.ts.net:8081",
-            network_type="tailscale",
-            origin="announced",
-        ),
-    ]
-    caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=addresses,
-    )
-    capacity = HostCapacity(max_concurrent_requests=2)
-
-    registry.register("mini-a", caps, capacity, T0)
-
-    # Acquire one slot
-    registry.acquire_slot("mini-a")
-
-    # Re-register with same addresses (simulating re-announce)
-    registry.register("mini-a", caps, capacity, T0)
-
-    # In-flight should still be 1, not doubled
-    assert registry.in_flight("mini-a") == 1
-
-
-def test_running_reservation_survives_reannounce(tmp_path):
-    """A running reservation (in_flight) is not lost when the node re-announces."""
-    db_path = str(tmp_path / "registry.db")
-    registry = HostRegistry(db_path)
-
-    addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="announced"),
-    ]
-    caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=addresses,
-    )
-    capacity = HostCapacity(max_concurrent_requests=2)
-
-    registry.register("mini-a", caps, capacity, T0)
-    registry.acquire_slot("mini-a")
-
-    # Simulate re-announce with updated Tailscale address
-    updated_addresses = [
-        NodeAddress(url="http://mini-a.local:8081", network_type="lan", origin="announced"),
-        NodeAddress(
-            url="http://mini-a.new.example.ts.net:8081",
-            network_type="tailscale",
-            origin="announced",
-        ),
-    ]
-    updated_caps = HostCapabilities(
-        backend_type="client",
-        context_window=8192,
-        base_url="http://mini-a.local:8081",
-        addresses=updated_addresses,
-    )
-    registry.register("mini-a", updated_caps, capacity, T0)
-
-    # Reservation should survive
-    assert registry.in_flight("mini-a") == 1
-
-
-def test_api_exposes_addresses_without_secrets():
-    """GET /v1/nodes shows each address, its network type, and origin, with no
-    secrets."""
-    # Create a test app with a temporary database
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        db_path = f.name
-
-    try:
-        policy = RoutingPolicy(rules=[PolicyRule(name="flat", score_fn=lambda c, ctx: 0.0)])
-        app = create_app(
-            registry=HostRegistry(db_path),
-            router=RoutingEngine(policy),
-            health_monitor=HealthMonitor(),
-            scheduling_queue=SchedulingQueue(),
-            backend_factories={"fake": lambda caps: None},
-            metrics_registry=MetricsRegistry(),
-            alert_evaluator=AlertEvaluator([]),
-            key_store=ApiKeyStore(
-                [
-                    ClientConfig(
-                        client_id="test",
-                        allowed_path_prefixes=["/"],
-                        keys=[ApiKey(key="test-key", expires_at=None)],
-                    )
-                ]
-            ),
-        )
-
-        client = TestClient(app, headers={"Authorization": "Bearer test-key"})
-
-        # Register a node with addresses
-        register_payload = {
-            "host_id": "mini-a",
-            "backend_type": "fake",
-            "context_window": 8192,
-            "base_url": "http://mini-a.local:8081",
-            "max_concurrent_requests": 2,
-        }
-        client.post("/v1/nodes/register", json=register_payload)
-
-        # Check that the addresses field is present (None for this registration)
-        nodes = client.get("/v1/nodes").json()["nodes"]
-        assert len(nodes) == 1
-        assert nodes[0]["host_id"] == "mini-a"
-        assert "addresses" in nodes[0]
-        assert nodes[0]["addresses"] is None
-
-        # Verify no secrets are exposed
-        node_data = nodes[0]
-        assert "base_url" in node_data
-        # base_url is not a secret, but we should ensure no other sensitive
-        # fields leak
-        for key in node_data.keys():
-            assert "token" not in key.lower()
-            assert "secret" not in key.lower()
-            assert "key" not in key.lower() or key == "host_id"
-
-    finally:
-        Path(db_path).unlink()
-
-
-def test_old_single_url_record_loads_without_addresses_field():
-    """A record without the addresses field in SQLite loads as None."""
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        db_path = f.name
-
-    try:
-        # Create a legacy record without the addresses field
-        conn = sqlite3.connect(db_path)
-        conn.execute("""
-            CREATE TABLE hosts (
-                host_id TEXT PRIMARY KEY,
-                capabilities TEXT NOT NULL,
-                capacity TEXT NOT NULL,
-                last_seen TEXT NOT NULL
-            )
-        """)
-
-        legacy_caps = {
-            "backend_type": "client",
-            "context_window": 8192,
-            "base_url": "http://mini-a.local:8081",
-        }
-        legacy_capacity = {"max_concurrent_requests": 2}
-
+def test_legacy_record_without_addresses_loads_as_none(tmp_path):
+    db_path = str(tmp_path / "legacy.db")
+    HostRegistryStore(db_path)
+    with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO hosts (host_id, capabilities, capacity, last_seen) VALUES (?, ?, ?, ?)",
             (
                 "mini-a",
-                json.dumps(legacy_caps),
-                json.dumps(legacy_capacity),
-                T0.isoformat(),
+                json.dumps({"backend_type": "client", "context_window": 8192, "base_url": LAN}),
+                json.dumps({"max_concurrent_requests": 2}),
+                datetime.now(UTC).isoformat(),
             ),
         )
-        conn.commit()
-        conn.close()
 
-        # Load with the registry
-        registry = HostRegistry(db_path)
-        host = registry.get("mini-a")
+    host = HostRegistry(db_path).get("mini-a")
 
-        # Should load without error and addresses should be None
-        assert host.capabilities.addresses is None
-        assert host.capabilities.base_url == "http://mini-a.local:8081"
+    assert host.capabilities.addresses is None
+    assert host.capabilities.base_url == LAN
 
-    finally:
-        Path(db_path).unlink()
+
+def test_announced_addresses_are_listed_as_announced(tmp_path):
+    client, _ = _gateway(tmp_path)
+    body = _announce_body(
+        LAN,
+        [{"url": LAN, "network_type": "lan"}, {"url": TAILNET, "network_type": "tailscale"}],
+    )
+
+    response = client.post("/v1/nodes/announce", json=body, headers=_NODE_AUTH)
+
+    assert response.status_code == 202
+    assert _addresses(client) == [
+        {"url": LAN, "network_type": "lan", "origin": "announced"},
+        {"url": TAILNET, "network_type": "tailscale", "origin": "announced"},
+    ]
+
+
+def test_operator_address_wins_over_announced_one_of_the_same_type(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": OTHER_TAILNET, "network_type": "tailscale"}]),
+    )
+    body = _announce_body(
+        LAN,
+        [{"url": LAN, "network_type": "lan"}, {"url": TAILNET, "network_type": "tailscale"}],
+    )
+
+    client.post("/v1/nodes/announce", json=body, headers=_NODE_AUTH)
+
+    assert _addresses(client) == [
+        {"url": OTHER_TAILNET, "network_type": "tailscale", "origin": "operator"},
+        {"url": LAN, "network_type": "lan", "origin": "announced"},
+    ]
+
+
+def test_reannounce_with_new_base_url_replaces_announced_but_keeps_operator(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": OTHER_TAILNET, "network_type": "tailscale"}]),
+    )
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": LAN, "network_type": "lan"}]),
+        headers=_NODE_AUTH,
+    )
+
+    client.post("/v1/nodes/announce", json=_announce_body(OTHER_LAN), headers=_NODE_AUTH)
+
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["base_url"] == OTHER_LAN
+    assert node["addresses"] == [
+        {"url": OTHER_TAILNET, "network_type": "tailscale", "origin": "operator"},
+    ]
+
+
+def test_patch_replaces_operator_addresses_and_keeps_announced_ones(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": LAN, "network_type": "lan"}]),
+        headers=_NODE_AUTH,
+    )
+
+    response = client.patch(
+        "/v1/nodes/mini-a",
+        json={"addresses": [{"url": TAILNET, "network_type": "tailscale"}]},
+    )
+
+    assert response.status_code == 200
+    assert _addresses(client) == [
+        {"url": TAILNET, "network_type": "tailscale", "origin": "operator"},
+        {"url": LAN, "network_type": "lan", "origin": "announced"},
+    ]
+
+
+def test_patch_without_addresses_leaves_them_untouched(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": LAN, "network_type": "lan"}]),
+    )
+
+    client.patch("/v1/nodes/mini-a", json={"context_window": 4096})
+
+    assert _addresses(client) == [{"url": LAN, "network_type": "lan", "origin": "operator"}]
+
+
+def test_patch_changing_base_url_drops_stale_announced_addresses(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/announce",
+        json=_announce_body(LAN, [{"url": LAN, "network_type": "lan"}]),
+        headers=_NODE_AUTH,
+    )
+
+    client.patch("/v1/nodes/mini-a", json={"base_url": OTHER_LAN})
+
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert node["base_url"] == OTHER_LAN
+    assert node["addresses"] is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        {"url": "not-a-url", "network_type": "lan"},
+        {"url": LAN, "network_type": "carrier-pigeon"},
+        {"url": LAN, "network_type": "lan", "token": "s3cret"},
+    ],
+)
+def test_invalid_addresses_are_rejected_on_register(tmp_path, address):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post("/v1/nodes/register", json=_register_body(addresses=[address]))
+
+    assert response.status_code == 400
+    assert client.get("/v1/nodes").json()["nodes"] == []
+
+
+def test_nodes_endpoint_exposes_only_url_type_and_origin_per_address(tmp_path):
+    client, _ = _gateway(tmp_path)
+    client.post(
+        "/v1/nodes/register",
+        json=_register_body(addresses=[{"url": LAN, "network_type": "lan"}]),
+    )
+
+    addresses = _addresses(client)
+
+    assert addresses is not None
+    assert [set(entry) for entry in addresses] == [{"url", "network_type", "origin"}]

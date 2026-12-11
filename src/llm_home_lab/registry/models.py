@@ -35,6 +35,16 @@ class NodeAddress:
     origin: AddressOrigin = "operator"
 
 
+def merge_addresses(
+    operator: list[NodeAddress] | None, announced: list[NodeAddress] | None
+) -> list[NodeAddress] | None:
+    """Combine addresses; an operator entry wins over an announced one of the same type."""
+    merged = list(operator or [])
+    covered = {addr.network_type for addr in merged}
+    merged.extend(addr for addr in announced or [] if addr.network_type not in covered)
+    return merged or None
+
+
 @dataclass
 class HostCapabilities:
     backend_type: str
@@ -129,4 +139,5 @@ __all__ = [
     "NetworkType",
     "NodeAddress",
     "SwapMode",
+    "merge_addresses",
 ]

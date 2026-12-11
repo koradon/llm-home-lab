@@ -67,14 +67,17 @@ from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.external_load import ExternalLoadProbe, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import (
+    AddressOrigin,
     DiscoveryMode,
     HostCapabilities,
     HostCapacity,
     HostInfo,
     HostNotRegisteredError,
     ModelLimits,
+    NetworkType,
     NodeAddress,
     SwapMode,
+    merge_addresses,
 )
 from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
@@ -126,6 +129,20 @@ _ANNOUNCE_URL_RE = re.compile(
 )
 
 
+class AddressPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    network_type: NetworkType
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        if not _ANNOUNCE_URL_RE.match(value):
+            raise ValueError("url must be a valid http(s) URL")
+        return value
+
+
 class NodeAnnounceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -134,6 +151,7 @@ class NodeAnnounceRequest(BaseModel):
     base_url: str
     catalog_revision: str
     reason: str
+    addresses: list[AddressPayload] | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -177,6 +195,7 @@ class NodeRegistrationRequest(BaseModel):
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode = "none"
     discovery: DiscoveryMode = "static"
+    addresses: list[AddressPayload] | None = None
 
 
 class NodeLeaseCreateRequest(BaseModel):
@@ -203,6 +222,7 @@ class NodeUpdateRequest(BaseModel):
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode | None = None
     discovery: DiscoveryMode | None = None
+    addresses: list[AddressPayload] | None = None
 
 
 _NODE_CAPABILITY_FIELDS = {
@@ -242,6 +262,22 @@ def _serialize_model_limits(
     if limits is None:
         return None
     return {model: entry.to_dict() for model, entry in limits.items()}
+
+
+def _to_addresses(
+    raw: list[AddressPayload] | None, origin: AddressOrigin
+) -> list[NodeAddress] | None:
+    if not raw:
+        return None
+    return [
+        NodeAddress(url=entry.url, network_type=entry.network_type, origin=origin) for entry in raw
+    ]
+
+
+def _addresses_from(
+    addresses: list[NodeAddress] | None, origin: AddressOrigin
+) -> list[NodeAddress] | None:
+    return [addr for addr in addresses or [] if addr.origin == origin] or None
 
 
 def _serialize_addresses(
@@ -1768,6 +1804,7 @@ def create_app(
                 model_limits=_to_model_limits(payload.model_limits),
                 swap_mode=payload.swap_mode,
                 discovery=payload.discovery,
+                addresses=_to_addresses(payload.addresses, "operator"),
             ),
             HostCapacity(max_concurrent_requests=payload.max_concurrent_requests),
             at=datetime.now(UTC),
@@ -1785,12 +1822,21 @@ def create_app(
         except HostNotRegisteredError:
             existing = None
 
+        operator_addresses = (
+            _addresses_from(existing.capabilities.addresses, "operator")
+            if existing is not None
+            else None
+        )
+        addresses = merge_addresses(
+            operator_addresses, _to_addresses(payload.addresses, "announced")
+        )
         capabilities = (
             replace(
                 existing.capabilities,
                 backend_type="client",
                 base_url=payload.base_url,
                 discovery="client",
+                addresses=addresses,
             )
             if existing is not None
             else HostCapabilities(
@@ -1798,6 +1844,7 @@ def create_app(
                 context_window=4096,
                 base_url=payload.base_url,
                 discovery="client",
+                addresses=addresses,
             )
         )
         capacity = (
@@ -1818,9 +1865,23 @@ def create_app(
     async def update_node(host_id: str, payload: NodeUpdateRequest) -> dict[str, str]:
         existing = registry.get(host_id)
         fields = payload.model_dump(exclude_unset=True)
+        operator_addresses = (
+            _to_addresses(payload.addresses, "operator")
+            if "addresses" in fields
+            else _addresses_from(existing.capabilities.addresses, "operator")
+        )
+        base_url_changed = fields.get("base_url", existing.capabilities.base_url) != (
+            existing.capabilities.base_url
+        )
+        announced_addresses = (
+            None
+            if base_url_changed
+            else _addresses_from(existing.capabilities.addresses, "announced")
+        )
         capabilities = replace(
             existing.capabilities,
             **{k: v for k, v in fields.items() if k in _NODE_CAPABILITY_FIELDS},
+            addresses=merge_addresses(operator_addresses, announced_addresses),
         )
         capacity = replace(
             existing.capacity,

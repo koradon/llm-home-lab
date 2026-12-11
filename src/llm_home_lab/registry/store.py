@@ -42,7 +42,6 @@ class HostRegistryStore(SqliteStore):
         capacity: HostCapacity,
         last_seen: datetime,
     ) -> None:
-        caps_dict = asdict(capabilities)
         with self._connection() as conn:
             conn.execute(
                 "INSERT INTO hosts (host_id, capabilities, capacity, last_seen) "
@@ -53,7 +52,7 @@ class HostRegistryStore(SqliteStore):
                 "last_seen = excluded.last_seen",
                 (
                     host_id,
-                    json.dumps(caps_dict),
+                    json.dumps(asdict(capabilities)),
                     json.dumps(asdict(capacity)),
                     last_seen.isoformat(),
                 ),
