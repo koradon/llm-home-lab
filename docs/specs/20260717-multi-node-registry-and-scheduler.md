@@ -153,8 +153,13 @@ only send `base_url` are unaffected (`addresses` is `null`).
   between duplicates belongs to the route selection that consumes this list.
 - Announced entries are dropped when a `PATCH` changes `base_url`, since they no longer describe
   the node's current URL.
+- The startup registration of the environment-configured LM Studio node (`LMSTUDIO_BASE_URL`)
+  carries forward the addresses already saved for that `host_id`, like `position`, so a restart does
+  not erase operator-entered addresses.
 - `GET /v1/nodes` returns `addresses` (`url`, `network_type`, `origin` per entry, or `null`).
   Addresses cannot hold credentials, query strings, or fragments, so nothing secret is exposed.
+  The `400 invalid_request` body for a rejected payload omits the submitted `input` values, so a
+  rejected address URL is not echoed back.
 
 ## Partial node updates
 
