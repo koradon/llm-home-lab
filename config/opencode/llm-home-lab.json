@@ -5,9 +5,9 @@
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:8080/v1",
-        "headerTimeout": 300000,
-        "chunkTimeout": 300000,
-        "timeout": 600000
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000,
+        "timeout": 3600000
       },
       "compatibility": {
         "maxTokensField": "max_tokens"
@@ -41,7 +41,7 @@
             "maxTokensField": "max_tokens",
             "reasoningField": "reasoning_content"
           },
-          "limit": { "context": 131072, "output": 8192 }
+          "limit": { "context": 1048576, "output": 8192 }
         }
       }
     }
