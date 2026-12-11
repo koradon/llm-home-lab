@@ -120,6 +120,12 @@ def create_default_app() -> FastAPI:
             (host.capabilities.position for host in registry.hosts() if host.host_id == base_url),
             None,
         )
+        # Carry forward saved addresses the way position is carried: the
+        # startup re-registration must not erase operator-entered addresses.
+        addresses = next(
+            (host.capabilities.addresses for host in registry.hosts() if host.host_id == base_url),
+            None,
+        )
         registry.register(
             base_url,
             HostCapabilities(
@@ -127,6 +133,7 @@ def create_default_app() -> FastAPI:
                 context_window=int(os.environ.get("LMSTUDIO_CONTEXT_WINDOW", "131072")),
                 base_url=base_url,
                 position=position,
+                addresses=addresses,
             ),
             HostCapacity(
                 max_concurrent_requests=int(os.environ.get("LMSTUDIO_MAX_CONCURRENT_REQUESTS", "1"))

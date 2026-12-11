@@ -4,6 +4,8 @@ from typing import Literal
 
 SwapMode = Literal["none", "router"]
 DiscoveryMode = Literal["static", "client"]
+NetworkType = Literal["lan", "tailscale"]
+AddressOrigin = Literal["announced", "operator"]
 
 
 @dataclass
@@ -25,6 +27,25 @@ class ModelLimits:
 
 
 @dataclass
+class NodeAddress:
+    """One typed address for a node, with its origin (announced or operator)."""
+
+    url: str
+    network_type: NetworkType
+    origin: AddressOrigin = "operator"
+
+
+def merge_addresses(
+    operator: list[NodeAddress] | None, announced: list[NodeAddress] | None
+) -> list[NodeAddress] | None:
+    """Combine addresses; an operator entry wins over an announced one of the same type."""
+    merged = list(operator or [])
+    covered = {addr.network_type for addr in merged}
+    merged.extend(addr for addr in announced or [] if addr.network_type not in covered)
+    return merged or None
+
+
+@dataclass
 class HostCapabilities:
     backend_type: str
     context_window: int
@@ -38,6 +59,7 @@ class HostCapabilities:
     model_limits: dict[str, ModelLimits] | None = None
     swap_mode: SwapMode = "none"
     discovery: DiscoveryMode = "static"
+    addresses: list[NodeAddress] | None = None
 
     def __post_init__(self) -> None:
         if self.swap_mode is None:
@@ -53,6 +75,11 @@ class HostCapabilities:
                 model: limits if isinstance(limits, ModelLimits) else ModelLimits(**limits)
                 for model, limits in self.model_limits.items()
             }
+        if self.addresses is not None:
+            self.addresses = [
+                addr if isinstance(addr, NodeAddress) else NodeAddress(**addr)
+                for addr in self.addresses
+            ]
 
 
 @dataclass
@@ -102,11 +129,15 @@ class HostNotRegisteredError(Exception):
 
 
 __all__ = [
+    "AddressOrigin",
     "DiscoveryMode",
     "HostCapabilities",
     "HostCapacity",
     "HostInfo",
     "HostNotRegisteredError",
     "ModelLimits",
+    "NetworkType",
+    "NodeAddress",
     "SwapMode",
+    "merge_addresses",
 ]

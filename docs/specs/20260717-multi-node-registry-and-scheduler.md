@@ -123,6 +123,44 @@ for.
 - `POST /v1/nodes/register` accepts an optional `allowed_models` field in its payload, threaded
   straight into `HostCapabilities`.
 
+## Typed node addresses
+
+A node can carry an optional list of typed addresses (`HostCapabilities.addresses`) so one `host_id`
+can be reachable over more than one network (for example a LAN URL and a Tailscale URL). This is
+registry data only: `base_url` stays the URL the gateway uses for traffic, and existing callers that
+only send `base_url` are unaffected (`addresses` is `null`).
+
+- Each entry has `url`, `network_type` (`"lan"` or `"tailscale"`), and `origin` (`"operator"` or
+  `"announced"`). The `url` must be a plain `http(s)://` endpoint: a hostname or bracketed IPv6
+  literal, an optional port, and an optional path without whitespace. Userinfo, query strings,
+  and fragments are rejected before storage — addresses are stored verbatim and returned to every
+  reader of `GET /v1/nodes`, so credentials belong in the auth configuration, never here.
+- `POST /v1/nodes/register` and `PATCH /v1/nodes/{host_id}` accept `addresses` as `{url,
+  network_type}` entries and store them with `origin: "operator"`. `PATCH` replaces the operator
+  entries: `{"addresses": null}` or `{"addresses": []}` clears them, omitting the field leaves
+  them untouched, and a full re-registration that omits the field resets both origins (that
+  endpoint replaces the whole record).
+- `POST /v1/nodes/announce` accepts the same optional `addresses` and stores them with `origin:
+  "announced"`; each announce replaces the node's previous announced entries and keeps the
+  operator ones. An announce that omits `addresses` (or sends `null`/`[]`) therefore clears the
+  announced entries while keeping the operator ones.
+- When both origins give an address for the same `network_type`, the operator entry wins and the
+  announced one is dropped (`merge_addresses`). Clearing or replacing the operator override does
+  not bring the dropped announced entry back: it returns only after a fresh announce from the
+  node.
+- Entries are stored as given: two entries with the same `network_type` within one origin are
+  both kept, in submission order (the registry does not deduplicate within an origin). Choosing
+  between duplicates belongs to the route selection that consumes this list.
+- Announced entries are dropped when a `PATCH` changes `base_url`, since they no longer describe
+  the node's current URL.
+- The startup registration of the environment-configured LM Studio node (`LMSTUDIO_BASE_URL`)
+  carries forward the addresses already saved for that `host_id`, like `position`, so a restart does
+  not erase operator-entered addresses.
+- `GET /v1/nodes` returns `addresses` (`url`, `network_type`, `origin` per entry, or `null`).
+  Addresses cannot hold credentials, query strings, or fragments, so nothing secret is exposed.
+  The `400 invalid_request` body for a rejected payload omits the submitted `input` values, so a
+  rejected address URL is not echoed back.
+
 ## Partial node updates
 
 Added because changing one field of an already-registered host (e.g. bumping

@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -67,13 +68,17 @@ from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.external_load import ExternalLoadProbe, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import (
+    AddressOrigin,
     DiscoveryMode,
     HostCapabilities,
     HostCapacity,
     HostInfo,
     HostNotRegisteredError,
     ModelLimits,
+    NetworkType,
+    NodeAddress,
     SwapMode,
+    merge_addresses,
 )
 from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
@@ -124,6 +129,57 @@ _ANNOUNCE_URL_RE = re.compile(
     r"^https?://[A-Za-z0-9.-]+(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|0))?(/\S*)?\Z"
 )
 
+_ADDRESS_HOST_RE = re.compile(r"[A-Za-z0-9.-]+\Z")
+_BRACKETED_NETLOC_RE = re.compile(r"\[[0-9A-Fa-f:]+\](?::[0-9]+)?\Z")
+
+
+def _validate_node_address_url(value: str) -> str:
+    """Validate a typed node address as a plain http(s) endpoint URL.
+
+    The registry stores addresses verbatim and returns them to every reader of
+    ``GET /v1/nodes``, so userinfo, query strings, and fragments are rejected
+    before storage: credentials belong in the auth configuration, never in a
+    registry address.
+    """
+    if any(character.isspace() for character in value):
+        raise ValueError("url must not contain whitespace")
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # raises ValueError for a malformed or out-of-range port
+    except ValueError:
+        raise ValueError("url must be a valid http(s) URL") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("url must be a valid http(s) URL")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("url must not contain credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("url must not contain a query string or fragment")
+    if port is not None and not 0 <= port <= 65535:
+        raise ValueError("url port must be between 0 and 65535")
+    host = parts.hostname or ""
+    if not host:
+        raise ValueError("url must be a valid http(s) URL")
+    if "[" in parts.netloc:
+        # urlsplit already rejected a malformed bracketed host literal; the
+        # netloc shape check rules out trailing junk after the bracket.
+        if not _BRACKETED_NETLOC_RE.match(parts.netloc):
+            raise ValueError("url must be a valid http(s) URL")
+    elif not _ADDRESS_HOST_RE.match(host):
+        raise ValueError("url must be a valid http(s) URL")
+    return value
+
+
+class AddressPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    network_type: NetworkType
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        return _validate_node_address_url(value)
+
 
 class NodeAnnounceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -133,6 +189,7 @@ class NodeAnnounceRequest(BaseModel):
     base_url: str
     catalog_revision: str
     reason: str
+    addresses: list[AddressPayload] | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -176,6 +233,7 @@ class NodeRegistrationRequest(BaseModel):
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode = "none"
     discovery: DiscoveryMode = "static"
+    addresses: list[AddressPayload] | None = None
 
 
 class NodeLeaseCreateRequest(BaseModel):
@@ -202,6 +260,7 @@ class NodeUpdateRequest(BaseModel):
     model_limits: dict[str, ModelLimitsPayload] | None = None
     swap_mode: SwapMode | None = None
     discovery: DiscoveryMode | None = None
+    addresses: list[AddressPayload] | None = None
 
 
 _NODE_CAPABILITY_FIELDS = {
@@ -241,6 +300,38 @@ def _serialize_model_limits(
     if limits is None:
         return None
     return {model: entry.to_dict() for model, entry in limits.items()}
+
+
+def _to_addresses(
+    raw: list[AddressPayload] | None, origin: AddressOrigin
+) -> list[NodeAddress] | None:
+    if not raw:
+        return None
+    return [
+        NodeAddress(url=entry.url, network_type=entry.network_type, origin=origin) for entry in raw
+    ]
+
+
+def _addresses_from(
+    addresses: list[NodeAddress] | None, origin: AddressOrigin
+) -> list[NodeAddress] | None:
+    return [addr for addr in addresses or [] if addr.origin == origin] or None
+
+
+def _serialize_addresses(
+    addresses: list[NodeAddress] | None,
+) -> list[dict[str, str]] | None:
+    """Serialize node addresses for API response without exposing secrets."""
+    if addresses is None:
+        return None
+    return [
+        {
+            "url": addr.url,
+            "network_type": addr.network_type,
+            "origin": addr.origin,
+        }
+        for addr in addresses
+    ]
 
 
 def _error_response(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
@@ -1671,7 +1762,14 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        return _error_response(400, str(exc.errors()), "invalid_request_error", "invalid_request")
+        # Drop "input" and "ctx": request bodies may carry credentials (for
+        # example a typed node address URL), and this response must not echo
+        # submitted values back.
+        errors = [
+            {key: item for key, item in err.items() if key not in ("input", "ctx")}
+            for err in exc.errors()
+        ]
+        return _error_response(400, str(errors), "invalid_request_error", "invalid_request")
 
     @app.exception_handler(BackendTimeoutError)
     async def on_backend_timeout(request: Request, exc: BackendTimeoutError) -> JSONResponse:
@@ -1751,6 +1849,7 @@ def create_app(
                 model_limits=_to_model_limits(payload.model_limits),
                 swap_mode=payload.swap_mode,
                 discovery=payload.discovery,
+                addresses=_to_addresses(payload.addresses, "operator"),
             ),
             HostCapacity(max_concurrent_requests=payload.max_concurrent_requests),
             at=datetime.now(UTC),
@@ -1768,12 +1867,21 @@ def create_app(
         except HostNotRegisteredError:
             existing = None
 
+        operator_addresses = (
+            _addresses_from(existing.capabilities.addresses, "operator")
+            if existing is not None
+            else None
+        )
+        addresses = merge_addresses(
+            operator_addresses, _to_addresses(payload.addresses, "announced")
+        )
         capabilities = (
             replace(
                 existing.capabilities,
                 backend_type="client",
                 base_url=payload.base_url,
                 discovery="client",
+                addresses=addresses,
             )
             if existing is not None
             else HostCapabilities(
@@ -1781,6 +1889,7 @@ def create_app(
                 context_window=4096,
                 base_url=payload.base_url,
                 discovery="client",
+                addresses=addresses,
             )
         )
         capacity = (
@@ -1801,9 +1910,23 @@ def create_app(
     async def update_node(host_id: str, payload: NodeUpdateRequest) -> dict[str, str]:
         existing = registry.get(host_id)
         fields = payload.model_dump(exclude_unset=True)
+        operator_addresses = (
+            _to_addresses(payload.addresses, "operator")
+            if "addresses" in fields
+            else _addresses_from(existing.capabilities.addresses, "operator")
+        )
+        base_url_changed = fields.get("base_url", existing.capabilities.base_url) != (
+            existing.capabilities.base_url
+        )
+        announced_addresses = (
+            None
+            if base_url_changed
+            else _addresses_from(existing.capabilities.addresses, "announced")
+        )
         capabilities = replace(
             existing.capabilities,
             **{k: v for k, v in fields.items() if k in _NODE_CAPABILITY_FIELDS},
+            addresses=merge_addresses(operator_addresses, announced_addresses),
         )
         capacity = replace(
             existing.capacity,
@@ -2195,6 +2318,7 @@ def create_app(
                     "context_window": host.capabilities.context_window,
                     "effective_context_window": host.effective_context_window(),
                     "base_url": host.capabilities.base_url,
+                    "addresses": _serialize_addresses(host.capabilities.addresses),
                     "allowed_models": host.capabilities.allowed_models,
                     "memory_budget_gb": host.capabilities.memory_budget_gb,
                     "model_sizes_gb": host.capabilities.model_sizes_gb,
