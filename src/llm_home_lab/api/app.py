@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -128,6 +129,36 @@ _ANNOUNCE_URL_RE = re.compile(
     r"^https?://[A-Za-z0-9.-]+(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|0))?(/\S*)?\Z"
 )
 
+_ADDRESS_HOST_RE = re.compile(r"[A-Za-z0-9.-]+\Z")
+
+
+def _validate_node_address_url(value: str) -> str:
+    """Validate a typed node address as a plain http(s) endpoint URL.
+
+    The registry stores addresses verbatim and returns them to every reader of
+    ``GET /v1/nodes``, so userinfo, query strings, and fragments are rejected
+    before storage: credentials belong in the auth configuration, never in a
+    registry address.
+    """
+    if any(character.isspace() for character in value):
+        raise ValueError("url must not contain whitespace")
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # raises ValueError for a malformed or out-of-range port
+    except ValueError:
+        raise ValueError("url must be a valid http(s) URL") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("url must be a valid http(s) URL")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("url must not contain credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("url must not contain a query string or fragment")
+    if port is not None and not 0 <= port <= 65535:
+        raise ValueError("url port must be between 0 and 65535")
+    if not parts.hostname or not _ADDRESS_HOST_RE.match(parts.hostname):
+        raise ValueError("url must be a valid http(s) URL")
+    return value
+
 
 class AddressPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -138,9 +169,7 @@ class AddressPayload(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value: str) -> str:
-        if not _ANNOUNCE_URL_RE.match(value):
-            raise ValueError("url must be a valid http(s) URL")
-        return value
+        return _validate_node_address_url(value)
 
 
 class NodeAnnounceRequest(BaseModel):
@@ -1724,7 +1753,14 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        return _error_response(400, str(exc.errors()), "invalid_request_error", "invalid_request")
+        # Drop "input" and "ctx": request bodies may carry credentials (for
+        # example a typed node address URL), and this response must not echo
+        # submitted values back.
+        errors = [
+            {key: item for key, item in err.items() if key not in ("input", "ctx")}
+            for err in exc.errors()
+        ]
+        return _error_response(400, str(errors), "invalid_request_error", "invalid_request")
 
     @app.exception_handler(BackendTimeoutError)
     async def on_backend_timeout(request: Request, exc: BackendTimeoutError) -> JSONResponse:

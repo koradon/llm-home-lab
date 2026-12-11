@@ -249,6 +249,34 @@ def test_invalid_addresses_are_rejected_on_register(tmp_path, address):
     assert client.get("/v1/nodes").json()["nodes"] == []
 
 
+_CREDENTIAL_MARKER = "synthetic-credential-marker"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://mini-a.local:8081/v1?api_key={_CREDENTIAL_MARKER}",
+        f"https://mini-a.local:8081/v1#{_CREDENTIAL_MARKER}",
+        f"https://user:{_CREDENTIAL_MARKER}@mini-a.local:8081/v1",
+        "https://user@mini-a.local:8081/v1",
+    ],
+)
+def test_address_urls_with_credentials_query_or_fragment_are_rejected(tmp_path, url):
+    client, _ = _gateway(tmp_path)
+
+    response = client.post(
+        "/v1/nodes/register", json=_register_body(addresses=[{"url": url, "network_type": "lan"}])
+    )
+
+    assert response.status_code == 400
+    # The error response must not echo the submitted URL back.
+    assert _CREDENTIAL_MARKER not in response.text
+    # Nothing is stored: the raw registry row and the listing stay clean.
+    with sqlite3.connect(tmp_path / "registry.db") as conn:
+        assert conn.execute("SELECT capabilities FROM hosts").fetchall() == []
+    assert client.get("/v1/nodes").json()["nodes"] == []
+
+
 def test_nodes_endpoint_exposes_only_url_type_and_origin_per_address(tmp_path):
     client, _ = _gateway(tmp_path)
     client.post(
