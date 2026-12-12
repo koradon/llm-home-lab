@@ -1612,8 +1612,11 @@ async def test_nodes_table_replaces_models_column_with_child_rows_and_sums_addit
         labels = [str(column.label) for column in table.ordered_columns]
         rows = [table.get_row_at(i) for i in range(table.row_count)]
         svg = app.export_screenshot()
-        assert str(app.query_one("#mlabel-mini-single_gemma-e4b", Label).render()) == (
-            "  └─ gemma-e4b · 2/8 · 25%"
+        # The single-model node keeps its node chart alone; only the two-model node mounts
+        # per-model sub-charts.
+        assert not app.query("#mlabel-mini-single_gemma-e4b")
+        assert str(app.query_one("#mlabel-mini-1_gemma-e4b", Label).render()) == (
+            "  └─ gemma-e4b · 3/8 · 38%"
         )
 
     assert "models" not in labels
@@ -2138,7 +2141,7 @@ async def test_router_capacity_counts_only_healthy_loaded_models():
         assert list(app.query_one("#load-failed", Sparkline).data) == [0.0]
 
 
-async def test_router_model_charts_follow_activity_and_remove_idle_models():
+async def test_router_model_charts_follow_activity_and_keep_recent_models():
     node = {
         **_node("router"),
         "models": [
@@ -2167,10 +2170,177 @@ async def test_router_model_charts_follow_activity_and_remove_idle_models():
         node["models"][4]["throughput"]["tasks_per_hour"] = 0
         node["models"][1]["in_flight"] = 1
         await app.poll()
+        # broken and traffic went idle, but a series lives on for up to the history cap after
+        # its last observation, so their charts — and the spans they worked in — stay mounted
+        # instead of vanishing the poll they go quiet.
         assert {
             str(label.render()).split(" · ")[0].strip(" ├└─")
             for label in app.query(".model-load-label")
-        } == {"ready", "pending"}
+        } == {"ready", "pending", "broken", "traffic"}
+
+
+async def test_model_change_over_polls_keeps_both_spans_on_the_shared_poll_axis():
+    client = _FakeClient()
+    app = DashboardApp(client=client, interval_s=100.0)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        # "early" serves the first three polls, then "late" takes the node over.
+        for tick in range(6):
+            active = "early" if tick < 3 else "late"
+            client._nodes = {
+                "nodes": [
+                    {
+                        **_node("host-a", in_flight=1, max_concurrent_requests=1),
+                        "backend_type": "llamaserver",
+                        "swap_mode": "router",
+                        "models": [
+                            {
+                                "id": active,
+                                "state": "loaded",
+                                "healthy": True,
+                                "recent_failures": 0,
+                                "in_flight": 1,
+                                "max_concurrent_requests": 1,
+                            }
+                        ],
+                    }
+                ]
+            }
+            await _poll_n(app, pilot, 1)
+
+        charts = {
+            key[1]: app.query_one(f"#{widget_id}", Sparkline)
+            for key, widget_id in app._model_sparkline_ids.items()
+        }
+        assert set(charts) == {"early", "late"}
+        early, late = charts["early"], charts["late"]
+        assert list(early.data) == [1.0, 1.0, 1.0, None, None, None]
+        assert list(late.data) == [None, None, None, 1.0, 1.0, 1.0]
+        # Each model's active span sits in its own columns of the shared axis.
+        assert early.render().plain.splitlines()[-1] == "███   "
+        assert late.render().plain.splitlines()[-1] == "   ███"
+
+
+async def test_client_default_model_chart_stays_visible_after_the_lease_is_released():
+    def client_node(lease: dict[str, object] | None, active_model: str) -> dict[str, object]:
+        node: dict[str, object] = {
+            **_node("splash-1", in_flight=0, max_concurrent_requests=2),
+            "backend_type": "client",
+            "discovery": "client",
+            "client_state": {
+                "default_engine": "llama-cpp",
+                "default_model": "gemma-4-e4b",
+            },
+            "models": [
+                {
+                    "id": "gemma-4-e4b",
+                    "state": "loaded" if active_model == "gemma-4-e4b" else "unloaded",
+                    "healthy": True,
+                    "recent_failures": 0,
+                    "in_flight": 0,
+                    "max_concurrent_requests": 2,
+                    "throughput": {"tasks_per_hour": 0},
+                },
+                {
+                    "id": "qwen4-35b-a3b",
+                    "state": "loaded" if active_model == "qwen4-35b-a3b" else "unloaded",
+                    "healthy": True,
+                    "recent_failures": 0,
+                    "in_flight": 1 if active_model == "qwen4-35b-a3b" else 0,
+                    "max_concurrent_requests": 1,
+                    "throughput": {"tasks_per_hour": 2 if active_model == "qwen4-35b-a3b" else 0},
+                },
+            ],
+        }
+        if lease is not None:
+            node["lease"] = lease
+        return node
+
+    client = _FakeClient(
+        nodes={"nodes": [client_node(_lease("ada", "2026-01-01T00:05:00+00:00"), "qwen4-35b-a3b")]}
+    )
+    app = DashboardApp(client=client, interval_s=100.0)
+
+    async with app.run_test(size=(120, 40)):
+        await app.poll()
+        # The lease holds a non-default model: only qwen has activity, so the single-model
+        # window keeps the node chart alone for now.
+        assert len(app.query(".model-load-chart")) == 0
+
+        # Lease released: the node falls back to its policy default, which stays loaded.
+        client._nodes = {"nodes": [client_node(None, "gemma-4-e4b")]}
+        await app.poll()
+
+        charts = {
+            key[1]: app.query_one(f"#{widget_id}", Sparkline)
+            for key, widget_id in app._model_sparkline_ids.items()
+        }
+        assert set(charts) == {"gemma-4-e4b", "qwen4-35b-a3b"}
+        # The released model keeps its worked span; the default keeps an idle chart.
+        assert list(charts["qwen4-35b-a3b"].data) == [1.0, None]
+        assert list(charts["gemma-4-e4b"].data) == [None, 0.0]
+
+
+async def test_single_model_node_mounts_no_model_subchart():
+    node = {
+        **_node("solo", in_flight=2, max_concurrent_requests=4),
+        "swap_mode": "router",
+        "models": [
+            {
+                "id": "only-model",
+                "state": "loaded",
+                "healthy": True,
+                "recent_failures": 0,
+                "in_flight": 2,
+                "max_concurrent_requests": 4,
+            }
+        ],
+    }
+    app = DashboardApp(client=_FakeClient(nodes={"nodes": [node]}), interval_s=100.0)
+
+    async with app.run_test(size=(120, 40)):
+        await app.poll()
+        await app.poll()
+
+        # The model never changed inside the window: the node chart stands alone.
+        assert len(app.query(Sparkline)) == 1
+        assert list(app.query_one("#load-solo", Sparkline).data) == [0.5, 0.5]
+
+
+async def test_model_chart_is_removed_once_its_series_ages_out_of_the_window(monkeypatch):
+    from llm_home_lab.tui import app as tui_app
+
+    real_update = tui_app.update_load_history
+    # Shrink the history cap so the end-to-end expiry is testable without 1000 polls.
+    monkeypatch.setattr(
+        tui_app,
+        "update_load_history",
+        lambda history, current_ratios, now=None: real_update(
+            history, current_ratios, now=now, max_points=3
+        ),
+    )
+    node = {
+        **_node("router", in_flight=1, max_concurrent_requests=2),
+        "models": [
+            {"id": "steady", "state": "loaded", "in_flight": 1, "max_concurrent_requests": 1},
+            {"id": "busy", "state": "failed", "healthy": False, "in_flight": 1},
+        ],
+    }
+    app = DashboardApp(client=_FakeClient(nodes={"nodes": [node]}), interval_s=100.0)
+
+    async with app.run_test(size=(120, 40)):
+        await app.poll()
+        assert len(app.query(".model-load-chart")) == 2
+        node["models"][1]["in_flight"] = 0
+        await app.poll()
+        # busy went idle but its chart stays until its last observation ages out.
+        assert len(app.query(".model-load-chart")) == 2
+        await app.poll()
+        assert len(app.query(".model-load-chart")) == 2
+        await app.poll()
+        # busy's series expired from the 3-sample window: with one model left in the window,
+        # the sub-charts come off and the node chart stands alone.
+        assert len(app.query(".model-load-chart")) == 0
 
 
 async def test_empty_router_state_capacity_and_unavailable_fallback():
