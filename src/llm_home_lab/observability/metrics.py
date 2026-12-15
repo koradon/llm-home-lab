@@ -17,6 +17,9 @@ class MetricsRegistry:
         self._requests: dict[str, deque[tuple[int, float, datetime]]] = defaultdict(deque)
         self._failover_outcomes: deque[tuple[bool, datetime]] = deque()
         self._token_usage_total: dict[str, int] = defaultdict(int)
+        self._host_cached_tokens_total: dict[str, int] = {}
+        self._host_model_cached_tokens_total: dict[tuple[str, str], int] = {}
+        self._host_model_prompt_tokens_cumulative: dict[tuple[str, str], int] = defaultdict(int)
         self._host_completions_total: dict[str, int] = defaultdict(int)
         self._host_latency_ms_total: dict[str, float] = defaultdict(float)
         self._host_prompt_tokens_total: dict[str, int] = defaultdict(int)
@@ -46,9 +49,27 @@ class MetricsRegistry:
         self._evict(self._failover_outcomes, at, timestamp_index=1)
 
     def record_token_usage(
-        self, host_id: str, prompt_tokens: int, completion_tokens: int, at: datetime
+        self,
+        host_id: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        at: datetime,
+        *,
+        model: str | None = None,
+        cached_tokens: int | None = None,
     ) -> None:
         self._token_usage_total[host_id] += prompt_tokens + completion_tokens
+        if model:
+            self._host_model_prompt_tokens_cumulative[(host_id, model)] += prompt_tokens
+        if cached_tokens is not None:
+            self._host_cached_tokens_total[host_id] = (
+                self._host_cached_tokens_total.get(host_id, 0) + cached_tokens
+            )
+            if model:
+                key = (host_id, model)
+                self._host_model_cached_tokens_total[key] = (
+                    self._host_model_cached_tokens_total.get(key, 0) + cached_tokens
+                )
 
     def record_host_completion(
         self,
@@ -162,6 +183,9 @@ class MetricsRegistry:
             host_saturation=host_saturation,
             queue_depth=scheduling_queue.depth(),
             token_usage_total=dict(self._token_usage_total),
+            host_cached_tokens_total=dict(self._host_cached_tokens_total),
+            host_model_cached_tokens_total=dict(self._host_model_cached_tokens_total),
+            host_model_prompt_tokens_total=dict(self._host_model_prompt_tokens_cumulative),
             host_completion_stats=host_completion_stats,
             host_model_completion_stats=host_model_completion_stats,
         )
@@ -388,6 +412,44 @@ class MetricsRegistry:
             lines += [
                 f'llm_home_lab_token_usage_total{{host_id="{_escape_label(host_id)}"}} {total}'
                 for host_id, total in snapshot.token_usage_total.items()
+            ]
+
+        if snapshot.host_cached_tokens_total:
+            lines += [
+                "# HELP llm_home_lab_host_cached_tokens_total Cumulative cached prompt tokens "
+                "reported by backends, per host.",
+                "# TYPE llm_home_lab_host_cached_tokens_total counter",
+            ]
+            lines += [
+                f'llm_home_lab_host_cached_tokens_total{{host_id="{_escape_label(host_id)}"}} '
+                f"{total}"
+                for host_id, total in snapshot.host_cached_tokens_total.items()
+            ]
+
+        if snapshot.host_model_cached_tokens_total:
+            lines += [
+                "# HELP llm_home_lab_host_model_cached_tokens_total Cumulative cached prompt "
+                "tokens reported by backends, per host and model.",
+                "# TYPE llm_home_lab_host_model_cached_tokens_total counter",
+            ]
+            lines += [
+                "llm_home_lab_host_model_cached_tokens_total"
+                f'{{host_id="{_escape_label(host_id)}",model="{_escape_label(model)}"}} '
+                f"{total}"
+                for (host_id, model), total in snapshot.host_model_cached_tokens_total.items()
+            ]
+
+        if snapshot.host_model_prompt_tokens_total:
+            lines += [
+                "# HELP llm_home_lab_host_model_prompt_tokens_total Cumulative prompt tokens "
+                "served, per host and model.",
+                "# TYPE llm_home_lab_host_model_prompt_tokens_total counter",
+            ]
+            lines += [
+                "llm_home_lab_host_model_prompt_tokens_total"
+                f'{{host_id="{_escape_label(host_id)}",model="{_escape_label(model)}"}} '
+                f"{total}"
+                for (host_id, model), total in snapshot.host_model_prompt_tokens_total.items()
             ]
 
         return "".join(f"{line}\n" for line in lines)

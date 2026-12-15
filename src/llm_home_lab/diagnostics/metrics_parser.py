@@ -38,6 +38,7 @@ _HOST_COMPLETION_METRIC_PATTERNS = [
         parser,
     )
     for metric_name, field_name, parser in [
+        ("llm_home_lab_host_cached_tokens_total", "host_cached_tokens_total", _as_int),
         ("llm_home_lab_host_completions_total", "host_completions_total", _as_int),
         ("llm_home_lab_host_latency_ms_avg", "host_latency_ms_avg", _as_float),
         ("llm_home_lab_host_prompt_tokens_avg", "host_prompt_tokens_avg", _as_float),
@@ -58,6 +59,16 @@ _HOST_MODEL_COMPLETION_METRIC_PATTERNS = [
         parser,
     )
     for metric_name, field_name, parser in [
+        (
+            "llm_home_lab_host_model_cached_tokens_total",
+            "host_model_cached_tokens_total",
+            _as_int,
+        ),
+        (
+            "llm_home_lab_host_model_prompt_tokens_total",
+            "host_model_prompt_tokens_total",
+            _as_int,
+        ),
         ("llm_home_lab_host_model_completions_total", "host_model_completions_total", _as_int),
         ("llm_home_lab_host_model_latency_ms_avg", "host_model_latency_ms_avg", _as_float),
         ("llm_home_lab_host_model_prompt_tokens_avg", "host_model_prompt_tokens_avg", _as_float),

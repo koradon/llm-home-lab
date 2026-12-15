@@ -9,7 +9,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -34,6 +34,7 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
     ChatBackend,
     RouterModelState,
+    extract_cached_tokens,
 )
 from llm_home_lab.backends.client import (
     ClientCapabilitiesSnapshot,
@@ -376,6 +377,35 @@ def _log_backend_request_rejection(request_id: str, node: str, model: str, code:
         model,
         code,
     )
+
+
+def _log_completion_usage(
+    request_id: str,
+    node: str,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cached_tokens: int | None,
+) -> None:
+    if cached_tokens is not None:
+        api_logger.info(
+            "request_id=%s node=%s model=%s prompt_tokens=%d completion_tokens=%d cached_tokens=%d",
+            request_id,
+            node,
+            model,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+        )
+    else:
+        api_logger.info(
+            "request_id=%s node=%s model=%s prompt_tokens=%d completion_tokens=%d",
+            request_id,
+            node,
+            model,
+            prompt_tokens,
+            completion_tokens,
+        )
 
 
 def _http_request_id(http_request: Request) -> str:
@@ -2965,6 +2995,16 @@ def create_app(
                 result.prompt_tokens,
                 result.completion_tokens,
                 datetime.now(UTC),
+                model=request.model,
+                cached_tokens=result.cached_tokens,
+            )
+            _log_completion_usage(
+                _http_request_id(http_request),
+                decision.backend_id,
+                request.model,
+                result.prompt_tokens,
+                result.completion_tokens,
+                result.cached_tokens,
             )
             is_healthy_completion = _completion_is_healthy(
                 bool(result.content and result.content.strip()),
@@ -2998,6 +3038,13 @@ def create_app(
             message: dict[str, object] = {"role": "assistant", "content": result.content}
             if result.tool_calls:
                 message["tool_calls"] = result.tool_calls
+            usage_payload: dict[str, object] = {
+                "prompt_tokens": result.prompt_tokens,
+                "completion_tokens": result.completion_tokens,
+                "total_tokens": result.prompt_tokens + result.completion_tokens,
+            }
+            if result.cached_tokens is not None:
+                usage_payload["prompt_tokens_details"] = {"cached_tokens": result.cached_tokens}
             return {
                 "id": f"chatcmpl-{uuid.uuid4().hex}",
                 "object": "chat.completion",
@@ -3010,11 +3057,7 @@ def create_app(
                         "finish_reason": result.finish_reason,
                     }
                 ],
-                "usage": {
-                    "prompt_tokens": result.prompt_tokens,
-                    "completion_tokens": result.completion_tokens,
-                    "total_tokens": result.prompt_tokens + result.completion_tokens,
-                },
+                "usage": usage_payload,
             }
         finally:
             if is_router_host and health_monitor.has_model_trial(
@@ -3093,7 +3136,7 @@ async def _stream_chunks(
 
     completion_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
-    usage: dict[str, int] | None = None
+    usage: dict[str, Any] | None = None
     saw_content = False
     saw_tool_calls = False
     last_finish_reason: str | None = None
@@ -3186,8 +3229,22 @@ async def _stream_chunks(
         if usage is not None:
             prompt_tokens = int(usage.get("prompt_tokens") or 0)
             completion_tokens = int(usage.get("completion_tokens") or 0)
+            cached_tokens = extract_cached_tokens(usage)
             metrics_registry.record_token_usage(
-                backend_id, prompt_tokens, completion_tokens, datetime.now(UTC)
+                backend_id,
+                prompt_tokens,
+                completion_tokens,
+                datetime.now(UTC),
+                model=request.model,
+                cached_tokens=cached_tokens,
+            )
+            _log_completion_usage(
+                request_id,
+                backend_id,
+                request.model,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
             )
             if is_healthy_completion:
                 metrics_registry.record_host_completion(

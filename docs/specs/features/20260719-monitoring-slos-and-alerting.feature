@@ -16,6 +16,17 @@ Feature: Monitoring, SLOs, and alerting
     Then the response is 200
     And the exposed gauges and counters are zero-valued, not an error
 
+  Scenario: Cached prompt tokens are observable by host and model
+    Given a backend reports cached prompt tokens for a completed request
+    When the orchestrator records the completion
+    Then its log includes the cached token count, host, and model
+    And /metrics exposes cumulative cached and prompt token counts for that host and model
+
+  Scenario: Missing cached-token details do not break a completion
+    Given a backend response omits cached prompt token details
+    When the orchestrator returns the completion
+    Then the completion succeeds without inventing a cached token count
+
   Scenario: /metrics is reachable without authentication
     Given auth is enabled and no Authorization header is presented
     When a client sends GET /metrics

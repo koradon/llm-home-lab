@@ -8,7 +8,7 @@ from typing import Any
 import anyio
 import httpx
 
-from llm_home_lab.backends.base import BackendChunk, BackendResponse
+from llm_home_lab.backends.base import BackendChunk, BackendResponse, extract_cached_tokens
 
 
 async def collect_completion(
@@ -19,7 +19,7 @@ async def collect_completion(
     tool_calls: dict[int, dict[str, Any]] = {}
     tool_function_parts: dict[int, dict[str, list[str]]] = {}
     finish_reason = "stop"
-    usage: dict[str, int] | None = None
+    usage: dict[str, Any] | None = None
 
     async with closing_chunks(iterator) as chunks:
         async for chunk in chunks:
@@ -61,6 +61,7 @@ async def collect_completion(
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
         tool_calls=[tool_calls[index] for index in sorted(tool_calls)] or None,
+        cached_tokens=extract_cached_tokens(usage),
     )
 
 
