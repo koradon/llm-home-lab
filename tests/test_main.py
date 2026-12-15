@@ -390,6 +390,8 @@ def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_p
 def captured_floor(monkeypatch):
     import llm_home_lab.main as main_module
 
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", "true")
+
     seen: dict[str, int] = {}
     real_create_app = main_module.create_app
 
