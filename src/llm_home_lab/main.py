@@ -31,6 +31,8 @@ DEFAULT_API_KEYS_FILE = "./config/api_keys.json"
 DEFAULT_ALERT_RULES_FILE = "./config/alert_rules.json"
 DEFAULT_HOST_REGISTRY_DB_PATH = "./data/host_registry.db"
 DEFAULT_STICKY_SESSIONS_DB_PATH = "./data/sticky_sessions.db"
+MIN_DEFAULT_MODEL_NODES_ENV = "ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES"
+LEGACY_MIN_CURATION_NODES_ENV = "ORCHESTRATOR_MIN_CURATION_NODES"
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,25 @@ def _optional_int_env(name: str) -> int | None:
     if raw is None or not raw.strip():
         return None
     return int(raw)
+
+
+def _min_default_model_nodes() -> int:
+    # The legacy name is read only when the new one is unset or empty, and it is
+    # logged on every start so it can be removed once no deployment sets it.
+    legacy_raw = os.environ.get(LEGACY_MIN_CURATION_NODES_ENV)
+    if legacy_raw is not None and legacy_raw.strip():
+        logger.warning(
+            "%s is deprecated and will be removed; rename it to %s (when both are set, %s wins)",
+            LEGACY_MIN_CURATION_NODES_ENV,
+            MIN_DEFAULT_MODEL_NODES_ENV,
+            MIN_DEFAULT_MODEL_NODES_ENV,
+        )
+    raw = os.environ.get(MIN_DEFAULT_MODEL_NODES_ENV)
+    if raw is not None and raw.strip():
+        return int(raw)
+    if legacy_raw is not None and legacy_raw.strip():
+        return int(legacy_raw)
+    return 0
 
 
 def _auth_enabled() -> bool:
@@ -222,7 +243,7 @@ def create_default_app() -> FastAPI:
         node_token=os.environ.get("LLM_HOME_LAB_NODE_TOKEN") or None,
         min_model_dwell_s=float(os.environ.get("ORCHESTRATOR_MIN_MODEL_DWELL_S", "30")),
         model_idle_timeout_s=float(os.environ.get("ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S", "60")),
-        min_curation_nodes=int(os.environ.get("ORCHESTRATOR_MIN_CURATION_NODES", "0")),
+        min_default_model_nodes=_min_default_model_nodes(),
         max_nodes_per_model=_optional_int_env("ORCHESTRATOR_MAX_NODES_PER_MODEL"),
     )
 

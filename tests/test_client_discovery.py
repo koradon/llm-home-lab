@@ -1013,7 +1013,7 @@ def test_default_model_floor_queues_cold_request_without_switching(tmp_path: Pat
     node.drain_timeout_s = node.cold_warmup_timeout_s = 1
     url = "http://node-a.example:8081"
     client, _ = _make_gateway(
-        tmp_path, {url: node}, min_curation_nodes=1, dispatch_poll_interval=0.01
+        tmp_path, {url: node}, min_default_model_nodes=1, dispatch_poll_interval=0.01
     )
 
     with client:
@@ -1232,7 +1232,7 @@ def test_default_model_floor_wins_over_scale_out(tmp_path: Path) -> None:
         servers,
         dispatch_poll_interval=0.01,
         min_model_dwell_s=0,
-        min_curation_nodes=2,
+        min_default_model_nodes=2,
     )
 
     with client, ThreadPoolExecutor(max_workers=3) as pool:

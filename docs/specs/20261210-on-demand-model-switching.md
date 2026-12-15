@@ -52,8 +52,10 @@ can load the model on a free node when ordinary routing has no loaded match.
 | --- | --- | --- |
 | `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Minimum time before changing a model again |
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Inactivity before releasing the automatic holder |
-| `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Ready client nodes to keep on their configured defaults |
+| `ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES` | `0` | Ready client nodes to keep on their configured default model |
 | `ORCHESTRATOR_MAX_NODES_PER_MODEL` | unset | Maximum nodes switched onto one model. Unset means every eligible node |
+
+`ORCHESTRATOR_MIN_CURATION_NODES` is the deprecated name of `ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES`. It still works and logs a deprecation warning at startup. When both are set, the new name wins.
 
 ## Acceptance scenarios
 

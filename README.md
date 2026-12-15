@@ -395,7 +395,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing |
 | `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Client-backed nodes: minimum time before changing a model again. See the [on-demand switching spec](docs/specs/20261210-on-demand-model-switching.md) and [ADR 0022](docs/adr/0022-on-demand-client-model-switching.md) |
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Client-backed nodes: inactivity before the gateway releases an on-demand model and the node returns to its default |
-| `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Client-backed nodes: ready nodes kept on their configured default model before another is switched away |
+| `ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES` | `0` | Client-backed nodes: ready nodes kept on their configured default model before another is switched away. Replaces `ORCHESTRATOR_MIN_CURATION_NODES`, which still works but logs a deprecation warning at startup; when both are set, this one wins |
 | `ORCHESTRATOR_MAX_NODES_PER_MODEL` | unset | Client-backed nodes: maximum nodes switched onto one model when its queue is under pressure. Unset means every eligible node. The default-model floor still wins |
 
 **Long-running generations**: the orchestrator always talks to LM Studio via its streaming
