@@ -34,14 +34,35 @@ class BackendResponse:
     prompt_tokens: int
     completion_tokens: int
     tool_calls: list[dict[str, Any]] | None = None
+    cached_tokens: int | None = None
 
 
 @dataclass
 class BackendChunk:
     content: str | None
     finish_reason: str | None
-    usage: dict[str, int] | None = None
+    usage: dict[str, Any] | None = None
     tool_calls: list[dict[str, Any]] | None = None
+
+
+def extract_cached_tokens(usage: object) -> int | None:
+    """Extract non-negative integer usage.prompt_tokens_details.cached_tokens if present."""
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        return None
+    raw = details.get("cached_tokens")
+    prompt = usage.get("prompt_tokens")
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and isinstance(prompt, int)
+        and not isinstance(prompt, bool)
+        and 0 <= raw <= prompt
+    ):
+        return raw
+    return None
 
 
 @dataclass

@@ -20,6 +20,7 @@ from llm_home_lab.backends.base import (
     BackendResponse,
     BackendResponseError,
     BackendTimeoutError,
+    extract_cached_tokens,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
 from llm_home_lab.backends.llamaserver import (
@@ -536,13 +537,17 @@ def _int_or_zero(value: object) -> int:
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _normalize_usage(raw: object) -> dict[str, int] | None:
+def _normalize_usage(raw: object) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    return {
+    normalized: dict[str, Any] = {
         "prompt_tokens": _int_or_zero(raw.get("prompt_tokens")),
         "completion_tokens": _int_or_zero(raw.get("completion_tokens")),
     }
+    cached_tokens = extract_cached_tokens(raw)
+    if cached_tokens is not None:
+        normalized["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+    return normalized
 
 
 def _extract_client_error(response: httpx.Response) -> tuple[str, str]:

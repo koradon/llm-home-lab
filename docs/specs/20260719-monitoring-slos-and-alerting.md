@@ -116,6 +116,16 @@ recorded requests — a burst of errors ages out of the window and stops affecti
 old enough. Token usage counters are cumulative totals per host, since operators want total spend,
 not a rate.
 
+**Cached prompt tokens are observable per host and model**: when a backend supplies a valid
+`usage.prompt_tokens_details.cached_tokens`, completion logs include the request ID, host, model,
+and token counts. `llm_home_lab_host_model_cached_tokens_total` and
+`llm_home_lab_host_model_prompt_tokens_total` expose cumulative counts for comparison; the
+host-wide cached count is also exposed. Missing or invalid cached-token details are not recorded as
+zero, and do not prevent a completion; a cached count greater than the reported prompt count is
+invalid. Completion response fields remain unchanged. Prompt totals include requests without cache details, so a
+ratio is only meaningful when the backend consistently reports those details. Counters reset on
+process restart. Both streaming and non-streaming completions are covered when usage is supplied.
+
 **`/metrics` always returns 200, even with zero rules configured or zero traffic recorded**:
 absence of data renders as zero-valued gauges/counters, not an error — a fresh orchestrator with no
 requests yet is still scrapable.
