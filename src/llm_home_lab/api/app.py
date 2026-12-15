@@ -3043,8 +3043,6 @@ def create_app(
                 "completion_tokens": result.completion_tokens,
                 "total_tokens": result.prompt_tokens + result.completion_tokens,
             }
-            if result.cached_tokens is not None:
-                usage_payload["prompt_tokens_details"] = {"cached_tokens": result.cached_tokens}
             return {
                 "id": f"chatcmpl-{uuid.uuid4().hex}",
                 "object": "chat.completion",

@@ -53,7 +53,14 @@ def extract_cached_tokens(usage: object) -> int | None:
     if not isinstance(details, dict):
         return None
     raw = details.get("cached_tokens")
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+    prompt = usage.get("prompt_tokens")
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and isinstance(prompt, int)
+        and not isinstance(prompt, bool)
+        and 0 <= raw <= prompt
+    ):
         return raw
     return None
 

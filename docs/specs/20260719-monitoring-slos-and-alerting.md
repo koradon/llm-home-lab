@@ -121,7 +121,8 @@ not a rate.
 and token counts. `llm_home_lab_host_model_cached_tokens_total` and
 `llm_home_lab_host_model_prompt_tokens_total` expose cumulative counts for comparison; the
 host-wide cached count is also exposed. Missing or invalid cached-token details are not recorded as
-zero, and do not prevent a completion. Prompt totals include requests without cache details, so a
+zero, and do not prevent a completion; a cached count greater than the reported prompt count is
+invalid. Completion response fields remain unchanged. Prompt totals include requests without cache details, so a
 ratio is only meaningful when the backend consistently reports those details. Counters reset on
 process restart. Both streaming and non-streaming completions are covered when usage is supplied.
 

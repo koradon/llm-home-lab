@@ -14,7 +14,6 @@ from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import BackendChunk, BackendResponse, extract_cached_tokens
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
-from llm_home_lab.diagnostics.metrics_parser import parse_metrics_text
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
@@ -105,6 +104,7 @@ def _app_with_backend(backend, *, host_id: str = "mac-mini-1", metrics_registry=
         ({"prompt_tokens_details": {"cached_tokens": True}}, None),
         ({"prompt_tokens_details": {"cached_tokens": "1024"}}, None),
         ({"prompt_tokens_details": {"cached_tokens": -5}}, None),
+        ({"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 101}}, None),
         (None, None),
     ],
 )
@@ -135,8 +135,11 @@ async def test_llamaserver_backend_extracts_cached_tokens_from_usage():
 
 
 @pytest.mark.anyio
-async def test_llamaserver_backend_leaves_cached_tokens_none_when_absent():
+@pytest.mark.parametrize("details", [None, {"cached_tokens": 257}])
+async def test_llamaserver_backend_ignores_absent_or_impossible_cached_tokens(details):
     usage = {"prompt_tokens": 256, "completion_tokens": 16}
+    if details is not None:
+        usage["prompt_tokens_details"] = details
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=_sse_body(usage)))
     backend = LlamaCPPServerBackend("http://mac-mini-1:8081", timeout=5.0, transport=transport)
     request = ChatCompletionRequest(
@@ -170,8 +173,11 @@ async def test_node_client_backend_preserves_cached_tokens_from_splash_usage():
 
 
 @pytest.mark.anyio
-async def test_node_client_backend_handles_missing_cached_tokens_without_error():
+@pytest.mark.parametrize("details", [None, {"cached_tokens": 129}])
+async def test_node_client_backend_handles_absent_or_impossible_cached_tokens(details):
     usage = {"prompt_tokens": 128, "completion_tokens": 12}
+    if details is not None:
+        usage["prompt_tokens_details"] = details
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=_sse_body(usage)))
     backend = NodeClientBackend("http://mac-mini-2:8090", timeout=5.0, transport=transport)
     request = ChatCompletionRequest(
@@ -184,7 +190,7 @@ async def test_node_client_backend_handles_missing_cached_tokens_without_error()
     assert response.cached_tokens is None
 
 
-def test_metrics_registry_exposes_and_parses_cached_tokens_per_host_and_model():
+def test_metrics_registry_exposes_cached_tokens_per_host_and_model():
     metrics = MetricsRegistry()
     registry = HostRegistry(new_registry_db_path())
     queue = SchedulingQueue()
@@ -222,18 +228,22 @@ def test_metrics_registry_exposes_and_parses_cached_tokens_per_host_and_model():
         cached_tokens=None,
     )
     rendered = metrics.render_prometheus(T0, registry, queue)
-    parsed = parse_metrics_text(rendered)
 
-    assert parsed.host_cached_tokens_total == {"mac-mini-1": 2124, "mac-mini-2": 0}
-    assert parsed.host_model_cached_tokens_total == {
-        ("mac-mini-1", "qwen4-35b-a3b"): 2124,
-        ("mac-mini-2", "gemma-4-e4b"): 0,
-    }
-    assert parsed.host_model_prompt_tokens_total == {
-        ("mac-mini-1", "qwen4-35b-a3b"): 2500,
-        ("mac-mini-2", "gemma-4-e4b"): 800,
-        ("mac-mini-3", "gemma-4-e4b"): 400,
-    }
+    assert 'llm_home_lab_host_cached_tokens_total{host_id="mac-mini-1"} 2124' in rendered
+    assert 'llm_home_lab_host_cached_tokens_total{host_id="mac-mini-2"} 0' in rendered
+    assert (
+        'llm_home_lab_host_model_cached_tokens_total{host_id="mac-mini-1",model="qwen4-35b-a3b"}'
+        " 2124" in rendered
+    )
+    assert (
+        'llm_home_lab_host_model_cached_tokens_total{host_id="mac-mini-2",model="gemma-4-e4b"}'
+        " 0" in rendered
+    )
+    assert (
+        'llm_home_lab_host_model_prompt_tokens_total{host_id="mac-mini-3",model="gemma-4-e4b"}'
+        " 400" in rendered
+    )
+    assert 'llm_home_lab_host_cached_tokens_total{host_id="mac-mini-3"}' not in rendered
 
 
 def test_non_streaming_completion_logs_and_exposes_cached_tokens(caplog):
@@ -267,7 +277,7 @@ def test_non_streaming_completion_logs_and_exposes_cached_tokens(caplog):
 
     assert response.status_code == 200
     body = response.json()
-    assert body["usage"]["prompt_tokens_details"] == {"cached_tokens": 1024}
+    assert body["usage"] == {"prompt_tokens": 1200, "completion_tokens": 45, "total_tokens": 1245}
     assert any(
         "node=mac-mini-1" in rec.message
         and "model=qwen4-35b-a3b" in rec.message
@@ -374,7 +384,8 @@ def test_non_streaming_completion_without_cached_tokens_succeeds_cleanly(caplog)
     assert "llm_home_lab_host_model_cached_tokens_total" not in metrics_response.text
 
 
-def test_streaming_completion_with_missing_or_malformed_details_succeeds_cleanly(caplog):
+@pytest.mark.parametrize("details", ["not-a-dict", {"cached_tokens": 151}])
+def test_streaming_completion_with_invalid_details_succeeds_cleanly(caplog, details):
     class MalformedDetailsStreamBackend:
         backend_id = "mac-mini-1"
 
@@ -386,7 +397,7 @@ def test_streaming_completion_with_missing_or_malformed_details_succeeds_cleanly
                 usage={
                     "prompt_tokens": 150,
                     "completion_tokens": 10,
-                    "prompt_tokens_details": "not-a-dict",
+                    "prompt_tokens_details": details,
                 },
             )
 

@@ -22,6 +22,12 @@ Feature: Monitoring, SLOs, and alerting
     Then its log includes the cached token count, host, and model
     And /metrics exposes cumulative cached and prompt token counts for that host and model
 
+  Scenario: Cached token counts remain distinct across nodes and models
+    Given one model is served on two nodes and another model on one of those nodes
+    When those nodes report cached prompt tokens for completed requests
+    Then logs identify the serving node and requested model for each completion
+    And /metrics exposes separate totals for each node and model combination
+
   Scenario: Missing cached-token details do not break a completion
     Given a backend response omits cached prompt token details
     When the orchestrator returns the completion

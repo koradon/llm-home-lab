@@ -1,6 +1,7 @@
 import logging
 import os
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
@@ -211,10 +212,17 @@ app = create_default_app()
 def run() -> None:
     import uvicorn
 
+    log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config["loggers"]["llm_home_lab.api"] = {
+        "handlers": ["default"],
+        "level": "INFO",
+        "propagate": False,
+    }
     uvicorn.run(
         app,
         host=os.environ.get("ORCHESTRATOR_HOST", "0.0.0.0"),
         port=int(os.environ.get("ORCHESTRATOR_PORT", "8080")),
+        log_config=log_config,
     )
 
 
