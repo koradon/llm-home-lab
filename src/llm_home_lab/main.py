@@ -22,7 +22,7 @@ from llm_home_lab.registry.llamaserver_load import LlamaCPPServerLoadProbe
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 from llm_home_lab.registry.multi_backend_load_probe import MultiBackendLoadProbe
 from llm_home_lab.registry.registry import HostRegistry
-from llm_home_lab.routing.engine import RoutingEngine
+from llm_home_lab.routing.engine import DEFAULT_PREFIX_AFFINITY_SLACK, RoutingEngine
 from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
 from llm_home_lab.scheduling.queue import SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
@@ -48,6 +48,19 @@ def _auth_enabled() -> bool:
         "0",
         "no",
     )
+
+
+def _prefix_affinity_enabled() -> bool:
+    return os.environ.get("ORCHESTRATOR_PREFIX_AFFINITY_ENABLED", "true").strip().lower() not in (
+        "false",
+        "0",
+        "no",
+    )
+
+
+def _prefix_affinity_slack() -> float:
+    raw = os.environ.get("ORCHESTRATOR_PREFIX_AFFINITY_SLACK")
+    return float(raw) if raw else DEFAULT_PREFIX_AFFINITY_SLACK
 
 
 def _load_key_store() -> ApiKeyStore:
@@ -150,6 +163,8 @@ def create_default_app() -> FastAPI:
         sticky_db_path=os.environ.get(
             "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", DEFAULT_STICKY_SESSIONS_DB_PATH
         ),
+        prefix_affinity_enabled=_prefix_affinity_enabled(),
+        prefix_affinity_slack=_prefix_affinity_slack(),
     )
     health_monitor = HealthMonitor()
     auth_enabled = _auth_enabled()
