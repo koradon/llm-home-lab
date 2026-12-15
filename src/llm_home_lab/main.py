@@ -30,6 +30,7 @@ from llm_home_lab.security.key_store import ApiKeyStore
 DEFAULT_API_KEYS_FILE = "./config/api_keys.json"
 DEFAULT_ALERT_RULES_FILE = "./config/alert_rules.json"
 DEFAULT_HOST_REGISTRY_DB_PATH = "./data/host_registry.db"
+DEFAULT_STICKY_SESSIONS_DB_PATH = "./data/sticky_sessions.db"
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,12 @@ def create_default_app() -> FastAPI:
     policy = RoutingPolicy(
         rules=[PolicyRule(name="prefer-lower-latency", score_fn=lambda c, ctx: -c.latency_ms)]
     )
-    router = RoutingEngine(policy)
+    router = RoutingEngine(
+        policy,
+        sticky_db_path=os.environ.get(
+            "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", DEFAULT_STICKY_SESSIONS_DB_PATH
+        ),
+    )
     health_monitor = HealthMonitor()
     auth_enabled = _auth_enabled()
     if not auth_enabled:

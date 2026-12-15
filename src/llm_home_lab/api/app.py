@@ -408,6 +408,19 @@ def _log_completion_usage(
         )
 
 
+SESSION_ID_HEADERS: tuple[str, ...] = ("X-Session-Id", "x-session-affinity")
+
+
+def _resolve_session_id(request: ChatCompletionRequest, http_request: Request) -> str | None:
+    if request.session_id is not None and request.session_id.strip():
+        return request.session_id.strip()
+    for header in SESSION_ID_HEADERS:
+        raw = http_request.headers.get(header)
+        if raw is not None and raw.strip():
+            return raw.strip()
+    return None
+
+
 def _http_request_id(http_request: Request) -> str:
     stored = getattr(http_request.state, "request_id", None)
     if isinstance(stored, str) and stored:
@@ -2574,6 +2587,7 @@ def create_app(
 
         now = _health_now()
         lease_now = _lease_now()
+        resolved_session_id = _resolve_session_id(request, http_request)
         token = http_request.headers.get(LEASE_HEADER)
         pinned = lease_book.require(token, lease_now) if token else None
         cold_budget: int | None = None
@@ -2713,7 +2727,7 @@ def create_app(
                     f"model {request.model!r} is currently loading; retry shortly"
                 )
             request_id = uuid.uuid4().hex
-            queue_session_id = request.session_id or request_id
+            queue_session_id = resolved_session_id or request_id
             deadline = time.monotonic() + (
                 cold_budget if cold_budget is not None else dispatch_wait_timeout
             )
@@ -2797,7 +2811,9 @@ def create_app(
                     raise NoAvailableBackendError(
                         "no host became available before the dispatch timeout"
                     )
-                decision = router.select_backend(request, candidates, session_id=request.session_id)
+                decision = router.select_backend(
+                    request, candidates, session_id=resolved_session_id
+                )
                 reserved_host = registry.get(decision.backend_id)
                 _reserve_model_slot(reserved_host, request.model)
                 observations[decision.backend_id] = reserved_host.router_inventory_epoch
@@ -2839,7 +2855,7 @@ def create_app(
                 _release_model_slot(reserved_host, request.model)
                 raise
         else:
-            decision = router.select_backend(request, candidates, session_id=request.session_id)
+            decision = router.select_backend(request, candidates, session_id=resolved_session_id)
             reserved_host = registry.get(decision.backend_id)
             _reserve_model_slot(reserved_host, request.model)
 

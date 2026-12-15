@@ -368,6 +368,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_PORT` | `8080` | Gateway port |
 | `ORCHESTRATOR_API_KEYS_FILE` | `./config/api_keys.json` | Client/key/authorization config |
 | `ORCHESTRATOR_AUTH_ENABLED` | `true` | Set `false` to disable auth entirely (local testing only) |
+| `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` | `./data/sticky_sessions.db` | SQLite database persisting sticky session-to-backend assignments across gateway restarts |
 | `LMSTUDIO_BASE_URL` | unset | LM Studio host registered at startup only when explicitly set |
 | `LMSTUDIO_TIMEOUT` | `1800` | Per-chunk read timeout to LM Studio (seconds) — see note below |
 | `LMSTUDIO_CONNECT_TIMEOUT` | `10` | TCP connect timeout to LM Studio (seconds) — separate from `LMSTUDIO_TIMEOUT`, see note below |
