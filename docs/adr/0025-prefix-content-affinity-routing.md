@@ -1,0 +1,37 @@
+# Prefix-content affinity routing
+
+## Status
+
+accepted
+
+## Context and Problem Statement
+
+A model such as Qwen4 can be served by several nodes. Each node keeps its prompt-prefix (KV) cache locally; nodes do not share it. A node that has not seen a prefix prefills it again. Measurements published for other gateways show the cost: round-robin over replicas gave a first-token latency p50 of 847 ms against 229 ms with prefix-aware routing (llm-router), and 4.4 s against 92 ms at 16K tokens (loxilb-inference-gateway).
+
+Session stickiness (`X-Session-Id`, persisted) covers long conversations. It does nothing for the facts service: it sends thousands of short, sessionless curation, translation and judging calls that repeat one system prompt per language. The gateway scored each call from scratch and spread them over the nodes, so every node paid the system-prompt prefill.
+
+## Considered Options
+
+- **Option A — Hash model + system prompt and prefer the node that served it last, within a score slack (chosen).** Needs no client change.
+- **Option B — Pin the model, or the caller, to one node.** Rejected: it gives up the other nodes' capacity and breaks when that node is unhealthy or switches models.
+- **Option C — Hard hash routing (consistent hashing) with no load check.** Rejected: one popular prompt would saturate one node while others idle.
+- **Option D — Ask the facts service to send a session header.** Rejected as the only fix: its calls are independent, so a session id would pin unrelated work to one node by accident, and it would not help other sessionless callers.
+
+## Decision Outcome
+
+Chosen option: **Option A**. The affinity key is SHA-256 of the model name and the concatenated `system` message text. Prompts shorter than 200 characters get no affinity, as there is little prefix worth keeping warm. The language is part of the prompt text, so it needs no separate key.
+
+The warm node wins when it is still a candidate and its score is within a slack (default 250 policy-score units) of the best node. Otherwise the best node wins and the key moves to it, because that node holds the warm prefix after the request. A request with a session identity uses session stickiness only. Pins are in memory and capped (1024, least recently used evicted); a lost pin costs one cold prefill. Both the feature and the slack are configurable.
+
+### Consequences
+
+- Good, because repeated curation calls land on the node that already holds the system-prompt prefix, with no client change.
+- Good, because an overloaded or unavailable warm node does not hold requests back: the slack and the candidate check bound the cost.
+- Bad, because it only helps prompts that repeat exactly; a prompt that embeds changing data before the shared part gets no benefit.
+- Bad, because the pin is lost on gateway restart, and a model switch that clears a node's cache is not noticed until the node leaves the candidates.
+- Neutral, because the slack is in policy-score units, which equal milliseconds only for the default latency policy; the effect is measured through the cached prompt token metrics.
+
+## Related
+
+- Spec: [../specs/20260717-policy-routing-engine.md](../specs/20260717-policy-routing-engine.md)
+- [ADR-0022](0022-on-demand-client-model-switching.md) (a model switch clears a node's RAM cache)

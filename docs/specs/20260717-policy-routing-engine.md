@@ -67,6 +67,18 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` in `main.py`), sticky assignments are persisted on first
   assignment and reloaded on gateway restart; omitting `sticky_db_path` keeps the engine purely
   in-memory.
+- Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
+  with no session identity, `RoutingEngine` hashes the model name plus the concatenated `system`
+  message text (SHA-256) and prefers the node that last served that hash, so the node's local
+  prompt-prefix cache stays warm. It applies only when the system text is at least
+  `prefix_affinity_min_chars` (default 200) long. The language needs no separate input: callers
+  build a different system prompt per language. The warm node is used only while it is still in
+  `candidates` and its score is within `prefix_affinity_slack` (default 250, policy-score units;
+  milliseconds for the latency policy) of the best candidate. Otherwise the best candidate wins
+  and the hash is re-pinned to it. Pins live in memory, capped at `prefix_affinity_max_entries`
+  (default 1024, least recently used evicted). Configured by
+  `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` (default `true`) and
+  `ORCHESTRATOR_PREFIX_AFFINITY_SLACK`.
 
 ## Behavior
 
@@ -114,6 +126,19 @@ recorded before a gateway restart is reloaded on startup and continues routing t
 same healthy backend; per-request failover when the sticky node is unhealthy does not overwrite the
 persisted assignment.
 
+**Prefix affinity, repeat prompt**: a sessionless request whose model and system prompt were
+routed before goes to the recorded node, even when another node now scores better, as long as the
+recorded node is a candidate and scores within the slack of the best.
+
+**Prefix affinity, warm node overloaded or gone**: if the recorded node is not a candidate, or its
+score trails the best by more than the slack, the request is scored normally and the hash is
+pinned to the winner.
+
+**Prefix affinity scope**: a request with a session identity uses session stickiness only and
+records no prefix pin; a short system prompt, no system prompt, a different model, or a different
+system text (for example another language) is not affected by other prompts' pins; with affinity
+disabled every sessionless request is scored independently.
+
 **Edge cases**:
 
 - Body `session_id` and both session headers omitted → sticky logic never applies; the request is scored normally.
@@ -137,8 +162,12 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-policy-r
 - Issue: `.plan/milestones/m3-routing-and-reliability/issues/issue-001-policy-routing-engine.md`
   (#6)
 - Acceptance: `docs/specs/features/20260717-policy-routing-engine.feature`
+- ADR: [0025-prefix-content-affinity-routing](../adr/0025-prefix-content-affinity-routing.md)
 
 ## Open Questions
+
+- Prefix pins are not persisted across gateway restarts. Persisting them is worth it only if
+  `cached_tokens` metrics show cold prefills after restarts.
 
 - How a sticky record interacts with backend health policy (#8) once the sticky backend goes
   unhealthy — whether routing should permanently reassign the session to a new sticky backend,

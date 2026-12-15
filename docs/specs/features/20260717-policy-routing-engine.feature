@@ -85,3 +85,24 @@ Feature: Policy-based routing engine
     And a session was pinned to a backend before restart
     When a fresh RoutingEngine starts against the same SQLite database
     Then later turns for that session still route to the pinned backend while it is healthy
+
+  Scenario: Sessionless requests with the same system prompt reuse one node
+    Given a request with no session id and a system prompt of at least 200 characters
+    And that model and system prompt were routed to a node before
+    When another node now scores better but the first node is within the affinity slack
+    Then the request goes to the first node
+
+  Scenario: Prefix affinity yields to a much better node
+    Given a model and system prompt pinned to a node
+    When that node scores worse than the best node by more than the affinity slack
+    Then the best node serves the request and the prompt is pinned to it
+
+  Scenario: Different languages are pinned independently
+    Given two system prompts, one per language, for the same model
+    When each is routed
+    Then each prompt keeps its own pinned node
+
+  Scenario: A session identity takes precedence over prefix affinity
+    Given a request that carries a session id
+    When the engine selects a backend
+    Then session stickiness decides and no prefix pin is recorded
