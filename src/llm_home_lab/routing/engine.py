@@ -94,9 +94,9 @@ class RoutingEngine:
                 and self._sticky_sessions_enabled
                 and session_id not in self._sticky_assignments
             ):
-                self._sticky_assignments[session_id] = winner_backend_id
                 if self._store is not None:
                     self._store.save(session_id, winner_backend_id)
+                self._sticky_assignments[session_id] = winner_backend_id
 
         return RoutingDecision(
             backend_id=winner_backend_id,
