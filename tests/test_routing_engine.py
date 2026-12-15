@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from llm_home_lab.api.models import ChatCompletionRequest, Message
@@ -218,3 +220,85 @@ def test_routing_without_a_session_id_never_applies_sticky_logic():
     decision = engine.select_backend(_request(), later_turn_candidates)
 
     assert decision.backend_id == "slow"
+
+
+def test_sticky_assignments_survive_engine_restart_with_sqlite_store(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    policy = _lower_latency_wins_policy()
+    first_engine = RoutingEngine(policy, sticky_db_path=db_path)
+    first_engine.select_backend(
+        _request(),
+        [_candidate("slow", latency_ms=200.0), _candidate("fast", latency_ms=20.0)],
+        session_id="session-1",
+    )
+    restarted_engine = RoutingEngine(policy, sticky_db_path=db_path)
+    later_turn_candidates = [
+        _candidate("slow", latency_ms=1.0),
+        _candidate("fast", latency_ms=999.0),
+    ]
+
+    decision = restarted_engine.select_backend(
+        _request(), later_turn_candidates, session_id="session-1"
+    )
+
+    assert decision.backend_id == "fast"
+    assert restarted_engine.sticky_backend_for("session-1") == "fast"
+
+
+def test_unhealthy_sticky_backend_falls_back_without_overwriting_persisted_assignment(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    policy = _lower_latency_wins_policy()
+    engine = RoutingEngine(policy, sticky_db_path=db_path)
+    engine.select_backend(
+        _request(),
+        [_candidate("slow", latency_ms=200.0), _candidate("fast", latency_ms=20.0)],
+        session_id="session-1",
+    )
+
+    fallback = engine.select_backend(
+        _request(),
+        [_candidate("slow", latency_ms=200.0)],
+        session_id="session-1",
+    )
+
+    assert fallback.backend_id == "slow"
+    restarted_engine = RoutingEngine(policy, sticky_db_path=db_path)
+    assert restarted_engine.sticky_backend_for("session-1") == "fast"
+
+
+def test_failed_sticky_save_does_not_publish_assignment(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    engine = RoutingEngine(_lower_latency_wins_policy(), sticky_db_path=db_path)
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_sticky BEFORE INSERT ON sticky_sessions "
+            "BEGIN SELECT RAISE(FAIL, 'storage unavailable'); END"
+        )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        engine.select_backend(
+            _request(), [_candidate("fast", latency_ms=20.0)], session_id="session-1"
+        )
+
+    assert engine.sticky_backend_for("session-1") is None
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("DROP TRIGGER reject_sticky")
+    engine.select_backend(_request(), [_candidate("fast", latency_ms=20.0)], session_id="session-1")
+    restarted = RoutingEngine(_lower_latency_wins_policy(), sticky_db_path=db_path)
+    assert restarted.sticky_backend_for("session-1") == "fast"
+
+
+def test_sticky_store_is_not_written_when_sticky_sessions_are_disabled(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    policy = _lower_latency_wins_policy()
+    disabled_engine = RoutingEngine(policy, sticky_sessions_enabled=False, sticky_db_path=db_path)
+
+    disabled_engine.select_backend(
+        _request(),
+        [_candidate("slow", latency_ms=200.0), _candidate("fast", latency_ms=20.0)],
+        session_id="session-1",
+    )
+
+    reloaded_engine = RoutingEngine(policy, sticky_db_path=db_path)
+    assert reloaded_engine.sticky_backend_for("session-1") is None

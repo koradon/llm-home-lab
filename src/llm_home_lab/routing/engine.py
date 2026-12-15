@@ -8,6 +8,7 @@ from llm_home_lab.routing.models import (
     RoutingDecision,
     RoutingPolicy,
 )
+from llm_home_lab.routing.store import StickySessionStore
 
 
 def _estimate_token_budget(request: ChatCompletionRequest) -> int:
@@ -41,10 +42,18 @@ def _score_candidates(
 
 
 class RoutingEngine:
-    def __init__(self, policy: RoutingPolicy, sticky_sessions_enabled: bool = True) -> None:
+    def __init__(
+        self,
+        policy: RoutingPolicy,
+        sticky_sessions_enabled: bool = True,
+        sticky_db_path: str | None = None,
+    ) -> None:
         self._policy = policy
         self._sticky_sessions_enabled = sticky_sessions_enabled
-        self._sticky_assignments: dict[str, str] = {}
+        self._store = StickySessionStore(sticky_db_path) if sticky_db_path is not None else None
+        self._sticky_assignments: dict[str, str] = (
+            self._store.load_assignments() if self._store is not None else {}
+        )
 
     def sticky_backend_for(self, session_id: str) -> str | None:
         return self._sticky_assignments.get(session_id)
@@ -85,6 +94,8 @@ class RoutingEngine:
                 and self._sticky_sessions_enabled
                 and session_id not in self._sticky_assignments
             ):
+                if self._store is not None:
+                    self._store.save(session_id, winner_backend_id)
                 self._sticky_assignments[session_id] = winner_backend_id
 
         return RoutingDecision(

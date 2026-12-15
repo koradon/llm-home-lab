@@ -7,6 +7,7 @@ from llm_home_lab.routing.models import (
     RoutingDecision,
     RoutingPolicy,
 )
+from llm_home_lab.routing.store import StickySessionStore
 
 __all__ = [
     "NoAvailableBackendError",
@@ -16,4 +17,5 @@ __all__ = [
     "RoutingDecision",
     "RoutingEngine",
     "RoutingPolicy",
+    "StickySessionStore",
 ]

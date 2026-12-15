@@ -56,6 +56,17 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   `session_id: str | None` and `task_type: str | None`, so callers can supply routing hints
   without breaking OpenAI wire compatibility (both default to `None` and are ignored by clients
   that do not set them).
+- When `request.session_id` is absent or blank, the gateway falls back to HTTP headers
+  `X-Session-Id` and then `x-session-affinity` (case-insensitive) and passes the resolved
+  identifier to `RoutingEngine.select_backend` and the scheduling queue. Body `session_id` wins
+  when both body and header are supplied. This gives OpenCode ≥ 2.x and similar clients sticky
+  routing without changing OpenAI request bodies.
+- `RoutingEngine` accepts an optional `sticky_db_path: str | None` backed by SQLite
+  (`StickySessionStore` in `src/llm_home_lab/routing/store.py`, analogous to `HostRegistryStore`).
+  When configured (default `./data/sticky_sessions.db` via
+  `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` in `main.py`), sticky assignments are persisted on first
+  assignment and reloaded on gateway restart; omitting `sticky_db_path` keeps the engine purely
+  in-memory.
 
 ## Behavior
 
@@ -94,9 +105,18 @@ policy — see Open Questions).
 **Sticky routing disabled**: with sticky routing off, repeated requests for the same
 `session_id` are scored independently every time; no sticky record is read or written.
 
+**Header session identity and precedence**: a request without `session_id` in its JSON body uses
+`X-Session-Id` (or `x-session-affinity` if `X-Session-Id` is absent) as the session identifier;
+when both body `session_id` and session headers are present, body `session_id` wins.
+
+**Sticky persistence across restarts**: when `sticky_db_path` is configured, a sticky assignment
+recorded before a gateway restart is reloaded on startup and continues routing that session to the
+same healthy backend; per-request failover when the sticky node is unhealthy does not overwrite the
+persisted assignment.
+
 **Edge cases**:
 
-- `session_id` omitted → sticky logic never applies; the request is scored normally.
+- Body `session_id` and both session headers omitted → sticky logic never applies; the request is scored normally.
 - An unrecognized `task_type` value is not an error — it simply matches no task-type rule.
 - Zero healthy candidates → `NoAvailableBackendError`, distinguishable from a backend runtime
   failure (`BackendError` and subclasses in `backends/base.py`).

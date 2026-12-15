@@ -67,3 +67,21 @@ Feature: Policy-based routing engine
     And a request with no session id
     When the engine selects a backend for that request
     Then the decision is made by policy scoring alone
+
+  Scenario: Gateway resolves session id from headers when body omits session_id
+    Given sticky routing is enabled
+    And a request has no session_id in its body but carries an X-Session-Id or x-session-affinity header
+    When the gateway routes consecutive turns for that header value
+    Then both turns land on the same healthy backend
+
+  Scenario: Body session_id takes precedence over session headers
+    Given sticky routing is enabled
+    And a request carries both a body session_id and X-Session-Id / x-session-affinity headers
+    When the gateway routes the request
+    Then the body session_id determines the sticky backend
+
+  Scenario: Sticky assignments survive a gateway restart
+    Given sticky routing is enabled with a SQLite sticky store
+    And a session was pinned to a backend before restart
+    When a fresh RoutingEngine starts against the same SQLite database
+    Then later turns for that session still route to the pinned backend while it is healthy

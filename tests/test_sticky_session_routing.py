@@ -1,0 +1,247 @@
+from datetime import UTC, datetime, timedelta
+
+from fastapi.testclient import TestClient
+from registry_test_helpers import inert_external_load_probe, new_registry_db_path
+
+from llm_home_lab.api.app import create_app
+from llm_home_lab.backends.base import BackendHealth, BackendResponse
+from llm_home_lab.health.monitor import HealthMonitor
+from llm_home_lab.observability.alerts import AlertEvaluator
+from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.registry.models import HostCapabilities, HostCapacity
+from llm_home_lab.registry.registry import HostRegistry
+from llm_home_lab.routing.engine import RoutingEngine
+from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
+from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.security.key_store import ApiKeyStore
+from llm_home_lab.security.models import ApiKey, ClientConfig
+
+AUTH_HEADERS = {"Authorization": "Bearer test-key"}
+BASE_PAYLOAD = {"model": "test-model", "messages": [{"role": "user", "content": "hi"}]}
+
+
+def _permissive_key_store() -> ApiKeyStore:
+    return ApiKeyStore(
+        [
+            ClientConfig(
+                client_id="test-client",
+                allowed_path_prefixes=["/"],
+                keys=[ApiKey(key="test-key", expires_at=None)],
+            )
+        ]
+    )
+
+
+class FakeBackend:
+    def __init__(self, backend_id: str, healthy: bool = True) -> None:
+        self.backend_id = backend_id
+        self.healthy = healthy
+
+    async def complete(self, request):
+        return BackendResponse(
+            model=request.model,
+            content=f"hi from {self.backend_id}",
+            finish_reason="stop",
+            prompt_tokens=1,
+            completion_tokens=1,
+        )
+
+    async def stream(self, request):
+        if False:
+            yield request
+
+    async def check_health(self):
+        return BackendHealth(healthy=self.healthy, detail="ok" if self.healthy else "down")
+
+
+def _build_gateway(
+    *backends: FakeBackend,
+    preferred: list[str],
+    sticky_db_path: str | None = None,
+    health_monitor: HealthMonitor | None = None,
+    health_clock=None,
+):
+    registry = HostRegistry(new_registry_db_path())
+    factories = {}
+    for backend in backends:
+        registry.register(
+            backend.backend_id,
+            HostCapabilities(
+                backend_type=backend.backend_id, context_window=8192, base_url="unused"
+            ),
+            HostCapacity(max_concurrent_requests=1000),
+            at=datetime.now(UTC),
+        )
+        factories[backend.backend_id] = (lambda b: lambda caps: b)(backend)
+
+    policy = RoutingPolicy(
+        rules=[
+            PolicyRule(
+                name="prefer-selected",
+                score_fn=lambda c, ctx: 10.0 if c.backend.backend_id == preferred[0] else 0.0,
+            )
+        ]
+    )
+    return create_app(
+        registry=registry,
+        router=RoutingEngine(policy, sticky_db_path=sticky_db_path),
+        health_monitor=health_monitor or HealthMonitor(failure_threshold=1),
+        scheduling_queue=SchedulingQueue(),
+        backend_factories=factories,
+        metrics_registry=MetricsRegistry(),
+        alert_evaluator=AlertEvaluator([]),
+        key_store=_permissive_key_store(),
+        external_load_probe=inert_external_load_probe(),
+        health_clock=health_clock,
+    )
+
+
+def test_x_session_id_header_pins_session_without_body_session_id():
+    preferred = ["node-a"]
+    app = _build_gateway(FakeBackend("node-a"), FakeBackend("node-b"), preferred=preferred)
+    client = TestClient(app, headers=AUTH_HEADERS)
+    first = client.post(
+        "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "opencode-sess-1"}
+    )
+    assert first.headers["X-Backend-Id"] == "node-a"
+    preferred[0] = "node-b"
+
+    second = client.post(
+        "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "opencode-sess-1"}
+    )
+
+    assert second.status_code == 200
+    assert second.headers["X-Backend-Id"] == "node-a"
+    unpinned = client.post("/v1/chat/completions", json=BASE_PAYLOAD)
+    assert unpinned.headers["X-Backend-Id"] == "node-b"
+
+
+def test_x_session_affinity_header_pins_session_without_body_session_id():
+    preferred = ["node-a"]
+    app = _build_gateway(FakeBackend("node-a"), FakeBackend("node-b"), preferred=preferred)
+    client = TestClient(app, headers=AUTH_HEADERS)
+    first = client.post(
+        "/v1/chat/completions",
+        json=BASE_PAYLOAD,
+        headers={"x-session-affinity": "opencode-affinity-1"},
+    )
+    assert first.headers["X-Backend-Id"] == "node-a"
+    preferred[0] = "node-b"
+
+    second = client.post(
+        "/v1/chat/completions",
+        json=BASE_PAYLOAD,
+        headers={"x-session-affinity": "opencode-affinity-1"},
+    )
+
+    assert second.status_code == 200
+    assert second.headers["X-Backend-Id"] == "node-a"
+
+
+def test_body_session_id_pins_session_without_headers():
+    preferred = ["node-a"]
+    app = _build_gateway(FakeBackend("node-a"), FakeBackend("node-b"), preferred=preferred)
+    client = TestClient(app, headers=AUTH_HEADERS)
+    payload = {**BASE_PAYLOAD, "session_id": "body-sess-1"}
+    first = client.post("/v1/chat/completions", json=payload)
+    assert first.headers["X-Backend-Id"] == "node-a"
+    preferred[0] = "node-b"
+
+    second = client.post("/v1/chat/completions", json=payload)
+
+    assert second.status_code == 200
+    assert second.headers["X-Backend-Id"] == "node-a"
+
+
+def test_body_session_id_wins_over_session_headers_when_both_are_present():
+    preferred = ["node-a"]
+    app = _build_gateway(FakeBackend("node-a"), FakeBackend("node-b"), preferred=preferred)
+    client = TestClient(app, headers=AUTH_HEADERS)
+    client.post("/v1/chat/completions", json={**BASE_PAYLOAD, "session_id": "body-sess"})
+    preferred[0] = "node-b"
+    client.post(
+        "/v1/chat/completions",
+        json=BASE_PAYLOAD,
+        headers={"X-Session-Id": "header-sess", "x-session-affinity": "header-sess"},
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={**BASE_PAYLOAD, "session_id": "body-sess"},
+        headers={"X-Session-Id": "header-sess", "x-session-affinity": "header-sess"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Backend-Id"] == "node-a"
+
+
+def test_sticky_assignment_survives_gateway_restart(tmp_path):
+    sticky_db_path = str(tmp_path / "sticky_sessions.db")
+    preferred = ["node-a"]
+    app_before = _build_gateway(
+        FakeBackend("node-a"),
+        FakeBackend("node-b"),
+        preferred=preferred,
+        sticky_db_path=sticky_db_path,
+    )
+    first = TestClient(app_before, headers=AUTH_HEADERS).post(
+        "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "restart-sess"}
+    )
+    assert first.headers["X-Backend-Id"] == "node-a"
+
+    preferred[0] = "node-b"
+    app_after = _build_gateway(
+        FakeBackend("node-a"),
+        FakeBackend("node-b"),
+        preferred=preferred,
+        sticky_db_path=sticky_db_path,
+    )
+
+    second = TestClient(app_after, headers=AUTH_HEADERS).post(
+        "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "restart-sess"}
+    )
+
+    assert second.status_code == 200
+    assert second.headers["X-Backend-Id"] == "node-a"
+
+
+def test_unhealthy_sticky_node_falls_back_and_recovers_per_failover_spec(tmp_path):
+    sticky_db_path = str(tmp_path / "sticky_sessions.db")
+    now = [datetime(2026, 12, 15, 0, 0, tzinfo=UTC)]
+    preferred = ["node-a"]
+    node_a = FakeBackend("node-a", healthy=True)
+    node_b = FakeBackend("node-b", healthy=True)
+    monitor = HealthMonitor(
+        failure_threshold=1, cooldown=timedelta(seconds=30), recovery_threshold=1
+    )
+    app = _build_gateway(
+        node_a,
+        node_b,
+        preferred=preferred,
+        sticky_db_path=sticky_db_path,
+        health_monitor=monitor,
+        health_clock=lambda: now[0],
+    )
+    client = TestClient(app, headers=AUTH_HEADERS)
+    headers = {"X-Session-Id": "failover-sess"}
+    first = client.post("/v1/chat/completions", json=BASE_PAYLOAD, headers=headers)
+    assert first.headers["X-Backend-Id"] == "node-a"
+
+    node_a.healthy = False
+    client.get("/health/ready")
+
+    fallback = client.post("/v1/chat/completions", json=BASE_PAYLOAD, headers=headers)
+
+    assert fallback.status_code == 200
+    assert fallback.headers["X-Backend-Id"] == "node-b"
+    assert app.state.router.sticky_backend_for("failover-sess") == "node-a"
+
+    preferred[0] = "node-b"
+    node_a.healthy = True
+    now[0] += timedelta(seconds=31)
+    client.get("/health/ready")
+
+    recovered = client.post("/v1/chat/completions", json=BASE_PAYLOAD, headers=headers)
+
+    assert recovered.status_code == 200
+    assert recovered.headers["X-Backend-Id"] == "node-a"

@@ -3,14 +3,17 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
+from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.main import BACKEND_FACTORIES, _load_alert_evaluator, create_default_app
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity, NodeAddress
 from llm_home_lab.registry.registry import HostRegistry
+from llm_home_lab.routing.models import RoutingCandidate
 
 
 @pytest.fixture(autouse=True)
 def _isolated_host_registry_db(monkeypatch, tmp_path):
     monkeypatch.setenv("ORCHESTRATOR_HOST_REGISTRY_DB_PATH", str(tmp_path / "host_registry.db"))
+    monkeypatch.setenv("ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", str(tmp_path / "sticky_sessions.db"))
 
 
 def test_default_app_registers_no_host_without_lmstudio_base_url(monkeypatch):
@@ -365,3 +368,19 @@ def test_pool_and_write_bounds_can_be_tuned_independently(monkeypatch, backend_t
     assert backend._client.timeout.read == 1800
     assert backend._client.timeout.pool == 3
     assert backend._client.timeout.write == 90
+
+
+def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_path):
+    sticky_db = tmp_path / "custom_sticky.db"
+    monkeypatch.setenv("ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", str(sticky_db))
+    first_app = create_default_app()
+    fake_backend = type("FakeBackend", (), {"backend_id": "node-1"})()
+    first_app.state.router.select_backend(
+        ChatCompletionRequest(model="test-model", messages=[Message(role="user", content="hi")]),
+        [RoutingCandidate(backend=fake_backend, latency_ms=1.0, context_window=8192)],
+        session_id="sess-main",
+    )
+
+    restarted_app = create_default_app()
+
+    assert restarted_app.state.router.sticky_backend_for("sess-main") == "node-1"
