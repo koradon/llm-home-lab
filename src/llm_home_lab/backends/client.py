@@ -363,12 +363,25 @@ class NodeClientBackend:
                             received_any = True
                             yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
                 return
-            except httpx.TimeoutException as exc:
+            except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # httpcore raises both before it writes a request byte, so these count as
+                # never sent. They still fail at once: another route is a later change.
                 logger.error("backend %s request timed out: %s", self.backend_id, exc)
                 raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
+            except httpx.TimeoutException as exc:
+                # A read or write timeout leaves open whether the node took the chat.
+                if received_any:
+                    logger.error("backend %s request timed out: %s", self.backend_id, exc)
+                    raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
+                logger.error(
+                    "backend %s delivery uncertain, chat not resent: %s", self.backend_id, exc
+                )
+                raise BackendDeliveryUncertainError(
+                    f"chat may have reached {self.backend_id} and timed out before the "
+                    f"first chunk: {exc or type(exc).__name__}"
+                ) from exc
             except httpx.ConnectError as exc:
-                # Only a refused connection proves that no request byte left the gateway,
-                # so only it may be sent again. A ConnectTimeout does not prove it.
+                # Only a refused connection is safe to send again at the same address.
                 last_error = exc
                 continue
             except httpx.TransportError as exc:

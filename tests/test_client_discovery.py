@@ -97,6 +97,7 @@ class FakeNodeClientServer:
         self.chat_http_error = chat_http_error
         self.drop_chat_after_first_chunk = drop_chat_after_first_chunk
         self.chat_transport_error = chat_transport_error
+        self.capabilities_http_status: int | None = None
         self.release_chats = threading.Event()
         self.user_chats_started: list[str] = []
         self.offline = False
@@ -242,6 +243,11 @@ class FakeNodeClientServer:
 
         if path == "/v1/node/capabilities":
             self.capabilities_calls += 1
+            if self.capabilities_http_status is not None:
+                return httpx.Response(
+                    self.capabilities_http_status,
+                    json={"error": {"code": "refused", "message": "refused"}},
+                )
             return httpx.Response(200, json=self._capabilities_payload())
 
         if path == "/v1/node/status":
@@ -388,6 +394,7 @@ def _make_gateway(
     node_token: str | None = NODE_TOKEN,
     api_key: str = "gw-admin-key",
     health_monitor: HealthMonitor | None = None,
+    client_backend_factory: Callable[[HostCapabilities], NodeClientBackend] | None = None,
     **app_options: Any,
 ) -> tuple[TestClient, HostRegistry]:
     db_path = str(tmp_path / "registry.db")
@@ -419,7 +426,7 @@ def _make_gateway(
         )
 
     factories: dict[str, Any] = {
-        "client": make_client_backend,
+        "client": client_backend_factory or make_client_backend,
         "llamaserver": lambda caps: static_backend or _StaticFakeBackend(["gemma-4-e4b"]),
     }
     app = create_app(
@@ -1677,7 +1684,7 @@ def test_backend_5xx_still_marks_the_node_unhealthy(tmp_path: Path) -> None:
     assert not monitor.is_healthy("mini-1", datetime.now(UTC))
 
 
-def test_lost_chat_reply_reaches_the_caller_as_delivery_uncertain_and_is_sent_once(
+def test_lost_reply_to_a_non_streaming_chat_is_502_and_the_chat_is_sent_once(
     tmp_path: Path,
 ) -> None:
     node = _hot_qwen_node("mini-1", chat_transport_error=httpx.ReadError("reply lost after POST"))
@@ -1695,7 +1702,7 @@ def test_lost_chat_reply_reaches_the_caller_as_delivery_uncertain_and_is_sent_on
     assert len(node.chat_calls) == 1
 
 
-def test_node_refusing_the_gateway_token_reports_authentication_not_unreachable(
+def test_lease_heartbeat_reports_authentication_refused_when_the_node_refuses_the_token(
     tmp_path: Path,
 ) -> None:
     node = FakeNodeClientServer(node_id="node-a")
@@ -1714,3 +1721,57 @@ def test_node_refusing_the_gateway_token_reports_authentication_not_unreachable(
 
     assert heartbeat.status_code == 200
     assert heartbeat.json()["state"] == "authentication_refused"
+
+
+def _ready_detail(client: TestClient, host_id: str) -> tuple[int, str]:
+    response = client.get("/health/ready")
+    report = next(item for item in response.json()["backends"] if item["id"] == host_id)
+    return response.status_code, report["detail"]
+
+
+def test_health_read_says_authentication_refused_when_status_answers_403(tmp_path: Path) -> None:
+    node = FakeNodeClientServer(node_id="node-a")
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node})
+
+    with client:
+        _announce(client, node.node_id, url)
+        node.token = "rotated-after-registration"
+
+        status_code, detail = _ready_detail(client, "node-a")
+
+    assert status_code == 503
+    assert detail == "client authentication refused (HTTP 403)"
+
+
+def test_health_read_keeps_unreachable_detail_for_an_offline_node(tmp_path: Path) -> None:
+    node = FakeNodeClientServer(node_id="node-a")
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node})
+
+    with client:
+        _announce(client, node.node_id, url)
+        node.offline = True
+
+        status_code, detail = _ready_detail(client, "node-a")
+
+    assert status_code == 503
+    assert detail == "client status unreachable"
+
+
+def test_capabilities_refusal_alone_marks_a_ready_node_unhealthy(tmp_path: Path) -> None:
+    node = FakeNodeClientServer(node_id="node-a")
+    url = "http://node-a.example:8081"
+    monitor = HealthMonitor(failure_threshold=1)
+    client, _ = _make_gateway(tmp_path, {url: node}, health_monitor=monitor)
+
+    with client:
+        _announce(client, node.node_id, url)
+        node.catalog_revision = "rev-0002"
+        node.capabilities_http_status = 401
+
+        status_code, detail = _ready_detail(client, "node-a")
+
+    assert status_code == 503
+    assert detail == "client authentication refused (HTTP 401)"
+    assert not monitor.is_healthy("node-a", datetime.now(UTC))

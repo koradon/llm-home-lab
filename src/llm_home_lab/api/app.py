@@ -2963,6 +2963,17 @@ def create_app(
                     return _error_response(
                         status_code, error_message, "invalid_request_error", code
                     )
+                if isinstance(pending, BackendDeliveryUncertainError) and not is_router_host:
+                    # Headers are not sent yet, so the caller gets the 502 instead of a
+                    # 200 whose stream breaks on the first read.
+                    chunks.discard_pending_error()
+                    await chunks.aclose()
+                    health_monitor.record_probe(
+                        decision.backend_id, healthy=False, at=_health_now()
+                    )
+                    if failover_in_play:
+                        metrics_registry.record_failover_outcome(False, datetime.now(UTC))
+                    raise pending
                 if is_router_host:
                     chunks.discard_pending_error()
                     await chunks.aclose()

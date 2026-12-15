@@ -24,10 +24,10 @@ Only a refused connection proves that no request byte left the gateway.
 Chosen option: **Option A, for `NodeClientBackend` chats.**
 
 - `httpx.ConnectError`: send again at the same address, up to the configured retries, then raise `BackendConnectionError`.
-- `httpx.ConnectTimeout`: not proof that nothing was sent, and not resent. It still raises `BackendTimeoutError` at once. A later change may give it another route.
-- Every other transport failure before the first chunk, including `ReadError`, `WriteError` and `RemoteProtocolError`: raise `BackendDeliveryUncertainError` and never resend. The gateway answers `502` with code `backend_delivery_uncertain`, so a caller can tell it from `503 backend_unavailable`.
-- A failure after the first chunk keeps raising `BackendConnectionError`, as before. Read timeouts keep raising `BackendTimeoutError`. A stream that ends without `[DONE]` is not resent.
-- `NodeClientBackend.get_status` and `get_capabilities` raise `NodeAuthenticationError` for HTTP 401 or 403, so a node that refuses the gateway's token no longer looks unreachable. An unreachable node still reads as `None`. The gateway health read reports `client authentication refused (HTTP n)`, and a lease heartbeat reports state `authentication_refused`.
+- `httpx.ConnectTimeout` (and `PoolTimeout`): httpcore raises it before it writes any request byte, so it counts as never sent. It is not resent at the same address: it still raises `BackendTimeoutError` at once, and a later change may give it another route.
+- Every other transport failure before the first chunk, including `ReadError`, `WriteError`, `RemoteProtocolError`, `ReadTimeout` and `WriteTimeout`: raise `BackendDeliveryUncertainError` and never resend. Streaming and non-streaming callers both get `502` with code `backend_delivery_uncertain` before any response header, so a caller can tell it from `503 backend_unavailable`. The node is also marked unhealthy, as for other backend errors.
+- A failure after the first chunk keeps raising `BackendConnectionError`, and a timeout after the first chunk keeps raising `BackendTimeoutError`. A stream that ends without `[DONE]` is not resent.
+- `NodeClientBackend.get_status` and `get_capabilities` raise `NodeAuthenticationError` for HTTP 401 or 403, so a node that refuses the gateway's token no longer looks unreachable. An unreachable node still reads as `None`. A refusal on capabilities alone, with a working status, also marks a ready node unhealthy in the gateway health read. The gateway health read reports `client authentication refused (HTTP n)`, and a lease heartbeat reports state `authentication_refused`.
 
 `MAX_RETRIES` therefore counts only refused connection attempts for client nodes. For LM Studio and llama.cpp it keeps the ADR 0003 meaning.
 

@@ -7,12 +7,23 @@ whether the node generated, so the gateway reports it and never resends.
 
 from __future__ import annotations
 
-import asyncio
-import json
+import socket
+import threading
+import time
 from collections.abc import AsyncIterator, Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from test_client_discovery import (
+    NODE_TOKEN,
+    _announce,
+    _chat,
+    _hot_qwen_node,
+    _make_gateway,
+)
 
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
@@ -21,6 +32,7 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
 )
 from llm_home_lab.backends.client import NodeAuthenticationError, NodeClientBackend
+from llm_home_lab.registry.models import HostCapabilities
 
 _GENERATION = (
     '{"choices": [{"delta": {"content": "Hello!"}, "finish_reason": null}]}',
@@ -122,9 +134,14 @@ async def test_delivery_uncertain_is_raised_by_the_streaming_path_too():
     assert counter.posts == 1
 
 
-async def test_connect_timeout_fails_at_once_without_a_resend():
+@pytest.mark.parametrize(
+    "timeout", [httpx.ConnectTimeout, httpx.PoolTimeout], ids=["connect-timeout", "pool-timeout"]
+)
+async def test_timeout_that_proves_nothing_was_sent_fails_at_once_without_a_resend(
+    timeout: type[httpx.TimeoutException],
+):
     def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectTimeout("connect timed out", request=request)
+        raise timeout("timed out before any byte was written", request=request)
 
     counter = _Counting(handler)
 
@@ -138,6 +155,44 @@ class _DropsAfterFirstChunk(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield b'data: {"choices": [{"delta": {"content": "Hi"}, "finish_reason": null}]}\n\n'
         raise httpx.ReadError("stream dropped midway")
+
+
+@pytest.mark.parametrize(
+    "timeout", [httpx.ReadTimeout, httpx.WriteTimeout], ids=["read-timeout", "write-timeout"]
+)
+async def test_read_or_write_timeout_before_the_first_chunk_is_uncertain_and_sent_once(
+    timeout: type[httpx.TimeoutException],
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise timeout("timed out after the request may have left", request=request)
+
+    counter = _Counting(handler)
+
+    with pytest.raises(BackendDeliveryUncertainError):
+        await _backend(counter, max_retries=2).complete(_request())
+
+    assert counter.posts == 1
+
+
+async def test_read_timeout_after_the_first_chunk_stays_a_plain_timeout_and_is_sent_once():
+    class _TimesOutAfterFirstChunk(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'data: {"choices": [{"delta": {"content": "Hi"}, "finish_reason": null}]}\n\n'
+            raise httpx.ReadTimeout("silent after the first chunk")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, stream=_TimesOutAfterFirstChunk(), headers={"content-type": "text/event-stream"}
+        )
+
+    counter = _Counting(handler)
+
+    with pytest.raises(BackendTimeoutError) as raised:
+        async for _ in _backend(counter).stream(_request()):
+            pass
+
+    assert not isinstance(raised.value, BackendDeliveryUncertainError)
+    assert counter.posts == 1
 
 
 async def test_stream_dropped_midway_raises_a_connection_error_and_is_not_resent():
@@ -161,27 +216,6 @@ async def test_stream_dropped_midway_raises_a_connection_error_and_is_not_resent
 async def test_stream_that_ends_without_done_is_not_resent():
     def handler(request: httpx.Request) -> httpx.Response:
         return _sse(_GENERATION[0], done=False)
-
-    counter = _Counting(handler)
-
-    result = await _backend(counter).complete(_request())
-
-    assert result.content == "Hello!"
-    assert counter.posts == 1
-
-
-async def test_long_silent_prefill_before_the_first_chunk_is_one_generation():
-    class _SilentThenAnswer(httpx.AsyncByteStream):
-        async def __aiter__(self) -> AsyncIterator[bytes]:
-            await asyncio.sleep(0.3)
-            for line in _GENERATION:
-                yield f"data: {line}\n\n".encode()
-            yield b"data: [DONE]\n\n"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, stream=_SilentThenAnswer(), headers={"content-type": "text/event-stream"}
-        )
 
     counter = _Counting(handler)
 
@@ -217,16 +251,129 @@ async def test_unreachable_node_still_reads_as_none_not_as_an_authentication_ref
     assert await backend.get_capabilities() is None
 
 
-async def test_chat_body_is_not_altered_by_the_delivery_rule():
-    seen: list[dict[str, object]] = []
+class _StandInNode:
+    """A local HTTP server that plays a node over a real socket.
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(request.content))
-        return _sse(*_GENERATION)
+    Control calls are answered by ``FakeNodeClientServer``. A chat is counted, then treated
+    according to ``chat_mode``: ``close`` accepts it and drops the connection with no reply,
+    ``silent`` accepts it and says nothing for ``delay_s``, ``slow`` waits ``delay_s`` and
+    then answers like the fake node.
+    """
 
-    counter = _Counting(handler)
+    def __init__(self, chat_mode: str, delay_s: float = 0.0) -> None:
+        self.fake = _hot_qwen_node("mini-1")
+        self.chat_mode = chat_mode
+        self.delay_s = delay_s
+        self.chat_posts = 0
+        stand_in = self
 
-    await _backend(counter).complete(_request())
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
 
-    assert seen[0]["stream"] is True
-    assert counter.posts == 1
+            def log_message(self, *args: object) -> None:
+                pass
+
+            def _serve(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                if self.command == "POST" and self.path == "/v1/chat/completions":
+                    stand_in.chat_posts += 1
+                    if stand_in.chat_mode == "close":
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.close_connection = True
+                        return
+                    time.sleep(stand_in.delay_s)
+                    if stand_in.chat_mode == "silent":
+                        self.close_connection = True
+                        return
+                request = httpx.Request(
+                    self.command,
+                    f"http://stand-in{self.path}",
+                    headers=dict(self.headers),
+                    content=body,
+                )
+                reply = stand_in.fake._handle(request)
+                payload = reply.content
+                self.send_response(reply.status_code)
+                self.send_header("Content-Type", reply.headers.get("content-type", ""))
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = do_DELETE = _serve
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> _StandInNode:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+def _gateway_to(stand_in: _StandInNode, tmp_path: Path, *, timeout: float) -> TestClient:
+    def factory(caps: HostCapabilities) -> NodeClientBackend:
+        return NodeClientBackend(
+            base_url=caps.base_url,
+            timeout=timeout,
+            bearer_token=NODE_TOKEN,
+            max_retries=2,
+            health_timeout=2.0,
+        )
+
+    gateway, _ = _make_gateway(
+        tmp_path, {stand_in.url: stand_in.fake}, client_backend_factory=factory
+    )
+    return TestClient(gateway.app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-streaming", "streaming"])
+def test_gateway_answers_502_when_the_node_accepts_a_chat_and_closes(
+    tmp_path: Path, stream: bool
+) -> None:
+    with _StandInNode("close") as node, _gateway_to(node, tmp_path, timeout=5.0) as client:
+        _announce(client, node.fake.node_id, node.url)
+
+        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream))
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert node.chat_posts == 1
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-streaming", "streaming"])
+def test_gateway_answers_502_when_the_node_is_silent_past_the_read_timeout(
+    tmp_path: Path, stream: bool
+) -> None:
+    with (
+        _StandInNode("silent", delay_s=1.0) as node,
+        _gateway_to(node, tmp_path, timeout=0.3) as client,
+    ):
+        _announce(client, node.fake.node_id, node.url)
+
+        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream))
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert node.chat_posts == 1
+
+
+def test_gateway_waits_through_a_silent_prefill_shorter_than_the_read_timeout(
+    tmp_path: Path,
+) -> None:
+    with (
+        _StandInNode("slow", delay_s=0.5) as node,
+        _gateway_to(node, tmp_path, timeout=3.0) as client,
+    ):
+        _announce(client, node.fake.node_id, node.url)
+
+        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"]
+    assert node.chat_posts == 1

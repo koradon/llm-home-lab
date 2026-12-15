@@ -30,3 +30,15 @@ Feature: Client-backed node discovery, announce, and async lease switch
     Given a backend returns a usage object without prompt_tokens or completion_tokens
     When a caller sends a streaming or non-streaming chat completion request
     Then the gateway records 0 for missing token counts and completes without error
+
+  Scenario: A chat whose reply is lost is never sent again
+    Given an announced client-backed node that accepts a chat request and closes the connection
+    When a streaming or non-streaming caller sends a chat completion request
+    Then the caller receives 502 with code backend_delivery_uncertain
+    And the node received the chat exactly once
+
+  Scenario: A node that refuses the gateway token is reported as refusing, not unreachable
+    Given an announced client-backed node that now answers 403 on status
+    When GET /health/ready runs
+    Then the node detail is "client authentication refused (HTTP 403)"
+    And a lease heartbeat for it returns state "authentication_refused"
