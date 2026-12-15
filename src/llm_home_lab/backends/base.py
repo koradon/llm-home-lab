@@ -17,6 +17,14 @@ class BackendConnectionError(BackendError):
     """The backend could not be reached."""
 
 
+class BackendDeliveryUncertainError(BackendError):
+    """A chat request may have reached the backend, and the reply was lost.
+
+    The backend may have started, or finished, a generation. The gateway never sends the
+    chat again after this error; whether to ask again is the caller's decision.
+    """
+
+
 class BackendResponseError(BackendError):
     """The backend responded with a non-2xx status."""
 

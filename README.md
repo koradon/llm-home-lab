@@ -406,6 +406,12 @@ still generating or stalled, and resending the same prompt could compound the wa
 `LMSTUDIO_MAX_RETRIES` only covers a connection failure before any output has arrived at all
 (e.g. LM Studio not running yet).
 
+Client-managed nodes follow a stricter rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
+`NODE_CLIENT_MAX_RETRIES` (default `2`) counts only refused connections, the one failure that proves
+no request byte left the gateway. Any other failure before the first chunk (a lost reply, a server
+disconnect) may mean the node is already generating, so the gateway does not send the chat again.
+It answers `502` with code `backend_delivery_uncertain` and leaves the decision to the caller.
+
 `LMSTUDIO_TIMEOUT` and `LLAMASERVER_TIMEOUT` default to **1800 seconds of read silence**,
 covering the first response bytes and later gaps. This generous ceiling permits multi-minute
 prefill and does not limit total generation duration while bytes keep arriving. Increase it for

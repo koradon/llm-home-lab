@@ -77,6 +77,7 @@ class FakeNodeClientServer:
         hold_user_chats: bool = False,
         chat_http_error: tuple[int, dict[str, Any]] | None = None,
         drop_chat_after_first_chunk: bool = False,
+        chat_transport_error: Exception | None = None,
     ) -> None:
         self.node_id = node_id
         self.token = token
@@ -95,6 +96,7 @@ class FakeNodeClientServer:
         self.hold_user_chats = hold_user_chats
         self.chat_http_error = chat_http_error
         self.drop_chat_after_first_chunk = drop_chat_after_first_chunk
+        self.chat_transport_error = chat_transport_error
         self.release_chats = threading.Event()
         self.user_chats_started: list[str] = []
         self.offline = False
@@ -315,6 +317,8 @@ class FakeNodeClientServer:
         if path == "/v1/chat/completions":
             body = json.loads(request.content.decode())
             self.chat_calls.append(body)
+            if self.chat_transport_error is not None:
+                raise self.chat_transport_error
             if not self.ready:
                 return httpx.Response(503)
             if self.reject_plain_chat and self.active_engine == "splash":
@@ -1671,3 +1675,42 @@ def test_backend_5xx_still_marks_the_node_unhealthy(tmp_path: Path) -> None:
 
     assert response.status_code >= 500
     assert not monitor.is_healthy("mini-1", datetime.now(UTC))
+
+
+def test_lost_chat_reply_reaches_the_caller_as_delivery_uncertain_and_is_sent_once(
+    tmp_path: Path,
+) -> None:
+    node = _hot_qwen_node("mini-1", chat_transport_error=httpx.ReadError("reply lost after POST"))
+    url = "http://mini-1.example:8081"
+    gateway, _ = _make_gateway(tmp_path, {url: node})
+    client = TestClient(gateway.app, raise_server_exceptions=False)
+
+    with client:
+        _announce(client, node.node_id, url)
+
+        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert len(node.chat_calls) == 1
+
+
+def test_node_refusing_the_gateway_token_reports_authentication_not_unreachable(
+    tmp_path: Path,
+) -> None:
+    node = FakeNodeClientServer(node_id="node-a")
+    spare = FakeNodeClientServer(node_id="node-b")
+    servers = {f"http://{n.node_id}.example:8081": n for n in (node, spare)}
+    gateway, _ = _make_gateway(tmp_path, servers)
+    client = TestClient(gateway.app, raise_server_exceptions=False)
+
+    with client:
+        _announce_all(client, servers)
+        lease = client.post("/v1/node-leases", json={"host_id": "node-a", "holder": "test"})
+        token = lease.json()["token"]
+        node.token = "rotated-after-registration"
+
+        heartbeat = client.post("/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: token})
+
+    assert heartbeat.status_code == 200
+    assert heartbeat.json()["state"] == "authentication_refused"

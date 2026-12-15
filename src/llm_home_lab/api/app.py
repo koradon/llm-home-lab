@@ -28,6 +28,7 @@ from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, Slo
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
     BackendConnectionError,
+    BackendDeliveryUncertainError,
     BackendError,
     BackendResponse,
     BackendResponseError,
@@ -40,6 +41,7 @@ from llm_home_lab.backends.client import (
     ClientCapabilitiesSnapshot,
     ClientModelEntry,
     ClientStatusSnapshot,
+    NodeAuthenticationError,
     NodeClientBackend,
 )
 from llm_home_lab.backends.http_stream import closing_chunks
@@ -966,7 +968,27 @@ def create_app(
             health_monitor.record_probe(host.host_id, health.healthy, now)
             return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
 
-        status: ClientStatusSnapshot | None = await get_status()
+        try:
+            status: ClientStatusSnapshot | None = await get_status()
+        except NodeAuthenticationError as exc:
+            if not _same_client(host, state):
+                return {
+                    "id": host.host_id,
+                    "healthy": False,
+                    "detail": "client registration changed",
+                }
+            state.status = None
+            state.catalog_stale = True
+            now = _health_now()
+            health_monitor.record_probe(host.host_id, False, now)
+            external_loads[host.host_id] = ExternalLoadStatus(
+                available=False, status=None, queued=None, checked_at=now
+            )
+            return {
+                "id": host.host_id,
+                "healthy": False,
+                "detail": f"client authentication refused (HTTP {exc.status_code})",
+            }
         if not _same_client(host, state):
             return {"id": host.host_id, "healthy": False, "detail": "client registration changed"}
         now = _health_now()
@@ -987,7 +1009,17 @@ def create_app(
             or state.capabilities.catalog_revision != status.catalog_revision
         )
         if needs_caps:
-            caps: ClientCapabilitiesSnapshot | None = await get_capabilities()
+            try:
+                caps: ClientCapabilitiesSnapshot | None = await get_capabilities()
+            except NodeAuthenticationError as exc:
+                if _same_client(host, state):
+                    state.catalog_stale = True
+                    health_monitor.record_probe(host.host_id, False, now)
+                return {
+                    "id": host.host_id,
+                    "healthy": False,
+                    "detail": f"client authentication refused (HTTP {exc.status_code})",
+                }
             if not _same_client(host, state):
                 return {
                     "id": host.host_id,
@@ -1823,6 +1855,12 @@ def create_app(
     async def on_backend_timeout(request: Request, exc: BackendTimeoutError) -> JSONResponse:
         return _error_response(504, str(exc), "backend_error", "backend_timeout")
 
+    @app.exception_handler(BackendDeliveryUncertainError)
+    async def on_backend_delivery_uncertain(
+        request: Request, exc: BackendDeliveryUncertainError
+    ) -> JSONResponse:
+        return _error_response(502, str(exc), "backend_error", "backend_delivery_uncertain")
+
     @app.exception_handler(BackendError)
     async def on_backend_error(request: Request, exc: BackendError) -> JSONResponse:
         return _error_response(503, str(exc), "backend_error", "backend_unavailable")
@@ -2109,7 +2147,12 @@ def create_app(
         get_status = getattr(backend, "get_status", None)
         if get_status is None:
             return _lease_body(lease, now, include_token=False, ready=True)
-        client_status: ClientStatusSnapshot | None = await get_status()
+        try:
+            client_status: ClientStatusSnapshot | None = await get_status()
+        except NodeAuthenticationError:
+            return _lease_body(
+                lease, now, include_token=False, ready=False, state="authentication_refused"
+            )
         if client_status is None:
             return _lease_body(lease, now, include_token=False, ready=False, state="unreachable")
         node_state = client_states.setdefault(host.host_id, _ClientNodeState())
