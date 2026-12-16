@@ -7,6 +7,8 @@ traffic to a node".
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from test_client_discovery import NODE_TOKEN, FakeNodeClientServer
 from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.health.monitor import HealthMonitor
+from llm_home_lab.main import create_default_app
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.models import HostCapabilities
@@ -371,3 +374,96 @@ def test_changing_the_route_does_not_rewrite_the_saved_base_url(tmp_path: Path) 
 
     assert reply.status_code == 200
     assert registry.get("node-a").capabilities.base_url == LAN
+
+
+class SlowPrefillServer(CountingServer):
+    """Answers a chat only after a long wait, as a node prefilling a large prompt does."""
+
+    async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            await asyncio.sleep(0.3)
+        return await super()._handle_async(request)
+
+
+def test_a_long_prefill_neither_switches_the_route_nor_adds_a_generation(tmp_path: Path) -> None:
+    servers = {LAN: SlowPrefillServer(), TAILNET: CountingServer()}
+    clock = Clock()
+    client, _ = _gateway(tmp_path, servers, clock)
+    _register(client, addresses=_both_addresses())
+    _poll(client)
+
+    reply = _chat(client)
+
+    assert reply.status_code == 200
+    assert servers[LAN].generations == 1
+    assert servers[TAILNET].generations == 0
+    assert _node(client)["route"]["active"] == "lan"
+
+
+def test_both_addresses_down_send_nothing_and_the_lan_recovers_when_it_answers(
+    tmp_path: Path,
+) -> None:
+    servers = _two_networks()
+    client, _ = _gateway(tmp_path, servers, Clock())
+    _register(client, addresses=_both_addresses())
+    servers[LAN].offline = True
+    servers[TAILNET].offline = True
+    _poll(client)
+
+    reply = _chat(client)
+    none_active = _node(client)["route"]["active"]
+    servers[LAN].offline = False
+    _poll(client)
+
+    assert reply.status_code >= 400
+    assert none_active is None
+    assert servers[LAN].generations == 0
+    assert servers[TAILNET].generations == 0
+    assert _node(client)["route"]["active"] == "lan"
+    assert _chat(client).status_code == 200
+
+
+def test_removing_the_tailscale_address_while_on_it_lets_the_lan_come_back(
+    tmp_path: Path,
+) -> None:
+    servers = _two_networks()
+    client, _ = _gateway(tmp_path, servers, Clock())
+    _register(client, addresses=_both_addresses())
+    servers[LAN].offline = True
+    _poll(client)
+    assert _node(client)["route"]["active"] == "tailscale"
+
+    patched = client.patch(
+        "/v1/nodes/node-a", json={"addresses": [{"url": LAN, "network_type": "lan"}]}
+    )
+    servers[LAN].offline = False
+    _poll(client)
+    _poll(client)
+
+    assert patched.status_code == 200
+    assert _node(client)["route"]["active"] == "lan"
+    assert _chat(client).status_code == 200
+    assert servers[LAN].generations == 1
+
+
+def test_disabled_flag_survives_a_gateway_restart_of_the_environment_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = str(tmp_path / "env-registry.db")
+    monkeypatch.setenv("ORCHESTRATOR_HOST_REGISTRY_DB_PATH", db)
+    monkeypatch.setenv("ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", str(tmp_path / "sticky.db"))
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", "false")
+    monkeypatch.setenv("LMSTUDIO_BASE_URL", "http://lms.local:1234")
+    create_default_app()
+    registry = HostRegistry(db)
+    saved = registry.get("http://lms.local:1234")
+    registry.register(
+        saved.host_id,
+        replace(saved.capabilities, enabled=False),
+        saved.capacity,
+        at=saved.last_seen,
+    )
+
+    create_default_app()
+
+    assert HostRegistry(db).get("http://lms.local:1234").capabilities.enabled is False

@@ -86,3 +86,26 @@ async def test_a_failure_after_the_connection_opened_is_not_a_route_fault() -> N
     failures = await _failure_of(transport)
 
     assert not any(is_route_fault(f) for f in failures)
+
+
+async def test_a_connect_timeout_after_an_attempt_that_connected_is_not_a_route_fault() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ReadError("reset after the request was sent", request=request)
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    transport = httpx.MockTransport(handler)
+    failures = []
+    for backend in (
+        LMStudioBackend(URL, timeout=5.0, transport=transport),
+        LlamaCPPServerBackend(URL, timeout=5.0, transport=transport),
+    ):
+        attempts["n"] = 0
+        with pytest.raises(BackendError) as caught:
+            await backend.complete(_request())
+        failures.append(caught.value)
+
+    assert not any(is_route_fault(f) for f in failures)

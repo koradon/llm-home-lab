@@ -151,7 +151,7 @@ class LMStudioBackend:
                 # Retrying a timeout can compound a stalled request. Keep transport
                 # phase bounds independent of prefill/read silence and fail immediately.
                 logger.error("backend %s request timed out: %s", self.backend_id, exc)
-                if isinstance(exc, httpx.ConnectTimeout):
+                if isinstance(exc, httpx.ConnectTimeout) and refused_every_time:
                     raise BackendConnectTimeoutError(
                         str(exc) or "backend connect timed out"
                     ) from exc

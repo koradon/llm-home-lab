@@ -141,6 +141,10 @@ def create_default_app() -> FastAPI:
             (host.capabilities.addresses for host in registry.hosts() if host.host_id == base_url),
             None,
         )
+        enabled = next(
+            (host.capabilities.enabled for host in registry.hosts() if host.host_id == base_url),
+            True,
+        )
         registry.register(
             base_url,
             HostCapabilities(
@@ -149,6 +153,7 @@ def create_default_app() -> FastAPI:
                 base_url=base_url,
                 position=position,
                 addresses=addresses,
+                enabled=enabled,
             ),
             HostCapacity(
                 max_concurrent_requests=int(os.environ.get("LMSTUDIO_MAX_CONCURRENT_REQUESTS", "1"))

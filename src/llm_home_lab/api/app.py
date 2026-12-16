@@ -1759,18 +1759,13 @@ def create_app(
     async def _probe_node_routes(host: HostInfo) -> None:
         """Check each address of a node, so the route can fall back and come back.
 
-        A node with one address has nothing to decide, until that address answered as another
-        node: then it is probed so it can be trusted again once it answers correctly.
+        A node with one trusted address has nothing to decide; one without a target is probed
+        so it can be trusted again once it answers correctly.
         """
         route = _route_for(host.host_id, host.capabilities)
-        legs = route.probe_targets()
-        routes_view = route.snapshot()["routes"]
-        assert isinstance(routes_view, dict)
-        single_and_trusted = len(legs) < 2 and not any(
-            leg["status"] == "wrong_node" for leg in routes_view.values()
-        )
-        if single_and_trusted:
+        if not route.needs_probe():
             return
+        legs = route.probe_targets()
 
         async def probe_leg(kind: Literal["lan", "tailscale"]) -> None:
             ticket = route.begin_probe(kind)

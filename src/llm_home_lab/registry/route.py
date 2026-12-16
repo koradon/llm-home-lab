@@ -151,6 +151,14 @@ class NodeRoute:
             return []
         return [RouteTarget(kind, leg.url) for kind, leg in self._legs.items()]
 
+    def needs_probe(self) -> bool:
+        """Two addresses always need checking; a lone one only while it has no target.
+
+        A lone address that is trusted has nothing to decide, but one that failed or answered
+        as another node must be probed or the node could never recover.
+        """
+        return self._enabled and (len(self._legs) >= 2 or self.target() is None)
+
     def begin_probe(self, kind: RouteKind) -> ProbeTicket | None:
         leg = self._legs.get(kind)
         if not self._enabled or leg is None:
@@ -247,10 +255,9 @@ class NodeRoute:
                 self._active = "lan"
             return
         if self._active == "tailscale":
-            # Tailscale failed: a LAN that has answered is the only alternative left, and
-            # waiting out the stability window would only mean no traffic at all.
-            self._active = "lan" if lan is not None and lan.status == "up" else None
-            return
+            # Tailscale failed or was removed: any usable LAN is the only alternative left,
+            # and waiting out the stability window would only mean no traffic at all.
+            self._active = None
         if lan is not None and tailscale is not None and lan_usable and tailscale_usable:
             # Both answered, but the LAN has not earned its way back yet.
             lan_must_wait = lan.status == "up" and tailscale.status == "up"
