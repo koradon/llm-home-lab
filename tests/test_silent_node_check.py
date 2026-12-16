@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+import json
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,20 @@ class VirtualTime:
         await self.settle()
 
 
+class _OutputThenHold(httpx.AsyncByteStream):
+    """A chat reply that sends one word, then keeps the connection open until released."""
+
+    def __init__(self, release: asyncio.Event) -> None:
+        self._release = release
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        word = {"choices": [{"delta": {"content": "partial"}, "finish_reason": None}]}
+        yield f"data: {json.dumps(word)}\n\n".encode()
+        await self._release.wait()
+        done = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+        yield f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode()
+
+
 class HoldingNode(FakeNodeClientServer):
     """A node that keeps a chat until released, and answers status as the test says.
 
@@ -99,6 +114,7 @@ class HoldingNode(FakeNodeClientServer):
         self.reported: int | None = None
         self.status_reads = 0
         self.release = asyncio.Event()
+        self.answers_with_output_first = False
 
     def _status_payload(self) -> dict[str, Any]:
         payload = super()._status_payload()
@@ -109,6 +125,12 @@ class HoldingNode(FakeNodeClientServer):
         path = request.url.path
         if path == "/v1/chat/completions":
             self.posts += 1
+            if self.answers_with_output_first:
+                return httpx.Response(
+                    200,
+                    stream=_OutputThenHold(self.release),
+                    headers={"content-type": "text/event-stream"},
+                )
             if self.holds:
                 self.held += 1
                 try:
@@ -149,12 +171,22 @@ class Fleet:
 
         return asyncio.ensure_future(send())
 
+    async def api(self, method: str, path: str, **body: Any) -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://t"
+        ) as client:
+            return await client.request(method, path, json=body or None)
+
     def in_flight(self) -> int:
         return sum(self.registry.get(host_id).in_flight for host_id in self.nodes)
 
 
 def _fleet(
-    tmp_path: Path, servers: dict[str, HoldingNode], *, register: dict[str, Any] | None = None
+    tmp_path: Path,
+    servers: dict[str, HoldingNode],
+    *,
+    register: dict[str, Any] | None = None,
+    announce: set[str] | None = None,
 ) -> Fleet:
     time = VirtualTime()
     registry = HostRegistry(str(tmp_path / "registry.db"))
@@ -187,6 +219,8 @@ def _fleet(
     with TestClient(app) as setup:
         if register is None:
             for url, node in servers.items():
+                if announce is not None and url not in announce:
+                    continue
                 response = setup.post(
                     "/v1/nodes/announce",
                     json={
@@ -437,6 +471,97 @@ async def test_a_caller_that_leaves_during_the_check_stops_chat_and_check(tmp_pa
     assert node_a.status_reads == reads_before
     assert (node_a.posts, node_b.posts, node_a.held) == (1, 0, 0)
     assert fleet.in_flight() == 0
+
+
+@STREAMING
+async def test_a_chat_that_already_showed_output_is_never_resent_whatever_the_status_says(
+    tmp_path: Path, stream: bool
+) -> None:
+    fleet, node_a, node_b = _pair(tmp_path)
+    node_a.answers_with_output_first = True
+    node_a.reported = 0
+
+    reply = fleet.chat(stream=stream)
+    await fleet.time.advance(120)
+
+    assert (node_a.posts, node_b.posts, reply.done()) == (1, 0, False)
+    assert node_a.status_reads <= 1
+
+    node_a.release.set()
+    response = await reply
+
+    assert response.status_code == 200
+    assert "partial" in response.text
+    assert (node_a.posts, node_b.posts) == (1, 0)
+
+
+async def test_a_node_disabled_during_a_watched_chat_is_not_read_and_not_cut_off(
+    tmp_path: Path,
+) -> None:
+    fleet, node_a, node_b = _pair(tmp_path)
+
+    reply = fleet.chat()
+    await fleet.time.advance(7)
+    assert (await fleet.api("PATCH", "/v1/nodes/node-a", enabled=False)).status_code == 200
+    node_a.reported = 0
+    reads = node_a.status_reads
+    await fleet.time.advance(120)
+
+    assert (node_a.status_reads, node_b.posts, reply.done()) == (reads, 0, False)
+
+    node_a.release.set()
+
+    assert (await reply).status_code == 200
+    assert (node_a.posts, node_b.posts) == (1, 0)
+
+
+async def test_a_node_removed_during_a_watched_chat_is_not_read_and_not_cut_off(
+    tmp_path: Path,
+) -> None:
+    fleet, node_a, node_b = _pair(tmp_path)
+
+    reply = fleet.chat()
+    await fleet.time.advance(7)
+    assert (await fleet.api("DELETE", "/v1/nodes/node-a")).status_code == 200
+    node_a.reported = 0
+    reads = node_a.status_reads
+    await fleet.time.advance(120)
+
+    assert (node_a.status_reads, node_b.posts, reply.done()) == (reads, 0, False)
+
+    node_a.release.set()
+    await reply
+
+    assert (node_a.posts, node_b.posts) == (1, 0)
+
+
+async def test_a_node_whose_address_changed_during_a_watched_chat_is_read_at_the_new_one(
+    tmp_path: Path,
+) -> None:
+    moved = HoldingNode("node-a", holds=False)
+    moved.reported = 1
+    node_a, node_b = HoldingNode("node-a"), HoldingNode("node-b", holds=False)
+    new_url = "http://node-a-moved.example:8081"
+    fleet = _fleet(
+        tmp_path,
+        {URLS["node-a"]: node_a, URLS["node-b"]: node_b, new_url: moved},
+        announce={URLS["node-a"], URLS["node-b"]},
+    )
+
+    reply = fleet.chat()
+    await fleet.time.advance(7)
+    node_a.reported = 0
+    assert (await fleet.api("PATCH", "/v1/nodes/node-a", base_url=new_url)).status_code == 200
+    await fleet.api("GET", "/health/ready")
+    old_reads = node_a.status_reads
+    await fleet.time.advance(120)
+
+    assert (node_a.status_reads, node_b.posts, reply.done()) == (old_reads, 0, False)
+    assert moved.status_reads >= 20
+
+    node_a.release.set()
+
+    assert (await reply).status_code == 200
 
 
 class _Status:

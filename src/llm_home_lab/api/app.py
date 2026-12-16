@@ -26,8 +26,14 @@ from llm_home_lab.api.lease_runtime import (
 )
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, SlotStreamingResponse
 from llm_home_lab.api.models import ChatCompletionRequest, Message
-from llm_home_lab.api.silence_check import NodeChatBook, SilenceCheck, watch_for_lost_chat
+from llm_home_lab.api.silence_check import (
+    NodeChatBook,
+    SilenceCheck,
+    StatusReadSkipped,
+    watch_for_lost_chat,
+)
 from llm_home_lab.backends.base import (
+    BackendChunk,
     BackendConnectionError,
     BackendDeliveryUncertainError,
     BackendError,
@@ -47,7 +53,7 @@ from llm_home_lab.backends.client import (
     NodeAuthenticationError,
     NodeClientBackend,
 )
-from llm_home_lab.backends.http_stream import closing_chunks
+from llm_home_lab.backends.http_stream import closing_chunks, collect_completion
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
 from llm_home_lab.backends.route_fallback import RouteFallbackBackend
 from llm_home_lab.health.monitor import HealthMonitor
@@ -1806,11 +1812,26 @@ def create_app(
             return None
 
         async def read_status() -> ClientStatusSnapshot | None:
-            # The route is decided afresh for each read, so a node that moved to its other
-            # address is read there and is not mistaken for a silent one.
-            for target in _route_for(host.host_id, host.capabilities).read_targets():
+            # Every read starts from the registry's current record and the route as the health
+            # poll last decided it, never from what this chat captured at dispatch, so an
+            # address change is followed and an operator's edit is respected.
+            try:
+                current = registry.get(host.host_id)
+            except HostNotRegisteredError:
+                raise StatusReadSkipped from None
+            route = routes.get(host.host_id)
+            targets = [] if route is None else route.read_targets()
+            if current.registration_id is not host.registration_id or (
+                not current.capabilities.enabled or not targets
+            ):
+                # A removed, replaced or disabled node gets no traffic, so there is nothing
+                # to read; the running chat is left to the read limit.
+                raise StatusReadSkipped
+            for target in targets:
                 get_status = getattr(
-                    _backend_at(host.host_id, host.capabilities, target.url), "get_status", None
+                    _backend_at(host.host_id, current.capabilities, target.url),
+                    "get_status",
+                    None,
                 )
                 if get_status is None:
                     return None
@@ -3386,12 +3407,28 @@ def create_app(
         backend_call_start = time.perf_counter()
         try:
             try:
-                call = backend.complete(
+                backend_request = (
                     request
                     if backend_model is None
                     else request.model_copy(update={"model": backend_model})
                 )
-                result = await (call if silence is None else watch_for_lost_chat(call, silence))
+                if silence is None:
+                    result = await backend.complete(backend_request)
+                else:
+                    # The adapter's own complete() hides the first chunk; collecting the
+                    # stream here shows when the first visible output arrives, which ends
+                    # the check because a chat with output is never sent again.
+                    output_seen = asyncio.Event()
+                    result = await watch_for_lost_chat(
+                        collect_completion(
+                            _noting_first_output(backend.stream(backend_request), output_seen),
+                            model=backend_request.model,
+                            backend_id=decision.backend_id,
+                            logger=api_logger,
+                        ),
+                        silence,
+                        output_seen,
+                    )
             except BackendError as exc:
                 if is_router_host and _is_loading_response_error(exc):
                     health_monitor.release_model_trial(decision.backend_id, request.model)
@@ -3557,6 +3594,17 @@ def _is_loading_response_error(exc: BackendError) -> bool:
         and exc.status_code == 503
         and "loading" in exc.body.lower()
     )
+
+
+async def _noting_first_output(
+    chunks: AsyncIterator[BackendChunk], output_seen: asyncio.Event
+) -> AsyncIterator[BackendChunk]:
+    """Pass chunks through and set ``output_seen`` at the first one a caller would see."""
+    async with closing_chunks(chunks) as inner:
+        async for chunk in inner:
+            if chunk.content or chunk.tool_calls or chunk.finish_reason is not None:
+                output_seen.set()
+            yield chunk
 
 
 async def _stream_chunks(

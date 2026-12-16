@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from llm_home_lab.backends.base import BackendDeliveryUncertainError
@@ -56,12 +56,20 @@ class NodeChatBook:
         return sum(1 for sent_at in self._sent[node_id].values() if sent_at <= cutoff)
 
 
+class StatusReadSkipped(Exception):
+    """The node cannot be asked right now: removed, replaced, disabled or without an address.
+
+    No read was made, so it says nothing about the chat: it is neither a miss nor a reset.
+    """
+
+
 @dataclass
 class SilenceCheck:
     """How one chat is checked: the node's status reader and the time sources.
 
-    ``read_status`` returns ``None`` for an unreachable node or an unusable reply, and raises
-    ``NodeAuthenticationError`` for a refusal of the gateway's credentials.
+    ``read_status`` returns ``None`` for an unreachable node or an unusable reply, raises
+    ``NodeAuthenticationError`` for a refusal of the gateway's credentials and
+    ``StatusReadSkipped`` when the node cannot be asked.
     """
 
     node_id: str
@@ -72,7 +80,6 @@ class SilenceCheck:
     interval_s: float = CHECK_INTERVAL_S
     read_timeout_s: float = READ_TIMEOUT_S
     misses_to_lose: int = MISSES_TO_LOSE
-    reads: int = field(default=0, init=False)
 
 
 async def _is_miss(check: SilenceCheck) -> bool | None:
@@ -80,7 +87,6 @@ async def _is_miss(check: SilenceCheck) -> bool | None:
     # A chat sent less than one interval ago may not be in a status the node composed before it
     # arrived, so only chats at least one interval old must show up.
     expected = check.book.sent_by(check.node_id, check.clock() - check.interval_s)
-    check.reads += 1
     read = asyncio.ensure_future(check.read_status())
     timeout = asyncio.ensure_future(check.sleep(check.read_timeout_s))
     try:
@@ -91,6 +97,8 @@ async def _is_miss(check: SilenceCheck) -> bool | None:
             status = read.result()
         except NodeAuthenticationError:
             # The node answered and refused the credentials: that says nothing about the chat.
+            return None
+        except StatusReadSkipped:
             return None
         except Exception:
             logger.exception("silence check of node=%s could not read its status", check.node_id)
@@ -104,7 +112,9 @@ async def _is_miss(check: SilenceCheck) -> bool | None:
     return status.lab_in_flight < expected
 
 
-async def watch_for_lost_chat(work: Awaitable[Any], check: SilenceCheck) -> Any:
+async def watch_for_lost_chat(
+    work: Awaitable[Any], check: SilenceCheck, output_seen: asyncio.Event | None = None
+) -> Any:
     """Await ``work`` and cancel it when the node stops showing the chat.
 
     Misses must follow one another: a read that shows the chat starts the count over, and an
@@ -112,7 +122,8 @@ async def watch_for_lost_chat(work: Awaitable[Any], check: SilenceCheck) -> Any:
     ``BackendDeliveryUncertainError`` after ``misses_to_lose`` misses, the same error a lost
     reply raises, so the gateway's second send takes over unchanged. If this coroutine is
     cancelled (the caller left), ``work`` is cancelled and awaited before the cancellation
-    continues.
+    continues. ``output_seen`` is set by ``work`` at the first visible output; from then on a
+    lost chat is no longer sent again (ADR 0029), so the check stops and only awaits ``work``.
     """
     task = asyncio.ensure_future(work)
     misses = 0
@@ -126,6 +137,8 @@ async def watch_for_lost_chat(work: Awaitable[Any], check: SilenceCheck) -> Any:
                 await asyncio.gather(tick, return_exceptions=True)
             if task.done():
                 return task.result()
+            if output_seen is not None and output_seen.is_set():
+                return await task
             verdict_task = asyncio.ensure_future(_is_miss(check))
             try:
                 await asyncio.wait({task, verdict_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -134,6 +147,8 @@ async def watch_for_lost_chat(work: Awaitable[Any], check: SilenceCheck) -> Any:
                 await asyncio.gather(verdict_task, return_exceptions=True)
             if task.done():
                 return task.result()
+            if output_seen is not None and output_seen.is_set():
+                return await task
             verdict = verdict_task.result()
             if verdict is None:
                 continue
