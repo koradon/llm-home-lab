@@ -45,4 +45,5 @@ Chosen option: **Option A, for chats to client-managed nodes.**
 
 - Supersedes the never-resend part of [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md)
 - Amends [ADR 0003](0003-lmstudio-backend-always-streams-internally.md), [ADR 0014](0014-request-lifetimes-and-finite-progress.md), [ADR 0024](0024-report-backend-request-errors-before-response-starts.md) and [ADR 0027](0027-one-route-decision-per-node.md) for client-managed nodes
+- [ADR 0014](0014-request-lifetimes-and-finite-progress.md) adds the silent-node check: a node that stops showing the chat in its status counts as a lost reply after three misses
 - [ADR 0025](0025-prefix-content-affinity-routing.md) (sticky sessions)

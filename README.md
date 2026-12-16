@@ -423,6 +423,13 @@ with code `backend_delivery_uncertain` for a lost reply, `503` or `504` otherwis
 The second send never waits for a free node or a model switch: if no node can take it, the caller gets the first failure at once. Each second send that reaches a node is logged and counted in `llm_home_lab_chat_resends_total{host_id,reason}`. The gateway sets no
 `x-should-retry` header, and LM Studio and llama.cpp nodes keep the rule above.
 
+While a chat on a client node has shown the caller nothing, the gateway also reads that node's
+`/v1/node/status` about every 5 seconds. Three misses in a row (a failed or slow read, or a
+`lab_in_flight` lower than the chats this gateway has on the node) count as a lost reply and take the
+second send above, so a node that restarted and forgot the chat is noticed in about 15 to 30 seconds. A node
+that keeps reporting the chat is waited for up to the read limit below; an authentication refusal is not a
+miss ([ADR 0014](docs/adr/0014-request-lifetimes-and-finite-progress.md)).
+
 `LMSTUDIO_TIMEOUT` and `LLAMASERVER_TIMEOUT` default to **1800 seconds of read silence**,
 covering the first response bytes and later gaps. This generous ceiling permits multi-minute
 prefill and does not limit total generation duration while bytes keep arriving. Increase it for
