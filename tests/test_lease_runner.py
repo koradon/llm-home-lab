@@ -394,7 +394,16 @@ def _run(api, clock: _Clock, lines: list[str], *, wait_s: float, **extra):
 
 
 def test_wait_retries_a_held_node_every_5_seconds_and_prints_once_per_change():
-    api = _ScriptedApi([_held(), _held(), _held("nodes:\n- host-a status=offline holder=ada")])
+    def roster(status: str, until: str) -> str:
+        return f"nodes:\n- host-a status={status} holder=ada until {until} ceiling later"
+
+    api = _ScriptedApi(
+        [
+            _held(roster("online", "10:03")),
+            _held(roster("online", "10:04")),
+            _held(roster("offline", "10:05")),
+        ]
+    )
     clock = _Clock()
     lines: list[str] = []
 
@@ -494,3 +503,35 @@ def test_the_http_client_reads_reason_and_waitable_and_sends_the_flag():
     assert verdicts == [("held", True), (None, False)]
     assert bodies[0]["allow_empty_routing"] is True
     assert "allow_empty_routing" not in bodies[1]
+
+
+class _InterruptingApi(_FakeApi):
+    def reserve(self, **kwargs: object) -> Mapping[str, object]:
+        raise KeyboardInterrupt
+
+
+def test_interrupt_during_the_reservation_request_does_not_claim_nothing_was_reserved():
+    lines: list[str] = []
+
+    code = _run(_InterruptingApi(), _Clock(), lines, wait_s=60)
+
+    assert code == 130
+    assert any("lease expires" in line for line in lines)
+    assert not any("nothing reserved" in line for line in lines)
+
+
+def test_interrupt_while_a_node_switch_is_pending_releases_the_lease():
+    class _Switching(_FakeApi):
+        def reserve(self, **kwargs: object) -> Mapping[str, object]:
+            return {**super().reserve(**kwargs), "ready": False, "state": "switching"}
+
+        def heartbeat(self, token: str) -> None:
+            raise KeyboardInterrupt
+
+    api = _Switching()
+    clock = _Clock()
+
+    code = _run(api, clock, [], wait_s=0)
+
+    assert code == 130
+    assert api.released

@@ -630,8 +630,7 @@ def _refusal(book: NodeLeaseBook, hosts, **kwargs) -> LeaseRefusedError:
     raise AssertionError("expected refusal")
 
 
-def test_each_refusal_names_why_and_only_held_and_switching_can_clear_by_waiting():
-    # Source: node-update waiting plan; held and switching clear on their own.
+def test_each_refusal_names_why_and_only_held_is_waitable():
     book = NodeLeaseBook(_settings(min_active_nodes=1))
     only = [_host("host-a")]
     both = [_host("host-a"), _host("host-b")]
@@ -651,7 +650,6 @@ def test_each_refusal_names_why_and_only_held_and_switching_can_clear_by_waiting
 
 
 def test_allow_empty_routing_takes_the_last_active_node_and_the_view_shows_it():
-    # Source: node updates run with no traffic, so the one-node minimum must not block them.
     book = NodeLeaseBook(_settings(min_active_nodes=1))
     hosts = [_host("host-a")]
 

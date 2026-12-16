@@ -72,9 +72,10 @@ class LeaseInvalidError(Exception):
     """The reservation request itself is not acceptable."""
 
 
-# Why a reservation was refused. Only the first two can clear on their own while a caller waits:
-# a held node frees up and a switch ends, whereas a routing minimum or a missing model needs
-# someone to change the fleet.
+# Why a reservation was refused. Only held and switching are waitable: the same request is
+# granted once the holder lets go or the switch ends. A routing minimum can also clear, but only
+# when another node recovers or another lease ends, which a caller cannot expect; a node that does
+# not serve the model stays that way.
 REFUSAL_ROUTING_MINIMUM = "routing_minimum"
 REFUSAL_HELD = "held"
 REFUSAL_SWITCHING = "switching"

@@ -59,6 +59,10 @@ class OrchestratorUnreachable(Exception):
     """The orchestrator could not be contacted. Exit 3."""
 
 
+class _InterruptedBetweenAttempts(Exception):
+    """Ctrl-C landed while waiting to retry, so no reservation request was in flight."""
+
+
 class LeaseLost(Exception):
     """The lease ended while the command was still running. Exit 4."""
 
@@ -240,6 +244,11 @@ def _wait_until_ready(
     return None
 
 
+def _roster_without_times(roster: str) -> tuple[str, ...]:
+    """Roster lines up to ``until``, so a holder renewing its lease is not a change."""
+    return tuple(line.split(" until ", 1)[0] for line in roster.splitlines())
+
+
 def _reserve_waiting(
     api: LeaseApi,
     *,
@@ -255,7 +264,7 @@ def _reserve_waiting(
 ) -> Mapping[str, object]:
     """Reserve, retrying refusals the gateway marks waitable until ``wait_s`` runs out."""
     deadline = monotonic() + wait_s
-    last_seen: tuple[str | None, str] | None = None
+    last_seen: tuple[str | None, tuple[str, ...]] | None = None
     while True:
         try:
             return api.reserve(
@@ -275,15 +284,17 @@ def _reserve_waiting(
                     reason=exc.reason,
                     waitable=True,
                 ) from exc
-            # The roster is everything after the first line; it changes as nodes come and go.
             first, _, roster = str(exc).partition("\n")
-            seen = (exc.reason, roster)
+            seen = (exc.reason, _roster_without_times(roster))
             if seen != last_seen:
                 log(f"llm-home-lab-run: waiting ({exc.reason}): {first}")
                 if roster:
                     log(roster)
                 last_seen = seen
-            sleep(min(WAIT_RETRY_S, remaining))
+            try:
+                sleep(min(WAIT_RETRY_S, remaining))
+            except KeyboardInterrupt:
+                raise _InterruptedBetweenAttempts from None
 
 
 def run_leased(
@@ -324,8 +335,14 @@ def run_leased(
             sleep=sleep,
             monotonic=monotonic,
         )
-    except KeyboardInterrupt:
+    except _InterruptedBetweenAttempts:
         log("llm-home-lab-run: interrupted while waiting; nothing reserved")
+        return EXIT_INTERRUPTED
+    except KeyboardInterrupt:
+        log(
+            "llm-home-lab-run: interrupted while reserving; if the gateway granted the lease "
+            "it frees the node when the lease expires"
+        )
         return EXIT_INTERRUPTED
     except ReservationRefused as exc:
         log(f"llm-home-lab-run: refused: {exc}")
@@ -342,15 +359,19 @@ def run_leased(
         f"ceiling {lease['hard_expires_at']}"
     )
     if lease.get("ready") is False:
-        wait_error = _wait_until_ready(
-            api,
-            token,
-            leased_host,
-            lease,
-            switch_timeout_s=switch_timeout_s,
-            switch_poll_s=switch_poll_s,
-            log=log,
-        )
+        try:
+            wait_error = _wait_until_ready(
+                api,
+                token,
+                leased_host,
+                lease,
+                switch_timeout_s=switch_timeout_s,
+                switch_poll_s=switch_poll_s,
+                log=log,
+            )
+        except KeyboardInterrupt:
+            _release(api, token, leased_host, log)
+            return EXIT_INTERRUPTED
         if wait_error is not None:
             if wait_error != EXIT_LOST:
                 _release(api, token, leased_host, log)

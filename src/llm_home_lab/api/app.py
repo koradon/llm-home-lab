@@ -52,6 +52,7 @@ from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
     LEASE_HEADER,
+    REFUSAL_SWITCHING,
     LeaseEndedError,
     LeaseInvalidError,
     LeaseNotFoundError,
@@ -2264,7 +2265,7 @@ def create_app(
         hosts = await _reservable_hosts(payload.model)
         if payload.host_id is not None and _client_switch_held(payload.host_id):
             raise LeaseRefusedError(
-                f"{payload.host_id} is serving an automatic model switch", reason="switching"
+                f"{payload.host_id} is serving an automatic model switch", reason=REFUSAL_SWITCHING
             )
         now = _lease_now()
         ceiling = None if payload.ceiling_s is None else timedelta(seconds=payload.ceiling_s)

@@ -34,7 +34,8 @@ command. The TUI shows the holder and the hard ceiling.
   gateway already uses. A model the leased node does not serve is rejected rather than sent to
   another node.
 - If no node can be reserved without leaving fewer than the configured minimum of healthy,
-  unleased nodes in routing, the reservation fails at once. The body lists every node, its
+  unleased nodes in routing, the reservation fails at once, unless the request sets
+  `allow_empty_routing` for a named node (a node update, which runs with no traffic). The body lists every node, its
   status, the holder or `holder=free`, and for a hold the lease expiry and the hard ceiling.
 - Default lease length is 3 minutes. The wrapper renews it every 60 seconds. Default hard
   ceiling is 3 hours. A reservation may set `ceiling_s` up to the server maximum, which defaults
@@ -53,7 +54,7 @@ unleased node when `model` is omitted). An explicit `host_id` may name an offlin
 selection does not.
 
 Success is `201` and includes `token`, `host_id`, `holder`, `expires_at`, `hard_expires_at`,
-and `expiring_soon`. The token is not repeated on `GET /v1/nodes`.
+`expiring_soon` and `allow_empty_routing`. The token is not repeated on `GET /v1/nodes`.
 
 `expires_at` is one ttl after the lease is recorded, capped by the hard ceiling. The clock is
 read after model discovery, immediately before the reservation is stored, so a slow discovery
@@ -78,7 +79,7 @@ token. A host with no live lease is `404`. This is the human override. It still 
 key allowed on `/v1/node-leases`, like every other lease route.
 
 `GET /v1/nodes` adds `lease` on each node: `null`, or `holder`, `expires_at`,
-`hard_expires_at`, and `expiring_soon`. `expiring_soon` is true when the sooner of the two
+`hard_expires_at`, `expiring_soon` and `allow_empty_routing`. `expiring_soon` is true when the sooner of the two
 timestamps is within 60 seconds. The response never includes the token.
 
 A key whose `allowed_path_prefixes` is only `/v1/chat/completions` can send a leased completion
@@ -149,7 +150,11 @@ uv run llm-home-lab-run --model google/gemma-4-e4b -- python check.py
 
 Flags: `--base-url` / `ORCHESTRATOR_BASE_URL`, `--api-key` / `ORCHESTRATOR_API_KEY`,
 `--holder` / `LLM_HOME_LAB_HOLDER` (default `pid-<pid>`), `--node`, `--model`,
-`--ceiling-seconds`, `--heartbeat-seconds` (default 60). The command follows `--`.
+`--ceiling-seconds`, `--heartbeat-seconds` (default 60), `--wait SECONDS` (default 0) and
+`--allow-empty-routing` (needs `--node`; for node updates, never for agents). With `--wait`, a
+refusal whose `error.waitable` is true is retried every 5 seconds until the lease is granted or
+the deadline passes, and one line is printed when the reason or a node's status or holder
+changes. The command follows `--`.
 
 On reserve, stderr prints
 `llm-home-lab-run: reserved <host> holder=<holder> until <expires_at> ceiling <hard_expires_at>`.
@@ -186,9 +191,10 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | command's own code | the command ran to completion, including failure |
-| 2 | reservation refused, missing command, or argparse usage. The command did not start. Stderr starts with `llm-home-lab-run: refused:` for a refusal. |
+| 2 | reservation refused (also when the `--wait` deadline passes), missing command, or argparse usage. The command did not start. Stderr starts with `llm-home-lab-run: refused:` for a refusal. |
 | 3 | orchestrator unreachable, or another error that is not a refusal, before the command starts |
 | 4 | the lease ended or was rejected while the command was running. The command is terminated, then the lease is released. |
+| 130 | Ctrl-C before the command started: while waiting nothing is reserved; during a switch the lease is released |
 | 127 | the command could not be started. The lease is still released. |
 
 Release runs on success, failure, a lost lease, and interrupt. A command interrupted with
@@ -221,7 +227,7 @@ A colour export of all five states is in
 | `ORCHESTRATOR_LEASE_TTL_S` | `180` | short lease, renewed by heartbeat |
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | hard ceiling when the reservation omits `ceiling_s` |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | longest `ceiling_s` a reservation may request. Must be >= the default ceiling. |
-| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | healthy unleased nodes that must remain in ordinary routing |
+| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | healthy unleased nodes that must remain in ordinary routing. A lease with `allow_empty_routing` skips it |
 
 ## Acceptance scenarios (BDD)
 
