@@ -33,7 +33,7 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - `llm-home-lab-run` accepts `--switch-timeout-s` (default `1200`) and polls heartbeat with progress logging until `ready: true`, releasing the lease cleanly on switch error or timeout.
 5. **Chat delivery** ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
    - A chat to a client node is sent again, at the same address, only after a refused connection (`ConnectError`). A connect timeout counts as never sent but fails at once.
-   - Any other failure before the first chunk (read error, write error, server disconnect, read or write timeout) is never resent. Streaming and non-streaming callers both get `502` with code `backend_delivery_uncertain` before any response header.
+   - Any other failure before the first visible output, meaning the first chunk with content, a tool call or a finish reason (read error, write error, server disconnect, read or write timeout) is never resent. Streaming and non-streaming callers both get `502` with code `backend_delivery_uncertain` before any response header.
 6. **Safe `usage` token accounting**:
    - Both streaming (`_stream_chunks`) and non-streaming (`collect_completion`) safely default missing or null `prompt_tokens` / `completion_tokens` to `0`.
 

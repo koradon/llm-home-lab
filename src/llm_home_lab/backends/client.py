@@ -351,8 +351,15 @@ class NodeClientBackend:
 
                         if choices:
                             choice = choices[0]
-                            received_any = True
                             delta = choice.get("delta") or {}
+                            # A role-only or reasoning-only delta shows no output to the
+                            # caller, so a drop after it still leaves the reply unseen.
+                            if (
+                                delta.get("content")
+                                or delta.get("tool_calls")
+                                or choice.get("finish_reason") is not None
+                            ):
+                                received_any = True
                             yield BackendChunk(
                                 content=delta.get("content") or "",
                                 finish_reason=choice.get("finish_reason"),
@@ -360,7 +367,6 @@ class NodeClientBackend:
                                 tool_calls=delta.get("tool_calls"),
                             )
                         elif chunk_usage is not None:
-                            received_any = True
                             yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
                 return
             except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:

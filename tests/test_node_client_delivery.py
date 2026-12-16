@@ -1,16 +1,19 @@
 """Delivery guarantees of ``NodeClientBackend`` chats (GitHub issue 137, change 1).
 
 A chat is sent again only when the connection was refused, which proves that no request
-byte left the gateway. Every other failure before the first chunk leaves it unknown
-whether the node generated, so the gateway reports it and never resends.
+byte left the gateway. A connect or pool timeout counts as never sent too, but still fails
+at once. Every other failure before the first visible output leaves it unknown whether the
+node generated, so the gateway reports it and never resends.
 """
 
 from __future__ import annotations
 
+import json
 import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -32,7 +35,9 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
 )
 from llm_home_lab.backends.client import NodeAuthenticationError, NodeClientBackend
+from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.registry.models import HostCapabilities
+from llm_home_lab.registry.registry import HostRegistry
 
 _GENERATION = (
     '{"choices": [{"delta": {"content": "Hello!"}, "finish_reason": null}]}',
@@ -51,15 +56,17 @@ def _sse(*lines: str, done: bool = True) -> httpx.Response:
 
 
 class _Counting:
-    """Counts requests that reach the transport, per path."""
+    """Counts chat POSTs that reach the transport and records the URL of each."""
 
     def __init__(self, handler: Callable[[httpx.Request], httpx.Response]) -> None:
         self.posts = 0
+        self.urls: list[str] = []
         self._handler = handler
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/chat/completions":
             self.posts += 1
+            self.urls.append(str(request.url))
         return self._handler(request)
 
 
@@ -83,7 +90,7 @@ async def test_refused_connection_is_resent_at_the_same_address_until_it_connect
     result = await _backend(counter).complete(_request())
 
     assert result.content == "Hello!"
-    assert counter.posts == 3
+    assert counter.urls == ["http://node.example:8081/v1/chat/completions"] * 3
 
 
 async def test_connection_refused_on_every_attempt_raises_a_connection_error():
@@ -147,6 +154,38 @@ async def test_timeout_that_proves_nothing_was_sent_fails_at_once_without_a_rese
 
     with pytest.raises(BackendTimeoutError):
         await _backend(counter, max_retries=2).complete(_request())
+
+    assert counter.posts == 1
+
+
+class _DropsAfter(httpx.AsyncByteStream):
+    def __init__(self, delta: dict[str, object]) -> None:
+        self._delta = delta
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        payload = {"choices": [{"delta": self._delta, "finish_reason": None}]}
+        yield f"data: {json.dumps(payload)}\n\n".encode()
+        raise httpx.ReadError("node dropped while thinking")
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [{"role": "assistant"}, {"role": "assistant", "content": ""}, {"reasoning_content": "hmm"}],
+    ids=["role-only", "empty-content", "reasoning-only"],
+)
+async def test_drop_after_a_chunk_with_no_visible_output_is_uncertain_and_sent_once(
+    delta: dict[str, object],
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, stream=_DropsAfter(delta), headers={"content-type": "text/event-stream"}
+        )
+
+    counter = _Counting(handler)
+
+    with pytest.raises(BackendDeliveryUncertainError):
+        async for _ in _backend(counter).stream(_request()):
+            pass
 
     assert counter.posts == 1
 
@@ -316,7 +355,9 @@ class _StandInNode:
         self._thread.join(timeout=5)
 
 
-def _gateway_to(stand_in: _StandInNode, tmp_path: Path, *, timeout: float) -> TestClient:
+def _gateway_to(
+    stand_in: _StandInNode, tmp_path: Path, *, timeout: float
+) -> tuple[TestClient, HostRegistry, HealthMonitor]:
     def factory(caps: HostCapabilities) -> NodeClientBackend:
         return NodeClientBackend(
             base_url=caps.base_url,
@@ -326,53 +367,70 @@ def _gateway_to(stand_in: _StandInNode, tmp_path: Path, *, timeout: float) -> Te
             health_timeout=2.0,
         )
 
-    gateway, _ = _make_gateway(
-        tmp_path, {stand_in.url: stand_in.fake}, client_backend_factory=factory
+    monitor = HealthMonitor(failure_threshold=1)
+    gateway, registry = _make_gateway(
+        tmp_path,
+        {stand_in.url: stand_in.fake},
+        client_backend_factory=factory,
+        health_monitor=monitor,
     )
-    return TestClient(gateway.app, raise_server_exceptions=False)
+    return TestClient(gateway.app, raise_server_exceptions=False), registry, monitor
+
+
+def _assert_slot_freed_and_node_unhealthy(
+    registry: HostRegistry, monitor: HealthMonitor, host_id: str
+) -> None:
+    assert registry.get(host_id).in_flight == 0
+    assert not monitor.is_healthy(host_id, datetime.now(UTC))
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["non-streaming", "streaming"])
 def test_gateway_answers_502_when_the_node_accepts_a_chat_and_closes(
     tmp_path: Path, stream: bool
 ) -> None:
-    with _StandInNode("close") as node, _gateway_to(node, tmp_path, timeout=5.0) as client:
-        _announce(client, node.fake.node_id, node.url)
+    with _StandInNode("close") as node:
+        client, registry, monitor = _gateway_to(node, tmp_path, timeout=5.0)
+        with client:
+            _announce(client, node.fake.node_id, node.url)
 
-        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream))
+            response = client.post(
+                "/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream)
+            )
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
     assert node.chat_posts == 1
+    _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["non-streaming", "streaming"])
 def test_gateway_answers_502_when_the_node_is_silent_past_the_read_timeout(
     tmp_path: Path, stream: bool
 ) -> None:
-    with (
-        _StandInNode("silent", delay_s=1.0) as node,
-        _gateway_to(node, tmp_path, timeout=0.3) as client,
-    ):
-        _announce(client, node.fake.node_id, node.url)
+    with _StandInNode("silent", delay_s=1.0) as node:
+        client, registry, monitor = _gateway_to(node, tmp_path, timeout=0.3)
+        with client:
+            _announce(client, node.fake.node_id, node.url)
 
-        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream))
+            response = client.post(
+                "/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream)
+            )
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
     assert node.chat_posts == 1
+    _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)
 
 
 def test_gateway_waits_through_a_silent_prefill_shorter_than_the_read_timeout(
     tmp_path: Path,
 ) -> None:
-    with (
-        _StandInNode("slow", delay_s=0.5) as node,
-        _gateway_to(node, tmp_path, timeout=3.0) as client,
-    ):
-        _announce(client, node.fake.node_id, node.url)
+    with _StandInNode("slow", delay_s=0.5) as node:
+        client, _, _ = _gateway_to(node, tmp_path, timeout=3.0)
+        with client:
+            _announce(client, node.fake.node_id, node.url)
 
-        response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
+            response = client.post("/v1/chat/completions", json=_chat("qwen4-35b-a3b"))
 
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"]

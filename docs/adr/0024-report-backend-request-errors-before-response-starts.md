@@ -4,6 +4,8 @@
 
 accepted
 
+Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): for client-managed nodes a lost reply or a read or write timeout before the first visible output is `502 backend_delivery_uncertain` before any header, and is not resent.
+
 ## Context and Problem Statement
 
 A streaming chat completion can be rejected by the node before it produces any tokens. Splash answered HTTP 400 with `error.code` `context_length_exceeded` when a prompt was larger than its maximum input. The gateway had already started an HTTP 200 SSE response, then raised `BackendResponseError` from the stream. ASGI turned that into `RuntimeError: Caught handled exception, but response already started`. The caller saw a dropped stream and retried the same prompt.
