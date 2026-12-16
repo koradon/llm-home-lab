@@ -391,13 +391,17 @@ def test_a_long_prefill_keeps_its_lan_connection_while_the_route_moves_to_tailsc
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         chat = pool.submit(_chat, client)
-        deadline = time.monotonic() + 5
-        while not servers[LAN].user_chats_started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        servers[LAN].probes_fail = True
-        _poll(client)
-        route_during_prefill = _node(client)["route"]["active"]
-        servers[LAN].release_chats.set()
+        try:
+            deadline = time.monotonic() + 5
+            while not servers[LAN].user_chats_started and time.monotonic() < deadline:
+                time.sleep(0.01)
+            servers[LAN].probes_fail = True
+            _poll(client)
+            route_during_prefill = _node(client)["route"]["active"]
+        finally:
+            # The fake node releases a held chat only through this event, so a failure above
+            # must still set it or the pool would wait on the chat forever.
+            servers[LAN].release_chats.set()
         reply = chat.result(timeout=10)
 
     assert route_during_prefill == "tailscale"
