@@ -115,7 +115,12 @@ ours (a chained switch or a renewal), so the status is judged as well:
   either, the lease is kept and the response has `ready: false` and `state:
   "switch_unconfirmed"`. The next heartbeat that reads the status judges it the same way: a
   taken switch confirms the lease, anything else ends it with `409` `lease_refused` and
-  releases a holder that is still ours. The node's holder TTL is the last recovery.
+  releases a holder that is still ours. The node's holder TTL is the last recovery. A node that
+  reports `releasing` (returning to its default under this holder name) did not take the switch.
+  Once that return runs, the node reports `draining` or `switching` as it does for a switch, and
+  its status does not name the target model; a lost reply then reads as taken, and
+  `llm-home-lab-run` waits until its switch timeout. This needs a holder name reused while its
+  earlier lease is still being released, and a lost reply.
 - Renewing (heartbeat): a renewal whose reply was lost counts as renewed only when the node's
   `holder_expires_at` moved; otherwise it is logged as not renewed and stays due. The heartbeat
   takes the node's status lock once, from the lease check to the renewal, so a release or a
