@@ -83,21 +83,36 @@ key allowed on `/v1/node-leases`, like every other lease route.
 On a client-managed node the lease also owns the node's reservation holder. The gateway never
 sends a node switch or release again while it cannot tell whether the node already acted on it.
 A refused connection, a connect timeout and a pool timeout are definite failures (nothing was
-sent). Any other failure of the request, such as a read timeout, a reset, or a `200`/`202` with
-an unreadable body, is a lost reply. After a lost reply the gateway reads the node status and
-holder over the node's current route (which may differ from the route the request used) before
-it decides anything:
+sent); the gateway reports the fault to the node's route and, when the route changes, tries
+once on the new route. Any other failure of the request, such as a read timeout or a reset, is
+a lost reply, as is a `200`/`202` answer to a *switch* with an unreadable body (an unreadable
+body on a `202` *release* is treated as released). After a lost reply the gateway reads the
+node status and holder over the node's current route (which may differ from the route the
+request used; a refused status read there is retried once on the new route) before it decides
+anything. The holder alone does not settle a switch whose holder was already ours (a chained
+switch or a renewal), so the status is judged as well:
 
-- Reserving (`POST /v1/node-leases`): if the holder is the lease holder, the switch was taken
-  and the lease continues with that status. If the holder is anyone else, the node did not take
-  it: the lease is dropped and the reservation is refused (`409`). If the status cannot be read
+- Reserving (`POST /v1/node-leases`): if the holder is the lease holder and the node is ready
+  on the requested model, or is switching, the switch was taken and the lease continues with
+  that status. If the holder is anyone else, or ours with the requested model not loaded or
+  loading, the node did not take it: the lease is dropped, the node's holder is released when
+  it is still ours, and the reservation is refused (`409`). If the status cannot be read
   either, the lease is kept and the response has `ready: false` and `state:
   "switch_unconfirmed"`. The next heartbeat reads the holder: ours confirms the lease, anything
   else ends it with `409` `lease_refused`. The node's holder TTL is the last recovery.
+- Renewing (heartbeat): a renewal whose reply was lost counts as renewed only when the node's
+  `holder_expires_at` moved; otherwise it is logged as not renewed and stays due. The heartbeat
+  takes the node's status lock once, from the lease check to the renewal, so a release or a
+  poll cannot land between them.
 - Releasing: if the holder is gone or is someone else's, the release counts as done. If it is
-  still ours, one further release is sent as a new decision. A second lost reply, an unreadable
-  status or a still-held reservation after that is reported as `failed`; no third release is
+  still ours, one further release is sent as a new decision. After a second lost reply the
+  status is read again: a holder that is gone or someone else's counts as `released`. An
+  unreadable status, or a holder still ours, is reported as `failed`; no third release is
   sent.
+
+`llm-home-lab-run` waits longer than the gateway's node request limit for reserve, heartbeat
+and release (120 s, 60 s and 180 s), so it does not give up while the gateway is still
+recovering and leave a lease nobody owns.
 
 `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` keep their `status` field
 (`released`, `force_released`: the gateway lease is gone) and add `node_release`, an object
@@ -107,7 +122,7 @@ with `outcome` and, unless it is `released`, a `detail`:
 | --- | --- |
 | `released` | The node confirmed it, or its status shows the holder gone after a lost reply. |
 | `skipped` | No release was sent: the node is disabled, has no verified route, or is no longer registered. The node may still hold the reservation until its holder TTL. |
-| `failed` | A release was sent and the node may still hold the reservation: it refused, the reply was lost and the status could not settle it, or the holder was still ours after the one further release. |
+| `failed` | The node may still hold the reservation: the release was refused, failed before it reached the node, or its reply was lost and the status could not settle it, or the holder was still ours after the one further release. |
 | `not_applicable` | The host has no reservation holder (not a client-managed node). |
 
 A skipped or failed node release is never reported as `released`. Callers that ignore the

@@ -39,11 +39,13 @@ def is_route_fault(exc: BaseException) -> bool:
 
 
 class BackendDeliveryUncertainError(BackendError):
-    """A chat request may have reached the backend, and the reply was lost.
+    """A request may have reached the backend, and the reply was lost.
 
-    The backend may have started, or finished, a generation. The backend adapter never sends
-    the chat again itself; the gateway sends it once more while the caller has seen nothing
-    (ADR 0029, see ``resend_reason``).
+    For a chat, the backend may have started, or finished, a generation. The backend adapter
+    never sends the chat again itself; the gateway sends it once more while the caller has seen
+    nothing (ADR 0029, see ``resend_reason``). For a node switch or release, the node may have
+    acted on it, and the gateway never sends the switch or release again: it reads the node's
+    status first.
     """
 
 

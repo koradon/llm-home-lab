@@ -9,6 +9,7 @@ node did, or did not, act on the request.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.models import LEASE_HEADER_NAME
-from llm_home_lab.leases.runner import run_leased
+from llm_home_lab.leases.runner import OrchestratorLeaseApi, run_leased
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.models import HostCapabilities
@@ -52,6 +53,7 @@ STATUS = "/v1/node/status"
 class _Loss:
     remaining: int
     accepted: bool
+    skip: int = 0
 
 
 class LossyNode(FakeNodeClientServer):
@@ -65,9 +67,21 @@ class LossyNode(FakeNodeClientServer):
         # Who holds the reservation when a lost request was not accepted.
         self.takeover: str | None = None
         self.on_loss: Callable[[], None] | None = None
+        self.holder_ttl_s = 180
+        self._renewals = 0
+        # The node acts on a switch and then never answers, until the gateway gives up.
+        self.stall_switch_reply = False
+        # How long a lost reply takes to time out at the gateway (its node request limit).
+        self.loss_delay_s = 0.0
 
-    def lose_reply(self, path: str, *, accepted: bool, times: int = 1) -> None:
-        self.lose[path] = _Loss(times, accepted)
+    def lose_reply(self, path: str, *, accepted: bool, times: int = 1, after: int = 0) -> None:
+        """Lose the reply to the next ``times`` requests, once ``after`` of them went through."""
+        self.lose[path] = _Loss(times, accepted, after)
+
+    def _capabilities_payload(self) -> dict[str, Any]:
+        payload = super()._capabilities_payload()
+        payload["policy"]["default_holder_ttl_s"] = self.holder_ttl_s
+        return payload
 
     def count(self, path: str) -> int:
         return self.posts.count(path)
@@ -76,18 +90,40 @@ class LossyNode(FakeNodeClientServer):
         path = request.url.path
         self.posts.append(path)
         loss = self.lose.get(path)
+        if loss is not None and loss.skip > 0:
+            loss.skip -= 1
+            loss = None
         if loss is not None and loss.remaining > 0:
             loss.remaining -= 1
             if loss.accepted:
-                super()._handle(request)
+                self._process(request)
             elif self.takeover is not None:
                 self.holder = self.takeover
             if self.on_loss is not None:
                 self.on_loss()
             raise httpx.ReadTimeout("reply lost", request=request)
         if path == STATUS and self.status_unreadable:
-            raise httpx.ConnectError("status unreadable", request=request)
-        return super()._handle(request)
+            # Connected but never answered: the address stays the route, the status unread.
+            raise httpx.ReadTimeout("status unreadable", request=request)
+        return self._process(request)
+
+    async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        loss = self.lose.get(request.url.path)
+        if self.loss_delay_s and loss is not None and not loss.skip and loss.remaining:
+            await asyncio.sleep(self.loss_delay_s)
+        reply = await super()._handle_async(request)
+        if self.stall_switch_reply and request.url.path == SWITCH:
+            await asyncio.sleep(3600)
+        return reply
+
+    def _process(self, request: httpx.Request) -> httpx.Response:
+        reply = super()._handle(request)
+        if request.url.path == SWITCH and self.holder is not None:
+            # A processed switch moves the holder's expiry, as the real node's does; the base
+            # fake would report the same expiry for every renewal.
+            self._renewals += 1
+            self.holder_expires_at = f"2026-12-09T19:{5 + self._renewals:02d}:00Z"
+        return reply
 
 
 class Network:
@@ -97,11 +133,14 @@ class Network:
         self.node = node
         self.up = True
         self.requests: list[str] = []
+        # Every request sent to this address, including those a down network refused.
+        self.attempts: list[str] = []
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
+        self.attempts.append(request.url.path)
         if not self.up:
             raise httpx.ConnectError("network is down", request=request)
         self.requests.append(request.url.path)
@@ -122,8 +161,8 @@ class GatedBackend(NodeClientBackend):
     gate: asyncio.Event | None = None
     held = False
 
-    async def get_status(self) -> Any:
-        status = await super().get_status()
+    async def fetch_status(self) -> Any:
+        status = await super().fetch_status()
         gate = GatedBackend.gate
         if gate is not None and not GatedBackend.held:
             GatedBackend.held = True
@@ -256,7 +295,7 @@ def test_lost_switch_reply_on_a_switch_the_node_did_not_take_refuses_and_frees_t
     assert again.status_code == 201
 
 
-def test_a_refused_connection_on_the_switch_is_a_definite_refusal_with_no_status_read(
+def test_a_refused_connection_on_the_switch_is_a_definite_refusal_tried_once_per_route(
     fleet: Fleet,
 ) -> None:
     fleet.node.offline = True
@@ -265,7 +304,7 @@ def test_a_refused_connection_on_the_switch_is_a_definite_refusal_with_no_status
     reply = fleet.lease()
 
     assert reply.status_code == 409
-    assert fleet.node.posts[before:] == [SWITCH]
+    assert fleet.node.posts[before:] == [SWITCH, SWITCH]
 
 
 def test_lost_switch_reply_with_an_unreadable_status_keeps_the_lease_until_a_read_decides(
@@ -307,22 +346,21 @@ def test_an_unconfirmed_lease_ends_when_the_status_shows_the_node_never_took_it(
     assert fleet.node.count(RELEASE) == 0
 
 
-def test_a_lost_switch_reply_is_resolved_over_the_route_in_force_when_the_status_is_read(
+def test_a_lost_switch_reply_is_resolved_over_tailscale_when_the_lan_dies_after_the_loss(
     fleet: Fleet,
 ) -> None:
     fleet.node.lose_reply(SWITCH, accepted=True)
     fleet.node.on_loss = lambda: setattr(fleet.lan, "up", False)
 
     created = fleet.lease()
-    switches_after_create = fleet.node.count(SWITCH)
-    fleet.poll()
-    heartbeat = fleet.heartbeat(created.json()["token"])
 
-    assert created.json()["state"] == "switch_unconfirmed"
-    assert switches_after_create == 1
+    assert created.status_code == 201
+    assert created.json()["ready"] is True
+    assert fleet.node.count(SWITCH) == 1
+    assert fleet.lan.requests.count(SWITCH) == 1
+    assert fleet.tailnet.requests.count(SWITCH) == 0
+    assert STATUS in fleet.tailnet.requests
     assert fleet.node_view()["route"]["active"] == "tailscale"
-    assert heartbeat.json()["ready"] is True
-    assert fleet.tailnet.requests.index(STATUS) < fleet.tailnet.requests.index(SWITCH)
 
 
 def test_release_after_the_route_changed_goes_over_the_new_route_once(fleet: Fleet) -> None:
@@ -336,7 +374,7 @@ def test_release_after_the_route_changed_goes_over_the_new_route_once(fleet: Fle
     assert released.json()["node_release"] == {"outcome": "released"}
     assert fleet.node.count(RELEASE) == 1
     assert fleet.tailnet.requests.count(RELEASE) == 1
-    assert fleet.lan.requests.count(RELEASE) == 0
+    assert fleet.lan.attempts.count(RELEASE) == 0
     assert fleet.node.holder is None
 
 
@@ -450,6 +488,19 @@ def test_a_release_on_a_node_that_is_now_disabled_is_reported_skipped(
     assert fleet.node.holder == "test"
 
 
+def test_a_release_on_a_node_deregistered_meanwhile_is_reported_skipped(fleet: Fleet) -> None:
+    token = fleet.lease().json()["token"]
+    fleet.client.delete("/v1/nodes/node-a")
+    before = len(fleet.node.posts)
+
+    reply = fleet.release(token)
+
+    assert reply.status_code == 200
+    assert reply.json()["node_release"]["outcome"] == "skipped"
+    assert "no longer registered" in reply.json()["node_release"]["detail"]
+    assert len(fleet.node.posts) == before
+
+
 def test_a_release_on_a_node_with_no_route_is_reported_skipped(fleet: Fleet) -> None:
     token = fleet.lease().json()["token"]
     fleet.lan.up = False
@@ -507,45 +558,57 @@ def test_a_release_on_a_static_node_has_nothing_to_release(tmp_path: Path) -> No
     assert reply.json() == {"status": "released", "node_release": {"outcome": "not_applicable"}}
 
 
-def test_the_runner_prints_a_skipped_node_release_instead_of_released(fleet: Fleet) -> None:
-    class _Api:
-        def __init__(self, client: TestClient) -> None:
-            self.client = client
+class _ForwardToGateway(httpx.BaseTransport):
+    """Carries the runner's real HTTP requests to the in-process gateway."""
 
-        def reserve(self, **kwargs: Any) -> dict[str, Any]:
-            reply = self.client.post(
-                "/v1/node-leases", json={"holder": kwargs["holder"], "host_id": kwargs["host_id"]}
-            )
-            assert reply.status_code == 201
-            return reply.json()  # type: ignore[no-any-return]
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+        self.timeouts: dict[tuple[str, str], dict[str, float | None]] = {}
 
-        def heartbeat(self, token: str) -> None:
-            return None
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.timeouts[(request.method, request.url.path)] = dict(request.extensions["timeout"])
+        reply = self.client.request(
+            request.method,
+            request.url.path,
+            headers=dict(request.headers),
+            content=request.content,
+        )
+        return httpx.Response(reply.status_code, json=reply.json())
 
-        def release(self, token: str) -> Any:
-            self.client.patch("/v1/nodes/node-a", json={"enabled": False})
-            reply = self.client.delete("/v1/node-leases", headers={LEASE_HEADER_NAME: token})
-            return reply.json()["node_release"]
 
-    class _Proc:
-        def __init__(self, command: list[str], env: dict[str, str]) -> None:
-            pass
+class _Proc:
+    def __init__(self, command: list[str], env: dict[str, str], on_wait: Callable[[], None]):
+        self.on_wait = on_wait
 
-        def wait(self, timeout: float | None = None) -> int:
-            return 0
+    def wait(self, timeout: float | None = None) -> int:
+        self.on_wait()
+        return 0
 
+
+def _run_wrapper(fleet: Fleet, on_wait: Callable[[], None]) -> tuple[int, list[str]]:
+    transport = _ForwardToGateway(fleet.client)
+    api = OrchestratorLeaseApi("http://orch:8080", None, transport=transport)
     lines: list[str] = []
 
     code = run_leased(
         ["true"],
-        _Api(fleet.client),
+        api,
         base_url="http://orch:8080",
         holder="ada",
         host_id="node-a",
         model=None,
         ceiling_s=None,
-        popen=_Proc,  # type: ignore[arg-type]
+        popen=lambda command, env: _Proc(command, env, on_wait),  # type: ignore[arg-type,return-value]
         stderr=lines.append,
+    )
+
+    api.close()
+    return code, lines
+
+
+def test_the_runner_prints_a_skipped_node_release_instead_of_released(fleet: Fleet) -> None:
+    code, lines = _run_wrapper(
+        fleet, lambda: fleet.client.patch("/v1/nodes/node-a", json={"enabled": False})
     )
 
     assert code == 0
@@ -554,6 +617,122 @@ def test_the_runner_prints_a_skipped_node_release_instead_of_released(fleet: Fle
         "lease released, node release skipped on node-a" in line and "disabled" in line
         for line in lines
     )
+
+
+def test_the_runner_prints_a_failed_node_release_the_gateway_reports(fleet: Fleet) -> None:
+    fleet.node.lose_reply(RELEASE, accepted=False, times=5)
+
+    code, lines = _run_wrapper(fleet, lambda: None)
+
+    assert code == 0
+    assert any("node release failed on node-a" in line for line in lines)
+
+
+def test_the_runner_prints_released_when_the_node_release_was_confirmed(fleet: Fleet) -> None:
+    fleet.node.lose_reply(RELEASE, accepted=True)
+
+    code, lines = _run_wrapper(fleet, lambda: None)
+
+    assert code == 0
+    assert "llm-home-lab-run: released node-a" in lines
+
+
+def test_the_runner_waits_longer_than_the_gateways_node_request_limit(fleet: Fleet) -> None:
+    """A recovery sends and reads several times at the node limit (10 s) each."""
+    transport = _ForwardToGateway(fleet.client)
+    api = OrchestratorLeaseApi("http://orch:8080", None, transport=transport)
+
+    lease = api.reserve(holder="ada", host_id="node-a", model=None, ceiling_s=None)
+    api.heartbeat(str(lease["token"]))
+    api.release(str(lease["token"]))
+    api.close()
+
+    node_limit_s = 10.0
+    assert set(transport.timeouts) == {
+        ("POST", "/v1/node-leases"),
+        ("POST", "/v1/node-leases/heartbeat"),
+        ("DELETE", "/v1/node-leases"),
+    }
+    for timeouts in transport.timeouts.values():
+        assert timeouts["read"] > 3 * node_limit_s  # type: ignore[operator]
+
+
+def test_the_wrapper_over_real_http_waits_for_a_slow_recovery_and_leaves_no_lease(
+    tmp_path: Path,
+) -> None:
+    """Real gateway socket and runner client; each lost node reply takes a node limit to end.
+
+    Time is scaled down: a lost reply takes 1.5 s here instead of the 10 s node limit, so a
+    wrapper whose timeout matched the gateway's node limit would give up the same way.
+    """
+    import socket
+
+    import uvicorn
+
+    node = LossyNode(node_id="node-a")
+    spare = LossyNode(node_id="node-b")
+    node.lose_reply(SWITCH, accepted=True)
+    node.lose_reply(RELEASE, accepted=True)
+    node.loss_delay_s = 1.5
+    networks = {LAN: Network(node), SPARE: Network(spare)}
+    app, _ = _app(tmp_path, networks, Clock())
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    assert _wait_until(lambda: server.started)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        httpx.post(
+            f"{base}/v1/nodes/register",
+            json={
+                "host_id": "node-a",
+                "backend_type": "client",
+                "context_window": 4096,
+                "base_url": LAN,
+                "max_concurrent_requests": 2,
+                "discovery": "client",
+            },
+        )
+        httpx.post(
+            f"{base}/v1/nodes/register",
+            json={
+                "host_id": "node-b",
+                "backend_type": "client",
+                "context_window": 4096,
+                "base_url": SPARE,
+                "max_concurrent_requests": 2,
+                "discovery": "client",
+            },
+        )
+        httpx.get(f"{base}/health/ready")
+        api = OrchestratorLeaseApi(base, None)
+        lines: list[str] = []
+
+        code = run_leased(
+            ["true"],
+            api,
+            base_url=base,
+            holder="ada",
+            host_id="node-a",
+            model=None,
+            ceiling_s=None,
+            stderr=lines.append,
+        )
+
+        api.close()
+        again = httpx.post(f"{base}/v1/node-leases", json={"host_id": "node-a", "holder": "next"})
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+    assert code == 0, lines
+    assert "llm-home-lab-run: released node-a" in lines
+    assert node.count(RELEASE) == 1
+    assert node.holder == "next"
+    assert again.status_code == 201
 
 
 def _wait_until(predicate: Any, *, seconds: float = 5.0) -> bool:
@@ -653,6 +832,243 @@ def test_automatic_switch_lost_reply_with_an_unreadable_status_leaves_the_holder
     assert node.holder is not None
 
 
+def _chained_lease(fleet: Fleet) -> httpx.Response:
+    return fleet.client.post(
+        "/v1/node-leases",
+        json={"host_id": "node-a", "holder": "test", "model": "qwen4-35b-a3b"},
+    )
+
+
+def test_lost_reply_on_a_chained_switch_the_node_never_took_frees_the_holder_it_still_has(
+    fleet: Fleet,
+) -> None:
+    """The holder is already ours, so 'holder ours' alone does not show the model switched."""
+    fleet.node.holder = "test"
+    fleet.node.lose_reply(SWITCH, accepted=False)
+
+    reply = _chained_lease(fleet)
+
+    assert reply.status_code == 409
+    assert fleet.node.count(SWITCH) == 1
+    assert fleet.node.count(RELEASE) == 1
+    assert fleet.node.holder is None
+    assert fleet.node.active_model == "gemma-4-e4b"
+
+
+def test_lost_reply_on_a_chained_switch_the_node_took_keeps_the_lease_and_sends_no_release(
+    fleet: Fleet,
+) -> None:
+    fleet.node.holder = "test"
+    fleet.node.lose_reply(SWITCH, accepted=True)
+
+    reply = _chained_lease(fleet)
+
+    assert reply.status_code == 201
+    assert reply.json()["ready"] is True
+    assert fleet.node.active_model == "qwen4-35b-a3b"
+    assert fleet.node.count(SWITCH) == 1
+    assert fleet.node.count(RELEASE) == 0
+
+
+def _renewal_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "renewal" in r.getMessage()]
+
+
+def test_a_heartbeat_renewal_whose_reply_was_lost_and_never_landed_is_not_called_renewed(
+    fleet: Fleet, caplog: pytest.LogCaptureFixture
+) -> None:
+    token = fleet.lease().json()["token"]
+    expiry_before = fleet.node.holder_expires_at
+    fleet.node.lose_reply(SWITCH, accepted=False)
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"):
+        beat = fleet.heartbeat(token)
+
+    assert beat.status_code == 200
+    assert fleet.node.count(SWITCH) == 2
+    assert fleet.node.holder_expires_at == expiry_before
+    assert any("not taken" in line for line in _renewal_warnings(caplog))
+
+
+def test_a_heartbeat_renewal_whose_reply_was_lost_after_it_landed_is_confirmed_by_the_expiry(
+    fleet: Fleet, caplog: pytest.LogCaptureFixture
+) -> None:
+    token = fleet.lease().json()["token"]
+    expiry_before = fleet.node.holder_expires_at
+    fleet.node.lose_reply(SWITCH, accepted=True)
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"):
+        beat = fleet.heartbeat(token)
+
+    assert beat.status_code == 200
+    assert fleet.node.count(SWITCH) == 2
+    assert fleet.node.holder_expires_at != expiry_before
+    assert _renewal_warnings(caplog) == []
+
+
+def test_a_lost_heartbeat_renewal_with_the_holder_gone_to_someone_else_is_not_called_renewed(
+    fleet: Fleet, caplog: pytest.LogCaptureFixture
+) -> None:
+    token = fleet.lease().json()["token"]
+    fleet.node.lose_reply(SWITCH, accepted=False)
+    fleet.node.takeover = "another-user"
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"):
+        beat = fleet.heartbeat(token)
+
+    assert beat.status_code == 200
+    assert fleet.node.count(SWITCH) == 2
+    assert fleet.node.holder == "another-user"
+    assert any("not taken" in line for line in _renewal_warnings(caplog))
+
+
+def test_the_lan_dying_after_a_lost_release_reply_is_read_over_tailscale_not_resent(
+    fleet: Fleet,
+) -> None:
+    token = fleet.lease().json()["token"]
+    fleet.node.lose_reply(RELEASE, accepted=True)
+    fleet.node.on_loss = lambda: setattr(fleet.lan, "up", False)
+
+    released = fleet.release(token)
+
+    assert released.json()["node_release"]["outcome"] == "released"
+    assert fleet.node.count(RELEASE) == 1
+    assert fleet.tailnet.requests.count(STATUS) >= 1
+    assert fleet.tailnet.requests.count(RELEASE) == 0
+    assert fleet.node.holder is None
+
+
+def test_a_release_sent_after_the_lan_died_unseen_goes_over_tailscale(fleet: Fleet) -> None:
+    token = fleet.lease().json()["token"]
+    fleet.lan.up = False
+
+    released = fleet.release(token)
+
+    assert released.json()["node_release"] == {"outcome": "released"}
+    assert fleet.tailnet.requests.count(RELEASE) == 1
+    assert fleet.lan.requests.count(RELEASE) == 0
+    assert fleet.node.holder is None
+
+
+def test_a_switch_sent_after_the_lan_died_unseen_goes_over_tailscale_once(fleet: Fleet) -> None:
+    fleet.lan.up = False
+
+    created = fleet.lease()
+
+    assert created.status_code == 201
+    assert fleet.tailnet.requests.count(SWITCH) == 1
+    assert fleet.lan.requests.count(SWITCH) == 0
+    assert fleet.node.holder == "test"
+
+
+def test_a_heartbeat_after_the_lan_died_unseen_reads_and_renews_over_tailscale(
+    fleet: Fleet,
+) -> None:
+    token = fleet.lease().json()["token"]
+    fleet.lan.up = False
+
+    beat = fleet.heartbeat(token)
+
+    assert beat.json()["ready"] is True
+    assert fleet.tailnet.requests.count(STATUS) >= 1
+    assert fleet.tailnet.requests.count(SWITCH) == 1
+
+
+def test_a_cancelled_switch_the_node_accepted_is_released_once_the_status_shows_it_ours(
+    tmp_path: Path,
+) -> None:
+    node = LossyNode()
+    node.stall_switch_reply = True
+    client = _auto_gateway(tmp_path, node, dwell_s=60)
+
+    with client:
+        _announce(client, node.node_id, "http://node-a.example:8081")
+        reply = client.post("/v1/chat/completions", json=_chat())
+        released = _wait_until(lambda: node.count(RELEASE) == 1)
+
+    assert reply.status_code == 503
+    assert released
+    assert node.count(SWITCH) == 1
+    assert node.count(RELEASE) == 1
+    assert node.holder is None
+    after_switch = node.posts[node.posts.index(SWITCH) + 1 :]
+    assert after_switch.index(STATUS) < after_switch.index(RELEASE)
+
+
+def test_an_automatic_release_the_gateway_cannot_send_is_logged_as_skipped(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    node = LossyNode()
+    url = "http://node-a.example:8081"
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=1.5,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"), client:
+        _announce(client, node.node_id, url)
+        reply = client.post("/v1/chat/completions", json=_chat())
+        client.patch(f"/v1/nodes/{node.node_id}", json={"enabled": False})
+        logged = _wait_until(
+            lambda: any(
+                "automatic holder release" in r.getMessage() and "skipped" in r.getMessage()
+                for r in caplog.records
+            ),
+            seconds=8,
+        )
+
+    assert reply.status_code == 200
+    assert logged
+    assert node.count(RELEASE) == 0
+
+
+def test_an_automatic_renewal_whose_reply_was_lost_and_never_landed_is_sent_again_as_new(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    node = LossyNode()
+    node.holder_ttl_s = 2
+    node.lose_reply(SWITCH, accepted=False, after=1)
+    url = "http://node-a.example:8081"
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=6,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"), client:
+        _announce(client, node.node_id, url)
+        client.post("/v1/chat/completions", json=_chat())
+        renewed_again = _wait_until(lambda: node.count(SWITCH) >= 3, seconds=8)
+
+    assert renewed_again
+    assert any("not taken" in line for line in _renewal_warnings(caplog))
+
+
+async def _register_pair(gateway: httpx.AsyncClient) -> None:
+    for host_id, url in (("node-a", LAN), ("node-b", SPARE)):
+        await gateway.post(
+            "/v1/nodes/register",
+            json={
+                "host_id": host_id,
+                "backend_type": "client",
+                "context_window": 4096,
+                "base_url": url,
+                "max_concurrent_requests": 2,
+                "discovery": "client",
+            },
+        )
+    await gateway.get("/health/ready")
+
+
 async def test_lease_endpoints_write_client_status_only_under_the_status_lock(
     tmp_path: Path,
 ) -> None:
@@ -664,19 +1080,7 @@ async def test_lease_endpoints_write_client_status_only_under_the_status_lock(
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as gateway:
-        for host_id, url in (("node-a", LAN), ("node-b", SPARE)):
-            await gateway.post(
-                "/v1/nodes/register",
-                json={
-                    "host_id": host_id,
-                    "backend_type": "client",
-                    "context_window": 4096,
-                    "base_url": url,
-                    "max_concurrent_requests": 2,
-                    "discovery": "client",
-                },
-            )
-        await gateway.get("/health/ready")
+        await _register_pair(gateway)
 
         async def holder() -> str | None:
             nodes = (await gateway.get("/v1/nodes")).json()["nodes"]
@@ -718,3 +1122,70 @@ async def test_lease_endpoints_write_client_status_only_under_the_status_lock(
         assert beat.status_code == 200
         assert await holder() == "another-user"
     GatedBackend.gate = None
+
+
+async def test_a_release_cannot_land_between_a_heartbeats_read_and_its_renewal(
+    tmp_path: Path,
+) -> None:
+    """The heartbeat holds the lock from its read to its renewal, so the release waits for both."""
+    node = LossyNode(node_id="node-a")
+    spare = LossyNode(node_id="node-b")
+    networks = {LAN: Network(node), SPARE: Network(spare)}
+    app, _ = _app(tmp_path, networks, Clock(), GatedBackend)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as gateway:
+        await _register_pair(gateway)
+        created = await gateway.post("/v1/node-leases", json={"host_id": "node-a", "holder": "t"})
+        token = created.json()["token"]
+        headers = {LEASE_HEADER_NAME: token}
+
+        GatedBackend.gate, GatedBackend.held = asyncio.Event(), False
+        heartbeat = asyncio.create_task(gateway.post("/v1/node-leases/heartbeat", headers=headers))
+        while not GatedBackend.held:
+            await asyncio.sleep(0.01)
+        release = asyncio.create_task(gateway.delete("/v1/node-leases", headers=headers))
+        await asyncio.sleep(0.2)
+        GatedBackend.gate.set()
+        beat = await heartbeat
+        released = await release
+
+    GatedBackend.gate = None
+    assert beat.status_code == 200
+    assert released.json()["node_release"]["outcome"] == "released"
+    assert node.posts[-2:] == [SWITCH, RELEASE]
+    assert node.holder is None
+
+
+async def test_a_heartbeats_older_read_never_overwrites_a_newer_poll(tmp_path: Path) -> None:
+    """A poll that starts while a heartbeat holds its read waits, so its newer read wins."""
+    node = LossyNode(node_id="node-a")
+    spare = LossyNode(node_id="node-b")
+    networks = {LAN: Network(node), SPARE: Network(spare)}
+    app, _ = _app(tmp_path, networks, Clock(), GatedBackend)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as gateway:
+        await _register_pair(gateway)
+        created = await gateway.post("/v1/node-leases", json={"host_id": "node-a", "holder": "t"})
+        # Another holder keeps the heartbeat from renewing, whose reply would carry a new read.
+        node.holder = "another-user"
+        GatedBackend.gate, GatedBackend.held = asyncio.Event(), False
+        heartbeat = asyncio.create_task(
+            gateway.post(
+                "/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: created.json()["token"]}
+            )
+        )
+        while not GatedBackend.held:
+            await asyncio.sleep(0.01)
+        node.swap_used_mb = 4096
+        poll = asyncio.create_task(gateway.get("/health/ready"))
+        await asyncio.sleep(0.2)
+        GatedBackend.gate.set()
+        await heartbeat
+        await poll
+        nodes = (await gateway.get("/v1/nodes")).json()["nodes"]
+
+    GatedBackend.gate = None
+    seen = next(n for n in nodes if n["host_id"] == "node-a")["client_state"]
+    assert seen["swap_used_mb"] == 4096
