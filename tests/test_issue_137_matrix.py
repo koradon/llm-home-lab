@@ -6,8 +6,9 @@ auth refusal, concurrent probes, long prefill, lost reply after POST, SSE drop. 
 show exactly one generation per request."
 
 Each case builds its own gateway and sends chats; the counters of both networks are summed.
-A chat whose reply is lost may be sent to another node once more (the approved retry plan), so
-that case allows one extra run; every other case must show exactly one run per request.
+A chat whose reply is lost may be sent once more, to another node first or to the same node
+when it is the only one (ADR 0029), so that case allows one extra run; every other case must
+show exactly one run per request.
 """
 
 from __future__ import annotations
@@ -257,7 +258,6 @@ def test_lost_reply_after_the_post_runs_the_chat_at_most_once_more(
 
     _chat(client, stream=stream)
 
-    assert servers[LAN].generations == 1
     assert 1 <= _runs(servers) <= MAX_RUNS_AFTER_A_LOST_REPLY
 
 
