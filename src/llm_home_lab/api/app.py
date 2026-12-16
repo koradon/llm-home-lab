@@ -662,9 +662,9 @@ def create_app(
     router_models: dict[str, list[RouterModelState]] = {}
     router_models_available: set[str] = set()
     client_states: dict[str, _ClientNodeState] = {}
-    # Leases whose node switch reply was lost and could not be confirmed yet; a heartbeat
-    # reads the holder and either confirms the switch or ends the lease.
-    unconfirmed_leases: set[str] = set()
+    # Leases whose node switch reply was lost while the status was unreadable, with that
+    # switch's engine and model; a heartbeat judges its next read against them.
+    unconfirmed_leases: dict[str, tuple[str, str]] = {}
     automatic_tasks: set[asyncio.Task[None]] = set()
     automatic_holder = f"gateway-autoswap-{uuid.uuid4().hex}"
 
@@ -794,10 +794,11 @@ def create_app(
     ) -> _NodeCallResult:
         """Run one control-plane request on the route in force now.
 
-        A failure that proves no byte was sent (refused connection, connect timeout) is
-        reported to the route, and the request goes once to the new target when there is
-        one, as every other request to the node does. Any other failure propagates.
-        Raises ``HostNotRegisteredError`` and ``NodeUnroutableError`` without sending.
+        For a switch, a release and the status read that settles a lost reply. A failure that
+        proves no byte was sent (refused connection, connect timeout) is reported to the
+        route, and the request goes once to the new target when there is one, as a chat's
+        fallback does. Any other failure propagates. Raises ``HostNotRegisteredError`` and
+        ``NodeUnroutableError`` without sending.
         """
         host = registry.get(host_id)
         backend, target = _backend_and_target(host_id, host.capabilities)
@@ -1097,17 +1098,16 @@ def create_app(
                                 host.host_id,
                             )
                             break
-                        if renewal.verdict != "taken":
-                            # Not shown to have landed: leave the renewal due, so the next
-                            # pass sends a new one after reading again.
+                        if renewal.verdict == "taken":
+                            renew_at = time.monotonic() + ttl_s / 2
+                        else:
+                            # Not shown to have landed, so the renewal stays due. The sync
+                            # below reads the node first; an unreadable status sends nothing.
                             health_logger.warning(
                                 "automatic renewal reply lost on %s; renewal %s",
                                 host.host_id,
                                 "not confirmed" if renewal.verdict == "unknown" else "not taken",
                             )
-                            await asyncio.sleep(min(poll_s, ttl_s / 4))
-                            continue
-                    renew_at = time.monotonic() + ttl_s / 2
                 await asyncio.sleep(min(poll_s, ttl_s / 4))
                 if _same_client(host, state):
                     await _sync_client_host(registry.get(host.host_id))
@@ -2557,6 +2557,30 @@ def create_app(
                 return state.status.active_engine, state.status.active_model
         return None
 
+    async def _refuse_untaken_switch(
+        lease: NodeLease, state: _ClientNodeState, status: ClientStatusSnapshot, now: datetime
+    ) -> LeaseRefusedError:
+        """End a lease whose switch the node did not take; the caller holds the status lock.
+
+        A holder that still carries this lease's name (an earlier lease of the same holder)
+        would block the node until its TTL, so it is released and the outcome is reported.
+        """
+        lease_book.release(lease.token, now)
+        message = f"node switch on {lease.host_id} was not taken"
+        if status.holder == lease.holder:
+            outcome = await _release_node_holder(lease.host_id, state, lease.holder, force=False)
+            if outcome.outcome != "released":
+                health_logger.warning(
+                    "client holder release %s on %s: %s",
+                    outcome.outcome,
+                    lease.host_id,
+                    outcome.detail,
+                )
+            message += f"; node release {outcome.outcome}"
+            if outcome.detail:
+                message += f": {outcome.detail}"
+        return LeaseRefusedError(message)
+
     @app.post("/v1/node-leases", status_code=201)
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
         hosts = await _reservable_hosts(payload.model)
@@ -2611,7 +2635,14 @@ def create_app(
             if outcome.verdict == "unknown":
                 # The node may hold the reservation, so the lease stays until a status read
                 # says otherwise. The switch is never sent again from here.
-                unconfirmed_leases.add(lease.token)
+                # Entries of leases that ended unconfirmed, with no heartbeat or release, go
+                # here, so the map holds only live leases.
+                for token in list(unconfirmed_leases):
+                    try:
+                        lease_book.require(token, now)
+                    except (LeaseEndedError, LeaseNotHeldError):
+                        del unconfirmed_leases[token]
+                unconfirmed_leases[lease.token] = (engine, model_id)
                 health_logger.warning(
                     "node switch reply lost on %s and status unreadable; lease kept",
                     host.host_id,
@@ -2620,15 +2651,8 @@ def create_app(
                     lease, now, include_token=True, ready=False, state="switch_unconfirmed"
                 )
             if outcome.verdict == "not_taken":
-                lease_book.release(lease.token, now)
                 assert outcome.status is not None
-                if outcome.status.holder == lease.holder:
-                    # The name was already the node's holder (an earlier lease of the same
-                    # holder); without the new model it only blocks the node until its TTL.
-                    await _release_node_holder(host.host_id, node_state, lease.holder, force=False)
-                raise LeaseRefusedError(
-                    f"node switch reply lost on {host.host_id} and the node did not take it"
-                )
+                raise await _refuse_untaken_switch(lease, node_state, outcome.status, now)
             assert outcome.status is not None
             client_status = outcome.status
         health_monitor.record_probe(host.host_id, client_status.ready, _health_now())
@@ -2682,14 +2706,18 @@ def create_app(
                     lease, now, include_token=False, ready=False, state="unreachable"
                 )
             _record_client_status(node_state, client_status)
-            if lease.token in unconfirmed_leases:
-                unconfirmed_leases.discard(lease.token)
-                if client_status.holder != lease.holder:
-                    lease_book.release(lease.token, now)
-                    raise LeaseRefusedError(
-                        f"node switch on {host.host_id} was never taken: the node's holder is "
-                        "not this lease's"
-                    )
+            unconfirmed = unconfirmed_leases.pop(lease.token, None)
+            if unconfirmed is not None:
+                engine, model = unconfirmed
+                verdict = _judge_switch(
+                    client_status,
+                    engine=engine,
+                    model=model,
+                    holder=lease.holder,
+                    expires_before=None,
+                )
+                if verdict != "taken":
+                    raise await _refuse_untaken_switch(lease, node_state, client_status, now)
             target = _resolve_client_switch_target(host, lease.requested_model)
             target_model = target[1] if target is not None else lease.requested_model
             is_ready = client_status.ready and (
@@ -2750,8 +2778,6 @@ def create_app(
             return NodeReleaseOutcome("skipped", "node is no longer registered")
         if not _is_client_host(host):
             return NodeReleaseOutcome("not_applicable")
-        if not host.capabilities.enabled:
-            return NodeReleaseOutcome("skipped", "node is disabled")
         state = client_states.setdefault(host_id, _ClientNodeState())
         async with state.status_lock:
             outcome = await _release_node_holder(host_id, state, holder, force=force)
@@ -2764,7 +2790,7 @@ def create_app(
     @app.delete("/v1/node-leases")
     async def release_node_lease(http_request: Request) -> dict[str, object]:
         lease = lease_book.release(http_request.headers.get(LEASE_HEADER, ""), _lease_now())
-        unconfirmed_leases.discard(lease.token)
+        unconfirmed_leases.pop(lease.token, None)
         outcome = await _release_client_holder(lease.host_id, lease.holder, force=False)
         return {"status": "released", "node_release": outcome.to_dict()}
 
@@ -2773,7 +2799,7 @@ def create_app(
         payload: NodeLeaseForceReleaseRequest,
     ) -> dict[str, object]:
         lease = lease_book.force_release(payload.host_id, _lease_now())
-        unconfirmed_leases.discard(lease.token)
+        unconfirmed_leases.pop(lease.token, None)
         outcome = await _release_client_holder(lease.host_id, lease.holder, force=True)
         return {"status": "force_released", "node_release": outcome.to_dict()}
 

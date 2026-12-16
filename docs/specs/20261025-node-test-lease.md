@@ -83,23 +83,26 @@ key allowed on `/v1/node-leases`, like every other lease route.
 On a client-managed node the lease also owns the node's reservation holder. The gateway never
 sends a node switch or release again while it cannot tell whether the node already acted on it.
 A refused connection, a connect timeout and a pool timeout are definite failures (nothing was
-sent); the gateway reports the fault to the node's route and, when the route changes, tries
-once on the new route. Any other failure of the request, such as a read timeout or a reset, is
-a lost reply, as is a `200`/`202` answer to a *switch* with an unreadable body (an unreadable
-body on a `202` *release* is treated as released). After a lost reply the gateway reads the
-node status and holder over the node's current route (which may differ from the route the
-request used; a refused status read there is retried once on the new route) before it decides
-anything. The holder alone does not settle a switch whose holder was already ours (a chained
+sent). A refused connection or a connect timeout is also reported to the node's route, and when
+the route changes the request is tried once on the new route; a pool timeout is this gateway's
+own limit and never changes the route. Any other failure of the request, such as a read timeout
+or a reset, is a lost reply, as is a `200`/`202` answer to a *switch* with an unreadable body
+(an unreadable body on a `202` *release* is treated as released). After a lost reply the
+gateway reads the node status and holder over the node's current route (which may differ from
+the route the request used; a refused status read there is retried once on the new route)
+before it decides anything. The holder alone does not settle a switch whose holder was already ours (a chained
 switch or a renewal), so the status is judged as well:
 
 - Reserving (`POST /v1/node-leases`): if the holder is the lease holder and the node is ready
   on the requested model, or is switching, the switch was taken and the lease continues with
   that status. If the holder is anyone else, or ours with the requested model not loaded or
   loading, the node did not take it: the lease is dropped, the node's holder is released when
-  it is still ours, and the reservation is refused (`409`). If the status cannot be read
+  it is still ours, and the reservation is refused (`409`); the refusal's message names that
+  release's outcome, and a skipped or failed one is logged. If the status cannot be read
   either, the lease is kept and the response has `ready: false` and `state:
-  "switch_unconfirmed"`. The next heartbeat reads the holder: ours confirms the lease, anything
-  else ends it with `409` `lease_refused`. The node's holder TTL is the last recovery.
+  "switch_unconfirmed"`. The next heartbeat that reads the status judges it the same way: a
+  taken switch confirms the lease, anything else ends it with `409` `lease_refused` and
+  releases a holder that is still ours. The node's holder TTL is the last recovery.
 - Renewing (heartbeat): a renewal whose reply was lost counts as renewed only when the node's
   `holder_expires_at` moved; otherwise it is logged as not renewed and stays due. The heartbeat
   takes the node's status lock once, from the lease check to the renewal, so a release or a
@@ -111,8 +114,9 @@ switch or a renewal), so the status is judged as well:
   sent.
 
 `llm-home-lab-run` waits longer than the gateway's node request limit for reserve, heartbeat
-and release (120 s, 60 s and 180 s), so it does not give up while the gateway is still
-recovering and leave a lease nobody owns.
+and release replies (120 s, 60 s and 180 s), so it does not give up while the gateway is still
+recovering and leave a lease nobody owns. Connecting to the gateway still has a 10 s limit, so
+an unreachable gateway is reported as quickly as before.
 
 `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` keep their `status` field
 (`released`, `force_released`: the gateway lease is gone) and add `node_release`, an object

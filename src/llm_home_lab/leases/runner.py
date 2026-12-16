@@ -31,9 +31,12 @@ _JOIN_TIMEOUT_S = 2.0
 # The gateway may wait for the node's status lock and then spend one node request limit
 # (10 s by default) on each send, read and route retry of a lost-reply recovery. A wrapper
 # timeout equal to that limit gives up before the recovery ends and leaves a lease nobody owns.
+# Connecting is not part of that wait: a gateway that does not accept the connection within
+# CONNECT_TIMEOUT_S is unreachable.
 RESERVE_TIMEOUT_S = 120.0
 HEARTBEAT_TIMEOUT_S = 60.0
 RELEASE_TIMEOUT_S = 180.0
+CONNECT_TIMEOUT_S = 10.0
 
 
 def orchestrator_origin(base_url: str) -> str:
@@ -96,20 +99,21 @@ class OrchestratorLeaseApi:
         base_url: str,
         api_key: str | None,
         *,
-        timeout: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         self._timeouts = {
-            "reserve": RESERVE_TIMEOUT_S if timeout is None else timeout,
-            "heartbeat": HEARTBEAT_TIMEOUT_S if timeout is None else timeout,
-            "release": RELEASE_TIMEOUT_S if timeout is None else timeout,
+            operation: httpx.Timeout(limit_s, connect=CONNECT_TIMEOUT_S)
+            for operation, limit_s in (
+                ("reserve", RESERVE_TIMEOUT_S),
+                ("heartbeat", HEARTBEAT_TIMEOUT_S),
+                ("release", RELEASE_TIMEOUT_S),
+            )
         }
         self._client = httpx.Client(
             base_url=orchestrator_origin(base_url),
-            timeout=10.0,
             headers=headers,
             transport=transport,
         )

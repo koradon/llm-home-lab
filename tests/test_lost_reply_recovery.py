@@ -346,6 +346,43 @@ def test_an_unconfirmed_lease_ends_when_the_status_shows_the_node_never_took_it(
     assert fleet.node.count(RELEASE) == 0
 
 
+def test_an_unconfirmed_lease_whose_holder_name_the_node_already_had_is_judged_by_its_model(
+    fleet: Fleet,
+) -> None:
+    """The holder alone does not confirm a switch: an earlier lease left the same name."""
+    fleet.node.holder = "test"
+    fleet.node.lose_reply(SWITCH, accepted=False)
+    fleet.node.status_unreadable = True
+    token = _chained_lease(fleet).json()["token"]
+    fleet.node.status_unreadable = False
+
+    heartbeat = fleet.heartbeat(token)
+
+    assert heartbeat.status_code == 409
+    assert "node release released" in heartbeat.json()["error"]["message"]
+    assert fleet.node.count(SWITCH) == 1
+    assert fleet.node.count(RELEASE) == 1
+    assert fleet.node.holder is None
+    assert fleet.node.active_model == "gemma-4-e4b"
+
+
+def test_an_unconfirmed_chained_lease_the_node_took_is_confirmed_by_the_heartbeat(
+    fleet: Fleet,
+) -> None:
+    fleet.node.holder = "test"
+    fleet.node.lose_reply(SWITCH, accepted=True)
+    fleet.node.status_unreadable = True
+    token = _chained_lease(fleet).json()["token"]
+    fleet.node.status_unreadable = False
+
+    heartbeat = fleet.heartbeat(token)
+
+    assert heartbeat.status_code == 200
+    assert heartbeat.json()["ready"] is True
+    assert fleet.node.count(RELEASE) == 0
+    assert fleet.node.active_model == "qwen4-35b-a3b"
+
+
 def test_a_lost_switch_reply_is_resolved_over_tailscale_when_the_lan_dies_after_the_loss(
     fleet: Fleet,
 ) -> None:
@@ -637,8 +674,9 @@ def test_the_runner_prints_released_when_the_node_release_was_confirmed(fleet: F
     assert "llm-home-lab-run: released node-a" in lines
 
 
-def test_the_runner_waits_longer_than_the_gateways_node_request_limit(fleet: Fleet) -> None:
-    """A recovery sends and reads several times at the node limit (10 s) each."""
+def test_the_runner_waits_out_a_recovery_but_not_an_unreachable_gateway(fleet: Fleet) -> None:
+    """A recovery sends and reads several times at the node limit (10 s) each; connecting to
+    the gateway keeps the runner's earlier 10 s limit."""
     transport = _ForwardToGateway(fleet.client)
     api = OrchestratorLeaseApi("http://orch:8080", None, transport=transport)
 
@@ -655,6 +693,7 @@ def test_the_runner_waits_longer_than_the_gateways_node_request_limit(fleet: Fle
     }
     for timeouts in transport.timeouts.values():
         assert timeouts["read"] > 3 * node_limit_s  # type: ignore[operator]
+        assert timeouts["connect"] == 10.0
 
 
 def test_the_wrapper_over_real_http_waits_for_a_slow_recovery_and_leaves_no_lease(
@@ -849,10 +888,28 @@ def test_lost_reply_on_a_chained_switch_the_node_never_took_frees_the_holder_it_
     reply = _chained_lease(fleet)
 
     assert reply.status_code == 409
+    assert "node release released" in reply.json()["error"]["message"]
     assert fleet.node.count(SWITCH) == 1
     assert fleet.node.count(RELEASE) == 1
     assert fleet.node.holder is None
     assert fleet.node.active_model == "gemma-4-e4b"
+
+
+def test_a_refused_chained_lease_whose_node_release_failed_reports_and_logs_it(
+    fleet: Fleet, caplog: pytest.LogCaptureFixture
+) -> None:
+    fleet.node.holder = "test"
+    fleet.node.lose_reply(SWITCH, accepted=False)
+    fleet.node.lose_reply(RELEASE, accepted=False, times=5)
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"):
+        reply = _chained_lease(fleet)
+
+    assert reply.status_code == 409
+    assert "node release failed" in reply.json()["error"]["message"]
+    assert any("client holder release failed on node-a" in r.getMessage() for r in caplog.records)
+    assert fleet.node.count(RELEASE) == 2
+    assert fleet.node.holder == "test"
 
 
 def test_lost_reply_on_a_chained_switch_the_node_took_keeps_the_lease_and_sends_no_release(
@@ -1051,6 +1108,81 @@ def test_an_automatic_renewal_whose_reply_was_lost_and_never_landed_is_sent_agai
 
     assert renewed_again
     assert any("not taken" in line for line in _renewal_warnings(caplog))
+
+
+def test_an_automatic_renewal_lost_with_the_status_unreadable_is_not_sent_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    node = LossyNode()
+    node.holder_ttl_s = 2
+    node.lose_reply(SWITCH, accepted=False, after=1)
+    node.on_loss = lambda: setattr(node, "status_unreadable", True)
+    url = "http://node-a.example:8081"
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=6,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"), client:
+        _announce(client, node.node_id, url)
+        client.post("/v1/chat/completions", json=_chat())
+        lost = _wait_until(lambda: node.count(SWITCH) >= 2, seconds=8)
+        resent = _wait_until(lambda: node.count(SWITCH) >= 3, seconds=3)
+
+    assert lost
+    assert not resent
+    assert any("not confirmed" in line for line in _renewal_warnings(caplog))
+
+
+def test_a_lost_reply_on_a_chained_automatic_switch_not_taken_releases_the_holder_it_kept(
+    tmp_path: Path,
+) -> None:
+    """The second model reuses the gateway's holder, so 'holder ours' alone shows nothing."""
+    node = LossyNode()
+    node.extra_models = [
+        {
+            **node._capabilities_payload()["engines"][0]["models"][0],
+            "id": "second-llama",
+            "presence": "cold",
+            "aliases": [],
+        }
+    ]
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=60,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with client:
+        _announce(client, node.node_id, url)
+        first = client.post("/v1/chat/completions", json=_chat())
+        automatic_holder = node.holder
+        node.lose_reply(SWITCH, accepted=False)
+        client.post("/v1/chat/completions", json=_chat("second-llama"))
+        released = _wait_until(lambda: node.count(RELEASE) >= 1)
+
+    after_lost = node.posts[_nth(node.posts, SWITCH, 2) + 1 :]
+    assert first.status_code == 200
+    assert automatic_holder is not None
+    assert released
+    assert node.release_calls[0]["holder"] == automatic_holder
+    assert after_lost.index(STATUS) < after_lost.index(RELEASE)
+    assert SWITCH not in after_lost[: after_lost.index(RELEASE)]
+
+
+def _nth(items: list[str], item: str, n: int) -> int:
+    """Index of the n-th (1-based) occurrence of ``item``."""
+    return [i for i, value in enumerate(items) if value == item][n - 1]
 
 
 async def _register_pair(gateway: httpx.AsyncClient) -> None:
