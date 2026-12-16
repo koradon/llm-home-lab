@@ -45,6 +45,15 @@ can load the model on a free node when ordinary routing has no loaded match.
   model. Each additional node follows the same dwell, idle return, plain-string check, and
   lease rules as the first switch.
 - Dispatch a queued request to whichever matching node becomes ready first.
+- After a lost reply to a switch, renewal or release (the request may have reached the node),
+  read the node status and holder over the node's current route before deciding anything.
+  Never send the switch or release again while delivery is uncertain. A holder that is the
+  gateway's own continues the switch. Any other holder, or none, ends the operation without a
+  release, so the gateway never releases a reservation that is someone else's. An unreadable
+  status leaves the holder to its node-side TTL. A lost release reply is settled by the status:
+  one further release is sent only when the holder is still the gateway's, once. A failed or
+  skipped release is logged and the holder TTL is the last recovery; automatic switching and
+  scale-out stay as they are.
 
 ## Gateway settings
 

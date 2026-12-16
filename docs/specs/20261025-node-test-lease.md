@@ -78,6 +78,42 @@ release, and that call drops it.
 token. A host with no live lease is `404`. This is the human override. It still requires an API
 key allowed on `/v1/node-leases`, like every other lease route.
 
+### Node reservation holder: lost replies and release outcome
+
+On a client-managed node the lease also owns the node's reservation holder. The gateway never
+sends a node switch or release again while it cannot tell whether the node already acted on it.
+A refused connection, a connect timeout and a pool timeout are definite failures (nothing was
+sent). Any other failure of the request, such as a read timeout, a reset, or a `200`/`202` with
+an unreadable body, is a lost reply. After a lost reply the gateway reads the node status and
+holder over the node's current route (which may differ from the route the request used) before
+it decides anything:
+
+- Reserving (`POST /v1/node-leases`): if the holder is the lease holder, the switch was taken
+  and the lease continues with that status. If the holder is anyone else, the node did not take
+  it: the lease is dropped and the reservation is refused (`409`). If the status cannot be read
+  either, the lease is kept and the response has `ready: false` and `state:
+  "switch_unconfirmed"`. The next heartbeat reads the holder: ours confirms the lease, anything
+  else ends it with `409` `lease_refused`. The node's holder TTL is the last recovery.
+- Releasing: if the holder is gone or is someone else's, the release counts as done. If it is
+  still ours, one further release is sent as a new decision. A second lost reply, an unreadable
+  status or a still-held reservation after that is reported as `failed`; no third release is
+  sent.
+
+`DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` keep their `status` field
+(`released`, `force_released`: the gateway lease is gone) and add `node_release`, an object
+with `outcome` and, unless it is `released`, a `detail`:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `released` | The node confirmed it, or its status shows the holder gone after a lost reply. |
+| `skipped` | No release was sent: the node is disabled, has no verified route, or is no longer registered. The node may still hold the reservation until its holder TTL. |
+| `failed` | A release was sent and the node may still hold the reservation: it refused, the reply was lost and the status could not settle it, or the holder was still ours after the one further release. |
+| `not_applicable` | The host has no reservation holder (not a client-managed node). |
+
+A skipped or failed node release is never reported as `released`. Callers that ignore the
+response body are unaffected. Client status is written only while holding the node's status
+lock, in these endpoints as everywhere else.
+
 `GET /v1/nodes` adds `lease` on each node: `null`, or `holder`, `expires_at`,
 `hard_expires_at`, `expiring_soon` and `allow_empty_routing`. `expiring_soon` is true when the sooner of the two
 timestamps is within 60 seconds. The response never includes the token.
@@ -158,7 +194,10 @@ changes. The command follows `--`.
 
 On reserve, stderr prints
 `llm-home-lab-run: reserved <host> holder=<holder> until <expires_at> ceiling <hard_expires_at>`.
-On release, stderr prints `llm-home-lab-run: released <host>`. Stdout is the command's own.
+On release, stderr prints `llm-home-lab-run: released <host>`. When the gateway reports the node
+release as skipped or failed, it prints
+`llm-home-lab-run: lease released, node release <outcome> on <host>: <detail>` instead, because
+the node may still be reserved until its holder TTL. Stdout is the command's own.
 
 The child environment is the parent environment plus:
 

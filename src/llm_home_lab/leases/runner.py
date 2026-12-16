@@ -80,7 +80,7 @@ class LeaseApi(Protocol):
 
     def heartbeat(self, token: str) -> Mapping[str, object] | None: ...
 
-    def release(self, token: str) -> None: ...
+    def release(self, token: str) -> Mapping[str, object] | None: ...
 
 
 class OrchestratorLeaseApi:
@@ -152,16 +152,23 @@ class OrchestratorLeaseApi:
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def release(self, token: str) -> None:
+    def release(self, token: str) -> Mapping[str, object] | None:
+        """Release the lease; return the node release the gateway reports, if it reports one."""
         response = self._request(
             "DELETE",
             "/v1/node-leases",
             headers={LEASE_HEADER_NAME: token},
         )
         if response.status_code == 404:
-            return
+            return None
         if response.status_code >= 400:
             raise OrchestratorUnreachable(_error_message(response))
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        node_release = payload.get("node_release") if isinstance(payload, dict) else None
+        return node_release if isinstance(node_release, dict) else None
 
     def _request(
         self,
@@ -419,10 +426,18 @@ def run_leased(
 
 def _release(api: LeaseApi, token: str, host_id: str, log: Callable[[str], None]) -> None:
     try:
-        api.release(token)
-        log(f"llm-home-lab-run: released {host_id}")
+        node_release = api.release(token)
     except OrchestratorUnreachable as exc:
         log(f"llm-home-lab-run: release failed: {exc}")
+        return
+    outcome = node_release.get("outcome") if node_release else None
+    if outcome in ("skipped", "failed"):
+        # The lease is gone, but the node may still be reserved for this holder.
+        detail = node_release.get("detail") if node_release else None
+        suffix = f": {detail}" if isinstance(detail, str) and detail else ""
+        log(f"llm-home-lab-run: lease released, node release {outcome} on {host_id}{suffix}")
+        return
+    log(f"llm-home-lab-run: released {host_id}")
 
 
 def _wait_for(proc: subprocess.Popen[bytes]) -> int:
