@@ -409,7 +409,7 @@ still generating or stalled, and resending the same prompt could compound the wa
 Client-managed nodes follow a stricter rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
 `NODE_CLIENT_MAX_RETRIES` (default `2`) resends a chat only after a refused connection, which proves
 no request byte left the gateway. A connect or pool timeout also counts as never sent, but it is not
-resent: it fails at once (a non-streaming caller gets `504 backend_timeout`; a streaming caller gets an empty HTTP `200` today, a defect tracked as LLHL-45). Any other failure before the first visible output
+resent: it fails at once (a non-streaming caller gets `504 backend_timeout`; a streaming caller gets an empty HTTP `200` today, a known defect). Any other failure before the first visible output
 (a lost reply, a server disconnect, a read or write timeout) may mean the node is already generating,
 so the gateway does not send the chat again. It answers `502` with code `backend_delivery_uncertain`,
 streaming or not, and leaves the decision to the caller.
