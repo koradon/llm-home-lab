@@ -418,18 +418,20 @@ def test_a_second_send_that_no_node_can_take_gives_the_first_failure_at_once(
 def test_a_lost_chat_whose_second_send_finds_no_node_records_one_failed_failover_outcome(
     tmp_path: Path, stream: bool
 ) -> None:
-    node_a, node_c = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-c", "ok")
+    node_a, node_c = _ScriptedNode("node-a", "ok", "lost"), _ScriptedNode("node-c", "ok")
     gateway = _Gateway(tmp_path, node_a, node_c)
 
     with gateway.client() as client:
         for _ in range(3):
             gateway.monitor.record_probe("node-c", False, datetime.now(UTC))
+        answered = _post(client, stream=stream)
         node_a.on_lost = lambda: _deregister(gateway)
         response = _post(client, stream=stream)
         metrics = client.get("/metrics").text
 
+    assert answered.status_code == 200
     assert response.status_code == 502
-    assert "llm_home_lab_failover_success_ratio 0.0" in metrics
+    assert "llm_home_lab_failover_success_ratio 0.5" in metrics
 
 
 def test_the_resend_is_counted_when_the_second_send_reserves_its_node_not_when_it_ends(
