@@ -60,8 +60,12 @@ class HostCapabilities:
     swap_mode: SwapMode = "none"
     discovery: DiscoveryMode = "static"
     addresses: list[NodeAddress] | None = None
+    # A disabled node gets no traffic at all, probes included. Saved nodes without the key stay on.
+    enabled: bool = True
 
     def __post_init__(self) -> None:
+        if self.enabled is None:
+            self.enabled = True
         if self.swap_mode is None:
             self.swap_mode = "none"
         if self.swap_mode not in ("none", "router"):

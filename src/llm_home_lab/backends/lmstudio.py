@@ -8,10 +8,12 @@ from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
+    BackendConnectTimeoutError,
     BackendHealth,
     BackendResponse,
     BackendResponseError,
     BackendTimeoutError,
+    BackendUnreachableError,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
 
@@ -107,6 +109,7 @@ class LMStudioBackend:
         payload = _to_lmstudio_payload(request, self._resolve_model(request.model))
         attempts = self._max_retries + 1
         last_error: httpx.TransportError | None = None
+        refused_every_time = True
 
         for _ in range(attempts):
             received_any = False
@@ -148,6 +151,10 @@ class LMStudioBackend:
                 # Retrying a timeout can compound a stalled request. Keep transport
                 # phase bounds independent of prefill/read silence and fail immediately.
                 logger.error("backend %s request timed out: %s", self.backend_id, exc)
+                if isinstance(exc, httpx.ConnectTimeout):
+                    raise BackendConnectTimeoutError(
+                        str(exc) or "backend connect timed out"
+                    ) from exc
                 raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
             except httpx.TransportError as exc:
                 if received_any:
@@ -158,11 +165,16 @@ class LMStudioBackend:
                     )
                     raise BackendConnectionError(str(exc)) from exc
                 last_error = exc
+                if not isinstance(exc, httpx.ConnectError):
+                    # A failure after the connection opened may have delivered the chat.
+                    refused_every_time = False
                 continue
 
         logger.error(
             "backend %s unreachable after %d attempts: %s", self.backend_id, attempts, last_error
         )
+        if refused_every_time:
+            raise BackendUnreachableError(str(last_error)) from last_error
         raise BackendConnectionError(str(last_error)) from last_error
 
 

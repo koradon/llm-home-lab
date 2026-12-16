@@ -17,6 +17,27 @@ class BackendConnectionError(BackendError):
     """The backend could not be reached."""
 
 
+class BackendUnreachableError(BackendConnectionError):
+    """Every connection attempt was refused: no request byte reached the backend."""
+
+
+class BackendConnectTimeoutError(BackendTimeoutError):
+    """The connection did not open in time: no request byte reached the backend."""
+
+
+class NodeUnroutableError(BackendConnectionError):
+    """The node has no address to send traffic to: it is disabled or no route is verified."""
+
+
+def is_route_fault(exc: BaseException) -> bool:
+    """True when the failure proves nothing was sent, so another route may carry the request.
+
+    A pool timeout is excluded on purpose: it means this gateway ran out of connections,
+    which says nothing about the network path.
+    """
+    return isinstance(exc, BackendUnreachableError | BackendConnectTimeoutError)
+
+
 class BackendDeliveryUncertainError(BackendError):
     """A chat request may have reached the backend, and the reply was lost.
 

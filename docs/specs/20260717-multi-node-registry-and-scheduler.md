@@ -158,6 +158,29 @@ only send `base_url` are unaffected (`addresses` is `null`).
   not erase operator-entered addresses.
 - `GET /v1/nodes` returns `addresses` (`url`, `network_type`, `origin` per entry, or `null`).
   Addresses cannot hold credentials, query strings, or fragments, so nothing secret is exposed.
+
+### Route decision
+
+One `NodeRoute` per node (`registry/route.py`: pure state, injected clock, no HTTP) picks the
+address all gateway traffic to that node uses: status, catalog, health, `/slots`, token counting,
+inference and reservation control. It lives outside `HostCapabilities`; `base_url` is never rewritten.
+
+- Candidates: the `lan` address, else `base_url`; and the `tailscale` address. Nothing else is
+  ever tried or guessed. An http and an https URL for the same LAN host are one LAN route.
+- LAN is preferred. After it fails (a probe, or a refused or timed-out connect on live traffic),
+  traffic uses Tailscale. It returns to LAN only after 2 good LAN checks and 30 s with no LAN failure.
+- A probe carries a number; a result numbered at or below one already applied to that address, or
+  for a URL that was since replaced, is ignored. Live-traffic failures take a fresh number.
+- A client node's address is verified through `capabilities.node_id`; an address answering as
+  another node gets no traffic. A node saved with only `base_url` that is unreachable or answers as
+  another node gets no traffic at all.
+- A 401 or 403 never changes the route.
+- An operation keeps the backend it started with; backends are cached per node and URL.
+- A chat that fails with a refused connection or a connect timeout (nothing was sent) goes to the
+  Tailscale address once, holding the same slot. A pool timeout, a read or write failure and any
+  failure after the connection opened never do.
+- `enabled` (default `true`, settable on register and `PATCH`): a disabled node gets no traffic,
+  probes included, and is never routed or leased. `GET /v1/nodes` returns `enabled` and `route`.
   The `400 invalid_request` body for a rejected payload omits the submitted `input` values, so a
   rejected address URL is not echoed back.
 
