@@ -127,8 +127,8 @@ for.
 
 A node can carry an optional list of typed addresses (`HostCapabilities.addresses`) so one `host_id`
 can be reachable over more than one network (for example a LAN URL and a Tailscale URL). This is
-registry data only: `base_url` stays the URL the gateway uses for traffic, and existing callers that
-only send `base_url` are unaffected (`addresses` is `null`).
+registry data; the gateway's [route decision](#route-decision) chooses which address carries
+traffic, and existing callers that only send `base_url` are unaffected (`addresses` is `null`).
 
 - Each entry has `url`, `network_type` (`"lan"` or `"tailscale"`), and `origin` (`"operator"` or
   `"announced"`). The `url` must be a plain `http(s)://` endpoint: a hostname or bracketed IPv6
@@ -158,8 +158,35 @@ only send `base_url` are unaffected (`addresses` is `null`).
   not erase operator-entered addresses.
 - `GET /v1/nodes` returns `addresses` (`url`, `network_type`, `origin` per entry, or `null`).
   Addresses cannot hold credentials, query strings, or fragments, so nothing secret is exposed.
+
   The `400 invalid_request` body for a rejected payload omits the submitted `input` values, so a
   rejected address URL is not echoed back.
+
+### Route decision
+
+One `NodeRoute` per node (`registry/route.py`: pure state, injected clock, no HTTP) picks the
+address all gateway traffic to that node uses: status, catalog, health, `/slots`, token counting,
+inference and reservation control. It lives outside `HostCapabilities`; `base_url` is never rewritten.
+
+- Candidates: the `lan` address, else `base_url`; and the `tailscale` address. Nothing else is
+  ever tried or guessed. An http and an https URL for the same LAN host are one LAN route.
+- LAN is preferred. After it fails (a probe, or a refused or timed-out connect on live traffic),
+  traffic uses Tailscale. It returns to LAN only after 2 good LAN checks and 30 s with no LAN failure.
+- A probe carries a number; a result numbered at or below one already applied to that address, or
+  for a URL that was since replaced, is ignored. Live-traffic failures take a fresh number.
+- An announced client node's address is verified through `capabilities.node_id`; an address
+  answering as another node gets no traffic. A node saved with only `base_url` that is
+  unreachable or answers as another node gets no traffic at all, and is probed again until it
+  answers correctly.
+- For client nodes, a 401 or 403 never changes the route. Static nodes are probed with their
+  health check, which counts any non-2xx answer as down.
+- An operation keeps the backend it started with; backends are cached per node and URL.
+- A chat that fails with a refused connection or a connect timeout (nothing was sent) goes to the
+  Tailscale address once, holding the same slot. A pool timeout, a read or write failure and any
+  failure after the connection opened never do.
+- `enabled` (default `true`, settable on register and `PATCH`): a disabled node gets no traffic,
+  probes included, and is never routed or leased. The environment node keeps the flag across a
+  restart. `GET /v1/nodes` returns `enabled` and `route`.
 
 ## Partial node updates
 
@@ -306,7 +333,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-multi-no
 - Exact schema for the persisted registry table(s) and which SQLite file it lives in (shared with
   session state vs. a new file) — left to the implementation issue for ADR-0004.
 - ~~Exact shape of the online/offline field on `GET /v1/nodes`~~ — resolved: a `status` string field
-  per host, one of `"online"`, `"offline"`, or `"unknown"`. Sourced from a new
+  per host, one of `"online"`, `"offline"`, `"unknown"`, or `"disabled"` (a node with `enabled: false`). Sourced from a new
   `HealthMonitor.has_probe_history(backend_id) -> bool` (added alongside `is_healthy`, not
   replacing it) combined with the existing `is_healthy(host_id, at)`: no recorded probe yet →
   `"unknown"`; otherwise `"online"`/`"offline"` per `is_healthy`. The TUI Nodes panel

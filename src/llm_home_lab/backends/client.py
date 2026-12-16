@@ -15,12 +15,14 @@ from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
+    BackendConnectTimeoutError,
     BackendDeliveryUncertainError,
     BackendError,
     BackendHealth,
     BackendResponse,
     BackendResponseError,
     BackendTimeoutError,
+    BackendUnreachableError,
     extract_cached_tokens,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
@@ -369,9 +371,14 @@ class NodeClientBackend:
                         elif chunk_usage is not None:
                             yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
                 return
-            except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                # httpcore raises both before it writes a request byte, so these count as
-                # never sent. They still fail at once: another route is a later change.
+            except httpx.ConnectTimeout as exc:
+                # httpcore raises it before it writes a request byte, so the chat counts as
+                # never sent: the gateway may carry it over another route.
+                logger.error("backend %s connect timed out: %s", self.backend_id, exc)
+                raise BackendConnectTimeoutError(str(exc) or "backend connect timed out") from exc
+            except httpx.PoolTimeout as exc:
+                # Also raised before a byte is written, but it describes this gateway's own
+                # connection pool, not the network path, so no other route is tried.
                 logger.error("backend %s request timed out: %s", self.backend_id, exc)
                 raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
             except httpx.TimeoutException as exc:
@@ -407,7 +414,7 @@ class NodeClientBackend:
         logger.error(
             "backend %s unreachable after %d attempts: %s", self.backend_id, attempts, last_error
         )
-        raise BackendConnectionError(str(last_error)) from last_error
+        raise BackendUnreachableError(str(last_error)) from last_error
 
     def _router_helper(self) -> LlamaCPPServerBackend:
         helper = LlamaCPPServerBackend(

@@ -28,3 +28,4 @@
 | [0024-report-backend-request-errors-before-response-starts.md](0024-report-backend-request-errors-before-response-starts.md) | Report backend request errors before the response starts | accepted |
 | [0025-prefix-content-affinity-routing.md](0025-prefix-content-affinity-routing.md) | Prefix-content affinity routing | accepted |
 | [0026-never-resend-a-chat-that-may-have-reached-a-node.md](0026-never-resend-a-chat-that-may-have-reached-a-node.md) | Never resend a chat that may have reached a node | accepted |
+| [0027-one-route-decision-per-node.md](0027-one-route-decision-per-node.md) | One route decision per node | accepted |

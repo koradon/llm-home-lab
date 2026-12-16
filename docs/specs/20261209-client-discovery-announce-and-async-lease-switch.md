@@ -20,7 +20,7 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - Rejects missing or invalid Bearer tokens with `403` (`invalid_bearer`) when authentication or `node_token` is enabled.
    - Upserts the node into SQLite (`discovery="client"`, `backend_type="client"`, preserving operator `position` and `model_limits`), immediately pulls `/v1/node/capabilities` and `/v1/node/status`, and returns `202 Accepted`.
 3. **Background polling, full slots, and passive telemetry**:
-   - Every 5 s poll tick calls `GET /v1/node/status` for client-backed nodes, and refreshes `GET /v1/node/capabilities` whenever `catalog_revision` changes or `catalog_stale` is true.
+   - Every 5 s poll tick calls `GET /v1/node/status` for client-backed nodes, and refreshes `GET /v1/node/capabilities` whenever `catalog_revision` changes or `catalog_stale` is true. A node with both a LAN and a Tailscale address also has its capabilities fetched from each address every tick, to verify `node_id` for the [route decision](20260717-multi-node-registry-and-scheduler.md#route-decision).
    - Exposes all discovered `parallel` slots (`max_concurrent_requests` matches the active/default engine slot count; no client-side capping).
    - Surfaces `memory_pressure` and `swap_used_mb` passively in `GET /v1/nodes` (`client_state`); never blocks routing or zeroes slots based on `memory_pressure`.
    - A node answering `401` or `403` on status or capabilities is unhealthy with detail `client authentication refused (HTTP n)` in `GET /health/ready`, separate from `client status unreachable`.

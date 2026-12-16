@@ -156,8 +156,12 @@ and `DELETE /v1/nodes/{host_id}` to remove one.
 `lan` and a `tailscale` URL) in the register, `PATCH`, or announce payload, as
 `[{"url": "http://...", "network_type": "lan"}]`. `GET /v1/nodes` lists them with their
 `origin` (`operator` or `announced`; an operator entry wins over an announced one of the same
-type). Traffic still uses `base_url`. See the
-[registry spec](docs/specs/20260717-multi-node-registry-and-scheduler.md#typed-node-addresses).
+type). Traffic uses one route per node: the `lan` address (else `base_url`) first, the
+`tailscale` address when the LAN is unreachable, and back to the LAN after two good checks and
+30 s without a failure. `base_url` is never rewritten. `enabled` (default `true`) switches a node
+off completely: a disabled node receives no traffic, probes included. See the
+[registry spec](docs/specs/20260717-multi-node-registry-and-scheduler.md#typed-node-addresses)
+and [ADR 0027](docs/adr/0027-one-route-decision-per-node.md).
 
 **Backend types**: `backend_type` is `"lmstudio"` or `"llamaserver"` (for a llama.cpp
 `llama-server` host, standard default port `8080`). Both implement the same routing, health,
