@@ -95,10 +95,11 @@ class NodeControl:
     ) -> _Result:
         """Run one control-plane request on the route in force now.
 
-        A failure that proves no byte was sent (refused connection, connect timeout) is
-        reported to the route, and the request goes once to the new target when there is
-        one, as every other request to the node does. Any other failure propagates.
-        Raises ``HostNotRegisteredError`` and ``NodeUnroutableError`` without sending.
+        For a switch, a release and the status read that settles a lost reply. A failure that
+        proves no byte was sent (refused connection, connect timeout) is reported to the
+        route, and the request goes once to the new target when there is one, as a chat's
+        fallback does. Any other failure propagates. Raises ``HostNotRegisteredError`` and
+        ``NodeUnroutableError`` without sending.
         """
         host = self._registry.get(host_id)
         backend, target = self._backend_pool.backend_and_target(host_id, host.capabilities)

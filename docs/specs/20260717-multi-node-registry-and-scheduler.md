@@ -235,9 +235,10 @@ inference and reservation control. It lives outside `HostCapabilities`; `base_ur
 - A chat that fails with a refused connection or a connect timeout (nothing was sent) goes to the
   Tailscale address once, holding the same slot. A pool timeout, a read or write failure and any
   failure after the connection opened never do.
-- A node switch, release or status read that fails the same way reports the fault and goes once
-  to the address the route then names. A lost reply is never sent again; the node test lease
-  spec says how it is settled.
+- A node switch or release, or the status read that settles a lost reply, that fails the same
+  way reports the fault and goes once to the address the route then names. Status and catalog
+  polls do not; probes settle their route. A lost reply is never sent again; the node test
+  lease spec says how it is settled.
 - `enabled` (default `true`, settable on register and `PATCH`): a disabled node gets no traffic,
   probes included, and is never routed or leased. The environment node keeps the flag across a
   restart. `GET /v1/nodes` returns `enabled` and `route`.

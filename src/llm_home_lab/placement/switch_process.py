@@ -244,17 +244,16 @@ class ClientSwitchProcess:
                             host.host_id,
                         )
                         break
-                    if renewal.verdict != "taken":
-                        # Not shown to have landed: leave the renewal due, so the next pass
-                        # sends a new one after reading again.
+                    if renewal.verdict == "taken":
+                        renew_at = time.monotonic() + self._ttl_s / 2
+                    else:
+                        # Not shown to have landed, so the renewal stays due. The sync below
+                        # reads the node first; an unreadable status sends nothing.
                         logger.warning(
                             "automatic renewal reply lost on %s; renewal %s",
                             host.host_id,
                             "not confirmed" if renewal.verdict == "unknown" else "not taken",
                         )
-                        await asyncio.sleep(min(self._poll_s, self._ttl_s / 4))
-                        continue
-                renew_at = time.monotonic() + self._ttl_s / 2
             await asyncio.sleep(min(self._poll_s, self._ttl_s / 4))
             if self._is_same_client():
                 await placement.reader.sync(placement.registry.get(host.host_id))

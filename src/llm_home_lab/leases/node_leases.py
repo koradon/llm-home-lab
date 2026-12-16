@@ -13,10 +13,10 @@ from llm_home_lab.backends.client import (
 )
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.event_bus import EventBus
-from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
+from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, ClientNodeState, is_client_host
 from llm_home_lab.fleet.client_sync import ClientNodeSync
 from llm_home_lab.fleet.fleet import Fleet
-from llm_home_lab.fleet.node_control import NodeControl, NodeReleaseOutcome
+from llm_home_lab.fleet.node_control import NodeControl, NodeReleaseOutcome, judge_switch
 from llm_home_lab.fleet.node_status import node_status
 from llm_home_lab.fleet.ports import ControlledNode
 from llm_home_lab.health.monitor import HealthMonitor
@@ -26,6 +26,8 @@ from llm_home_lab.leases.events import LeaseGranted, LeaseReleased
 from llm_home_lab.leases.models import (
     REFUSAL_SWITCHING,
     WAITABLE_NODE_REFUSALS,
+    LeaseEndedError,
+    LeaseNotHeldError,
     LeaseRefusedError,
     NodeLease,
     ReservableHost,
@@ -68,9 +70,9 @@ class NodeLeases:
         self._lease_now = lease_now
         self._health_now = health_now
         self._node_control = NodeControl(registry, backend_pool)
-        # Leases whose node switch reply was lost and could not be confirmed yet; a heartbeat
-        # reads the holder and either confirms the switch or ends the lease.
-        self._unconfirmed: set[str] = set()
+        # Leases whose node switch reply was lost while the status was unreadable, with that
+        # switch's engine and model; a heartbeat judges its next read against them.
+        self._unconfirmed: dict[str, tuple[str, str]] = {}
 
     def _body(
         self,
@@ -152,6 +154,36 @@ class NodeLeases:
             if state.status.active_engine and state.status.active_model:
                 return state.status.active_engine, state.status.active_model
         return None
+
+    async def _refuse_untaken_switch(
+        self,
+        lease: NodeLease,
+        state: ClientNodeState,
+        status: ClientStatusSnapshot,
+        now: datetime,
+    ) -> LeaseRefusedError:
+        """End a lease whose switch the node did not take; the caller holds the status lock.
+
+        A holder that still carries this lease's name (an earlier lease of the same holder)
+        would block the node until its TTL, so it is released and the outcome is reported.
+        """
+        self._lease_book.release(lease.token, now)
+        message = f"node switch on {lease.host_id} was not taken"
+        if status.holder == lease.holder:
+            outcome = await self._node_control.release_holder(
+                lease.host_id, state, lease.holder, force=False
+            )
+            if outcome.outcome != "released":
+                health_logger.warning(
+                    "client holder release %s on %s: %s",
+                    outcome.outcome,
+                    lease.host_id,
+                    outcome.detail,
+                )
+            message += f"; node release {outcome.outcome}"
+            if outcome.detail:
+                message += f": {outcome.detail}"
+        return LeaseRefusedError(message)
 
     async def create(
         self,
@@ -254,7 +286,14 @@ class NodeLeases:
             if outcome.verdict == "unknown":
                 # The node may hold the reservation, so the lease stays until a status read
                 # says otherwise. The switch is never sent again from here.
-                self._unconfirmed.add(lease.token)
+                # Entries of leases that ended unconfirmed, with no heartbeat or release, go
+                # here, so the map holds only live leases.
+                for token in list(self._unconfirmed):
+                    try:
+                        lease_book.require(token, now)
+                    except (LeaseEndedError, LeaseNotHeldError):
+                        del self._unconfirmed[token]
+                self._unconfirmed[lease.token] = (engine, model_id)
                 health_logger.warning(
                     "node switch reply lost on %s and status unreadable; lease kept",
                     host.host_id,
@@ -263,17 +302,8 @@ class NodeLeases:
                     lease, now, include_token=True, ready=False, state="switch_unconfirmed"
                 )
             if outcome.verdict == "not_taken":
-                lease_book.release(lease.token, now)
                 assert outcome.status is not None
-                if outcome.status.holder == lease.holder:
-                    # The name was already the node's holder (an earlier lease of the same
-                    # holder); without the new model it only blocks the node until its TTL.
-                    await self._node_control.release_holder(
-                        host.host_id, node_state, lease.holder, force=False
-                    )
-                raise LeaseRefusedError(
-                    f"node switch reply lost on {host.host_id} and the node did not take it"
-                )
+                raise await self._refuse_untaken_switch(lease, node_state, outcome.status, now)
             assert outcome.status is not None
             client_status = outcome.status
         self._health.of(host).record_probe(host.host_id, client_status.ready, self._health_now())
@@ -329,14 +359,18 @@ class NodeLeases:
             if client_status is None:
                 return self._body(lease, now, include_token=False, ready=False, state="unreachable")
             node_state.record_status(client_status)
-            if lease.token in self._unconfirmed:
-                self._unconfirmed.discard(lease.token)
-                if client_status.holder != lease.holder:
-                    self._lease_book.release(lease.token, now)
-                    raise LeaseRefusedError(
-                        f"node switch on {host.host_id} was never taken: the node's holder is "
-                        "not this lease's"
-                    )
+            unconfirmed = self._unconfirmed.pop(lease.token, None)
+            if unconfirmed is not None:
+                engine, model = unconfirmed
+                verdict = judge_switch(
+                    client_status,
+                    engine=engine,
+                    model=model,
+                    holder=lease.holder,
+                    expires_before=None,
+                )
+                if verdict != "taken":
+                    raise await self._refuse_untaken_switch(lease, node_state, client_status, now)
             target = self._switch_target(host, lease.requested_model)
             target_model = target[1] if target is not None else lease.requested_model
             is_ready = client_status.ready and (
@@ -396,8 +430,6 @@ class NodeLeases:
             return NodeReleaseOutcome("skipped", "node is no longer registered")
         if not is_client_host(host):
             return NodeReleaseOutcome("not_applicable")
-        if not host.capabilities.enabled:
-            return NodeReleaseOutcome("skipped", "node is disabled")
         state = self._client_nodes.state_for(host_id)
         async with state.status_lock:
             outcome = await self._node_control.release_holder(host_id, state, holder, force=force)
@@ -410,7 +442,7 @@ class NodeLeases:
     async def release(self, token: str) -> NodeReleaseOutcome:
         """Give back the lease that ``token`` holds, and the node's holder with it."""
         lease = self._lease_book.release(token, self._lease_now())
-        self._unconfirmed.discard(lease.token)
+        self._unconfirmed.pop(lease.token, None)
         self._events.publish(
             LeaseReleased(node_id=lease.host_id, holder=lease.holder, forced=False)
         )
@@ -419,6 +451,6 @@ class NodeLeases:
     async def force_release(self, host_id: str) -> NodeReleaseOutcome:
         """End whichever lease holds the node, and its holder on the node."""
         lease = self._lease_book.force_release(host_id, self._lease_now())
-        self._unconfirmed.discard(lease.token)
+        self._unconfirmed.pop(lease.token, None)
         self._events.publish(LeaseReleased(node_id=lease.host_id, holder=lease.holder, forced=True))
         return await self._release_client_holder(lease.host_id, lease.holder, force=True)
