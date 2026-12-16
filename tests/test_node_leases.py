@@ -10,7 +10,13 @@ from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.base import BackendChunk, BackendResponse
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
-from llm_home_lab.leases.models import LEASE_HEADER_NAME, LeaseSettings, ReservableHost
+from llm_home_lab.leases.models import (
+    LEASE_HEADER_NAME,
+    LeaseInvalidError,
+    LeaseRefusedError,
+    LeaseSettings,
+    ReservableHost,
+)
 from llm_home_lab.leases.runner import child_environment
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
@@ -606,3 +612,134 @@ def test_lease_prefix_rejects_other_routes_and_methods_without_side_effects():
     response = client.post("/v1/chat/completions", headers={LEASE_HEADER_NAME: token}, json=_chat())
     assert response.status_code == 200
     assert response.headers["X-Backend-Id"] == "host-a"
+
+
+def _refusal(book: NodeLeaseBook, hosts, **kwargs) -> LeaseRefusedError:
+    try:
+        book.reserve(
+            holder=kwargs.pop("holder", "ada"),
+            hosts=hosts,
+            host_id=kwargs.pop("host_id", None),
+            model=kwargs.pop("model", None),
+            ceiling=None,
+            now=T0,
+            **kwargs,
+        )
+    except LeaseRefusedError as exc:
+        return exc
+    raise AssertionError("expected refusal")
+
+
+def test_each_refusal_names_why_and_only_held_and_switching_can_clear_by_waiting():
+    # Source: node-update waiting plan; held and switching clear on their own.
+    book = NodeLeaseBook(_settings(min_active_nodes=1))
+    only = [_host("host-a")]
+    both = [_host("host-a"), _host("host-b")]
+    book.reserve(holder="ada", hosts=both, host_id="host-a", model=None, ceiling=None, now=T0)
+
+    minimum = _refusal(NodeLeaseBook(_settings()), only, host_id="host-a")
+    held = _refusal(book, both, host_id="host-a", holder="bea")
+    any_held = _refusal(book, [_host("host-a")], holder="bea")
+    not_serving = _refusal(NodeLeaseBook(_settings()), [_host("host-a", serves=False)], model="m")
+
+    assert [(e.reason, e.waitable) for e in (minimum, held, any_held, not_serving)] == [
+        ("routing_minimum", False),
+        ("held", True),
+        ("held", True),
+        ("not_serving", False),
+    ]
+
+
+def test_allow_empty_routing_takes_the_last_active_node_and_the_view_shows_it():
+    # Source: node updates run with no traffic, so the one-node minimum must not block them.
+    book = NodeLeaseBook(_settings(min_active_nodes=1))
+    hosts = [_host("host-a")]
+
+    lease = book.reserve(
+        holder="mac-bootstrap",
+        hosts=hosts,
+        host_id="host-a",
+        model=None,
+        ceiling=None,
+        now=T0,
+        allow_empty_routing=True,
+    )
+
+    assert lease.allow_empty_routing is True
+    assert book.view("host-a", T0)["allow_empty_routing"] is True
+    assert book.is_empty_routing_held("host-a", T0) is True
+
+
+def test_a_lease_without_the_flag_still_keeps_the_minimum_and_shows_false():
+    book = NodeLeaseBook(_settings(min_active_nodes=1))
+    hosts = [_host("host-a"), _host("host-b")]
+    lease = book.reserve(
+        holder="ada", hosts=hosts, host_id="host-a", model=None, ceiling=None, now=T0
+    )
+
+    refusal = _refusal(book, hosts, host_id="host-b", holder="bea")
+
+    assert lease.allow_empty_routing is False
+    assert refusal.reason == "routing_minimum"
+    assert book.view("host-a", T0)["allow_empty_routing"] is False
+    assert book.is_empty_routing_held("host-a", T0) is False
+
+
+def test_allow_empty_routing_without_a_host_is_invalid():
+    book = NodeLeaseBook(_settings())
+
+    try:
+        book.reserve(
+            holder="ada",
+            hosts=[_host("host-a")],
+            host_id=None,
+            model=None,
+            ceiling=None,
+            now=T0,
+            allow_empty_routing=True,
+        )
+        raise AssertionError("expected invalid")
+    except LeaseInvalidError as exc:
+        assert "host_id" in str(exc)
+
+
+def test_the_endpoint_reports_reason_and_waitable_and_rejects_the_flag_without_a_node():
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    _register(client, "host-a")
+
+    minimum = client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    no_host = client.post("/v1/node-leases", json={"holder": "ada", "allow_empty_routing": True})
+    granted = client.post(
+        "/v1/node-leases",
+        json={"holder": "ada", "host_id": "host-a", "allow_empty_routing": True},
+    )
+    held = client.post("/v1/node-leases", json={"holder": "bea", "host_id": "host-a"})
+
+    assert minimum.status_code == 409
+    assert minimum.json()["error"]["code"] == "lease_refused"
+    assert minimum.json()["error"]["reason"] == "routing_minimum"
+    assert minimum.json()["error"]["waitable"] is False
+    assert no_host.status_code == 400
+    assert granted.status_code == 201
+    assert granted.json()["allow_empty_routing"] is True
+    assert held.status_code == 409
+    assert held.json()["error"]["reason"] == "held"
+    assert held.json()["error"]["waitable"] is True
+
+
+def test_chat_during_a_node_update_is_refused_at_once_as_maintenance():
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    _register(client, "host-a", allowed_models=["gemma"])
+    plain = client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    assert plain.status_code == 409
+    update = client.post(
+        "/v1/node-leases",
+        json={"holder": "update", "host_id": "host-a", "allow_empty_routing": True},
+    )
+
+    chat = client.post("/v1/chat/completions", json=_chat("gemma"))
+
+    assert update.status_code == 201
+    assert chat.status_code == 503
+    assert "maintenance" in chat.json()["error"]["message"]
+    assert "reserved for a test" not in chat.json()["error"]["message"]

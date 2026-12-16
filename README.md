@@ -396,7 +396,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_LEASE_TTL_S` | `180` | Short node-lease length. A heartbeat renews it; a dead holder loses the node when it expires |
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | Default hard ceiling (3 hours) on a reservation that does not set its own |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | Longest ceiling a reservation may request. Must be at least `ORCHESTRATOR_LEASE_CEILING_S` |
-| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing |
+| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing. A lease with `allow_empty_routing` skips it |
 | `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Client-backed nodes: minimum time before changing a model again. See the [on-demand switching spec](docs/specs/20261210-on-demand-model-switching.md) and [ADR 0022](docs/adr/0022-on-demand-client-model-switching.md) |
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Client-backed nodes: inactivity before the gateway releases an on-demand model and the node returns to its default |
 | `ORCHESTRATOR_MIN_CURATION_NODES` | `0` | Client-backed nodes: ready nodes kept on their configured default model before another is switched away |
@@ -493,7 +493,13 @@ value as the client base. Do not append another `/v1`.
 
 A refusal exits 2 and prints which nodes exist, who holds them, and until when. An unreachable
 orchestrator exits 3. The command's own exit code is passed through. `--node` and `--model`
-choose the node. Details, including force-release, are in
+choose the node. `--wait SECONDS` (default 0) retries every 5 s while the gateway marks the
+refusal waitable (the node is held or switching) and exits 2 with the last refusal at the
+deadline. Node updates run with no traffic, so they pass `--node` with `--allow-empty-routing`:
+that one lease may take the last serving node, and chat requests meanwhile get an immediate 503
+worded as maintenance. Agents never pass it; every other lease keeps the minimum above
+([ADR 0028](docs/adr/0028-per-lease-opt-in-to-empty-routing.md)). Details, including
+force-release, are in
 [the node test lease spec](docs/specs/20261025-node-test-lease.md).
 
 An API key used both to reserve and to call `/v1/chat/completions` needs a path prefix that

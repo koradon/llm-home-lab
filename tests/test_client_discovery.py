@@ -702,6 +702,7 @@ def test_async_lease_switch_e2e_with_runner_heartbeat_and_release(tmp_path: Path
             host_id: str | None,
             model: str | None,
             ceiling_s: int | None,
+            allow_empty_routing: bool = False,
         ) -> Mapping[str, object]:
             body: dict[str, object] = {"holder": holder}
             if host_id is not None:

@@ -6,6 +6,9 @@ from datetime import datetime, timedelta
 from typing import NoReturn
 
 from llm_home_lab.leases.models import (
+    REFUSAL_HELD,
+    REFUSAL_NOT_SERVING,
+    REFUSAL_ROUTING_MINIMUM,
     LeaseEndedError,
     LeaseInvalidError,
     LeaseNotFoundError,
@@ -44,10 +47,13 @@ class NodeLeaseBook:
         model: str | None,
         ceiling: timedelta | None,
         now: datetime,
+        allow_empty_routing: bool = False,
     ) -> NodeLease:
         cleaned = holder.strip()
         if not cleaned:
             raise LeaseInvalidError("holder must not be empty")
+        if allow_empty_routing and host_id is None:
+            raise LeaseInvalidError("allow_empty_routing needs host_id")
         if ceiling is None:
             ceiling = self._settings.default_ceiling
         if ceiling <= timedelta(0):
@@ -65,7 +71,9 @@ class NodeLeaseBook:
                 host = known.get(host_id)
                 if host is None:
                     raise HostNotRegisteredError(host_id)
-                return self._reserve_specific(host, hosts, cleaned, model, ceiling, now)
+                return self._reserve_specific(
+                    host, hosts, cleaned, model, ceiling, now, allow_empty_routing
+                )
             return self._reserve_any(hosts, cleaned, model, ceiling, now)
 
     def require(self, token: str, now: datetime) -> NodeLease:
@@ -87,6 +95,17 @@ class NodeLeaseBook:
                 self._drop_unlocked(lease)
                 return False
             return True
+
+    def is_empty_routing_held(self, host_id: str, now: datetime) -> bool:
+        """True while a live lease on this node was granted past the routing minimum."""
+        with self._lock:
+            lease = self._by_host.get(host_id)
+            return (
+                lease is not None
+                and lease.allow_empty_routing
+                and now < lease.expires_at
+                and now < lease.hard_expires_at
+            )
 
     def heartbeat(self, token: str, now: datetime) -> NodeLease:
         with self._lock:
@@ -135,24 +154,40 @@ class NodeLeaseBook:
         model: str | None,
         ceiling: timedelta,
         now: datetime,
+        allow_empty_routing: bool,
     ) -> NodeLease:
         if model is not None and not host.serves_requested_model:
-            self._refuse(hosts, f"{host.host_id} does not serve model {model!r}")
+            self._refuse(
+                hosts, f"{host.host_id} does not serve model {model!r}", REFUSAL_NOT_SERVING
+            )
         existing = self._by_host.get(host.host_id)
         if existing is not None:
             self._refuse(
                 hosts,
                 f"{host.host_id} is already reserved by {existing.holder} "
                 f"until {existing.expires_at.isoformat()}",
+                REFUSAL_HELD,
             )
-        if host.healthy and self._active_count(hosts) - 1 < self._settings.min_active_nodes:
+        if (
+            not allow_empty_routing
+            and host.healthy
+            and self._active_count(hosts) - 1 < self._settings.min_active_nodes
+        ):
             remaining = self._active_count(hosts) - 1
             self._refuse(
                 hosts,
                 f"reserving {host.host_id} would leave {remaining} active "
                 f"node(s) in routing (minimum {self._settings.min_active_nodes})",
+                REFUSAL_ROUTING_MINIMUM,
             )
-        return self._grant(host.host_id, holder, ceiling, now, requested_model=model)
+        return self._grant(
+            host.host_id,
+            holder,
+            ceiling,
+            now,
+            requested_model=model,
+            allow_empty_routing=allow_empty_routing,
+        )
 
     def _reserve_any(
         self,
@@ -167,10 +202,10 @@ class NodeLeaseBook:
             reason = (
                 f"no node serves model {model!r}" if model is not None else "no node is registered"
             )
-            self._refuse(hosts, reason)
+            self._refuse(hosts, reason, REFUSAL_NOT_SERVING)
         free = [host for host in matching if host.host_id not in self._by_host]
         if not free:
-            self._refuse(hosts, "no node is free")
+            self._refuse(hosts, "no node is free", REFUSAL_HELD)
         active_free = sorted((host for host in free if host.healthy), key=lambda host: host.host_id)
         spare = self._active_count(hosts) - self._settings.min_active_nodes
         if spare <= 0 or not active_free:
@@ -178,6 +213,7 @@ class NodeLeaseBook:
                 hosts,
                 "no node can be reserved without leaving routing below the minimum of "
                 f"{self._settings.min_active_nodes} active node(s)",
+                REFUSAL_ROUTING_MINIMUM,
             )
         return self._grant(active_free[0].host_id, holder, ceiling, now, requested_model=model)
 
@@ -189,6 +225,7 @@ class NodeLeaseBook:
         now: datetime,
         *,
         requested_model: str | None = None,
+        allow_empty_routing: bool = False,
     ) -> NodeLease:
         hard_expires_at = now + ceiling
         lease = NodeLease(
@@ -199,6 +236,7 @@ class NodeLeaseBook:
             hard_expires_at=hard_expires_at,
             created_at=now,
             requested_model=requested_model,
+            allow_empty_routing=allow_empty_routing,
         )
         self._by_host[host_id] = lease
         self._by_token[lease.token] = lease
@@ -229,8 +267,8 @@ class NodeLeaseBook:
         self._by_host.pop(lease.host_id, None)
         self._by_token.pop(lease.token, None)
 
-    def _refuse(self, hosts: Sequence[ReservableHost], reason: str) -> NoReturn:
-        raise LeaseRefusedError(f"{reason}\n{self._roster(hosts)}")
+    def _refuse(self, hosts: Sequence[ReservableHost], message: str, reason: str) -> NoReturn:
+        raise LeaseRefusedError(f"{message}\n{self._roster(hosts)}", reason=reason)
 
     def _roster(self, hosts: Sequence[ReservableHost]) -> str:
         if not hosts:

@@ -64,6 +64,11 @@ the lease is gone and the node is back in ordinary routing.
 Refusal is `409` `lease_refused`. An unknown `host_id` is `404`. A ceiling above the server
 maximum, or an empty holder, is `400`.
 
+A refusal carries `error.reason` (`routing_minimum`, `held`, `switching` or `not_serving`) and
+`error.waitable` (`true` for `held` and `switching`); a refusal the gateway does not classify has
+neither. `allow_empty_routing` (default `false`) is accepted only with `host_id`, else `400`; that
+one lease skips the routing minimum ([ADR 0028](../adr/0028-per-lease-opt-in-to-empty-routing.md)).
+
 `POST /v1/node-leases/heartbeat` and `DELETE /v1/node-leases` require `X-LLM-Node-Lease`. A
 wrong or unknown token is `403`. An ended lease is `409` `lease_ended` on heartbeat and on
 release, and that call drops it.
