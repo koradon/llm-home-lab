@@ -406,6 +406,14 @@ still generating or stalled, and resending the same prompt could compound the wa
 `LMSTUDIO_MAX_RETRIES` only covers a connection failure before any output has arrived at all
 (e.g. LM Studio not running yet).
 
+Client-managed nodes follow a stricter rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
+`NODE_CLIENT_MAX_RETRIES` (default `2`) resends a chat only after a refused connection, which proves
+no request byte left the gateway. A connect or pool timeout also counts as never sent, but it is not
+resent: it fails at once (a non-streaming caller gets `504 backend_timeout`; a streaming caller gets an empty HTTP `200` today, a known defect). Any other failure before the first visible output
+(a lost reply, a server disconnect, a read or write timeout) may mean the node is already generating,
+so the gateway does not send the chat again. It answers `502` with code `backend_delivery_uncertain`,
+streaming or not, and leaves the decision to the caller.
+
 `LMSTUDIO_TIMEOUT` and `LLAMASERVER_TIMEOUT` default to **1800 seconds of read silence**,
 covering the first response bytes and later gaps. This generous ceiling permits multi-minute
 prefill and does not limit total generation duration while bytes keep arriving. Increase it for
@@ -417,7 +425,8 @@ not prove that older inference exchanges are progressing (see
 **Independent transport bounds**: `*_CONNECT_TIMEOUT`, `*_POOL_TIMEOUT` and `*_WRITE_TIMEOUT`
 default to 10, 10 and 60 seconds. Health checks retain an independent 10-second timeout. These
 bounds remain finite when reads are explicitly unbounded. Timeouts fail without retry and return
-`504 backend_timeout` before response headers; an already-started stream closes on error.
+`504 backend_timeout` before response headers (a client node's read or write timeout before its first
+visible output returns `502 backend_delivery_uncertain` instead, see above); an already-started stream closes on error.
 
 Disconnecting the inbound client cancels and awaits backend work before returning its node slot,
 for both response modes. Queue waits and streaming bodies closed before first iteration also

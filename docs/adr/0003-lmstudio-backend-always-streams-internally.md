@@ -4,6 +4,8 @@
 
 accepted
 
+Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): client-managed nodes now resend a chat only after a refused connection, not after any connection failure.
+
 ## Context and Problem Statement
 
 `LMSTUDIO_TIMEOUT` (default 30s) is an httpx read timeout. For the non-streaming

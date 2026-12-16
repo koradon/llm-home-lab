@@ -27,3 +27,4 @@
 | [0023-qwen4-native-context-opencode.md](0023-qwen4-native-context-opencode.md) | Advertise Qwen4's native context in OpenCode | accepted |
 | [0024-report-backend-request-errors-before-response-starts.md](0024-report-backend-request-errors-before-response-starts.md) | Report backend request errors before the response starts | accepted |
 | [0025-prefix-content-affinity-routing.md](0025-prefix-content-affinity-routing.md) | Prefix-content affinity routing | accepted |
+| [0026-never-resend-a-chat-that-may-have-reached-a-node.md](0026-never-resend-a-chat-that-may-have-reached-a-node.md) | Never resend a chat that may have reached a node | accepted |

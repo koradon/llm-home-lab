@@ -15,6 +15,7 @@ from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
+    BackendDeliveryUncertainError,
     BackendError,
     BackendHealth,
     BackendResponse,
@@ -61,6 +62,19 @@ class NodeClientError(BackendError):
         self.status_code = status_code
         self.code = code
         self.message = message
+
+
+class NodeAuthenticationError(NodeClientError):
+    """A client-managed node answered 401 or 403: reachable, but it refused our credentials."""
+
+
+_AUTH_REFUSAL_STATUSES = frozenset({401, 403})
+
+
+def _raise_if_auth_refused(response: httpx.Response) -> None:
+    if response.status_code in _AUTH_REFUSAL_STATUSES:
+        code, message = _extract_client_error(response)
+        raise NodeAuthenticationError(response.status_code, code, message)
 
 
 @dataclass(frozen=True)
@@ -192,10 +206,15 @@ class NodeClientBackend:
         return BackendHealth(healthy=True, detail="ok")
 
     async def get_capabilities(self) -> ClientCapabilitiesSnapshot | None:
+        """Return the catalog, ``None`` when the node is unreachable or answers badly.
+
+        Raises ``NodeAuthenticationError`` when the node refuses the credentials (401/403).
+        """
         try:
             response = await self._client.get("/v1/node/capabilities", timeout=self.health_timeout)
         except httpx.TransportError:
             return None
+        _raise_if_auth_refused(response)
         if response.status_code != 200:
             return None
         try:
@@ -205,10 +224,15 @@ class NodeClientBackend:
         return parse_capabilities(payload)
 
     async def get_status(self) -> ClientStatusSnapshot | None:
+        """Return the node status, ``None`` when it is unreachable or answers badly.
+
+        Raises ``NodeAuthenticationError`` when the node refuses the credentials (401/403).
+        """
         try:
             response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
         except httpx.TransportError:
             return None
+        _raise_if_auth_refused(response)
         if response.status_code != 200:
             return None
         try:
@@ -243,6 +267,7 @@ class NodeClientBackend:
         except httpx.TransportError as exc:
             raise BackendConnectionError(str(exc)) from exc
         if response.status_code not in (200, 202):
+            _raise_if_auth_refused(response)
             code, message = _extract_client_error(response)
             raise NodeClientError(response.status_code, code, message)
         parsed = _parse_json_status(response)
@@ -269,11 +294,15 @@ class NodeClientBackend:
             return 204, None
         if response.status_code == 202:
             return 202, _parse_json_status(response)
+        _raise_if_auth_refused(response)
         code, message = _extract_client_error(response)
         raise NodeClientError(response.status_code, code, message)
 
     async def list_models(self) -> list[str] | None:
-        status = await self.get_status()
+        try:
+            status = await self.get_status()
+        except NodeAuthenticationError:
+            return None
         if status is None:
             return None
         if status.ready and status.active_model:
@@ -297,7 +326,7 @@ class NodeClientBackend:
             "stream_options": {"include_usage": True},
         }
         attempts = self._max_retries + 1
-        last_error: httpx.TransportError | None = None
+        last_error: httpx.ConnectError | None = None
 
         for _ in range(attempts):
             received_any = False
@@ -322,8 +351,15 @@ class NodeClientBackend:
 
                         if choices:
                             choice = choices[0]
-                            received_any = True
                             delta = choice.get("delta") or {}
+                            # A role-only or reasoning-only delta shows no output to the
+                            # caller, so a drop after it still leaves the reply unseen.
+                            if (
+                                delta.get("content")
+                                or delta.get("tool_calls")
+                                or choice.get("finish_reason") is not None
+                            ):
+                                received_any = True
                             yield BackendChunk(
                                 content=delta.get("content") or "",
                                 finish_reason=choice.get("finish_reason"),
@@ -331,20 +367,42 @@ class NodeClientBackend:
                                 tool_calls=delta.get("tool_calls"),
                             )
                         elif chunk_usage is not None:
-                            received_any = True
                             yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
                 return
-            except httpx.TimeoutException as exc:
+            except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # httpcore raises both before it writes a request byte, so these count as
+                # never sent. They still fail at once: another route is a later change.
                 logger.error("backend %s request timed out: %s", self.backend_id, exc)
                 raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
+            except httpx.TimeoutException as exc:
+                # A read or write timeout leaves open whether the node took the chat.
+                if received_any:
+                    logger.error("backend %s request timed out: %s", self.backend_id, exc)
+                    raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
+                logger.error(
+                    "backend %s delivery uncertain, chat not resent: %s", self.backend_id, exc
+                )
+                raise BackendDeliveryUncertainError(
+                    f"chat may have reached {self.backend_id} and timed out before the "
+                    f"first visible output: {str(exc) or type(exc).__name__}"
+                ) from exc
+            except httpx.ConnectError as exc:
+                # Only a refused connection is safe to send again at the same address.
+                last_error = exc
+                continue
             except httpx.TransportError as exc:
                 if received_any:
                     logger.error(
                         "backend %s connection failed mid-stream: %s", self.backend_id, exc
                     )
                     raise BackendConnectionError(str(exc)) from exc
-                last_error = exc
-                continue
+                logger.error(
+                    "backend %s delivery uncertain, chat not resent: %s", self.backend_id, exc
+                )
+                raise BackendDeliveryUncertainError(
+                    f"chat may have reached {self.backend_id} and the reply was lost: "
+                    f"{str(exc) or type(exc).__name__}"
+                ) from exc
 
         logger.error(
             "backend %s unreachable after %d attempts: %s", self.backend_id, attempts, last_error

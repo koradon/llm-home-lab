@@ -23,14 +23,18 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - Every 5 s poll tick calls `GET /v1/node/status` for client-backed nodes, and refreshes `GET /v1/node/capabilities` whenever `catalog_revision` changes or `catalog_stale` is true.
    - Exposes all discovered `parallel` slots (`max_concurrent_requests` matches the active/default engine slot count; no client-side capping).
    - Surfaces `memory_pressure` and `swap_used_mb` passively in `GET /v1/nodes` (`client_state`); never blocks routing or zeroes slots based on `memory_pressure`.
+   - A node answering `401` or `403` on status or capabilities is unhealthy with detail `client authentication refused (HTTP n)` in `GET /health/ready`, separate from `client status unreachable`.
    - Offline client nodes remain persisted in SQLite with `status: "offline"` and `catalog_stale: true`.
 4. **Servability-gated async lease switching**:
    - Client-backed nodes can be leased for any discovered model (`hot` or `cold`) only when `weights_present` is `true`.
    - `POST /v1/node-leases` initiates `POST /v1/node/switch` on the client node and returns `201` with `ready: false`, `state`, and `transition` while switching; a node refusal rolls back the gateway lease immediately and returns `409`.
-   - `POST /v1/node-leases/heartbeat` polls `/v1/node/status`, renews the node holder TTL when ready, and returns updated `ready`, `state`, and `transition`.
+   - `POST /v1/node-leases/heartbeat` polls `/v1/node/status`, renews the node holder TTL when ready, and returns updated `ready`, `state`, and `transition`. State is `unreachable` when the node does not answer and `authentication_refused` when it answers `401` or `403`.
    - `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` call `POST /v1/node/release` on the client node.
    - `llm-home-lab-run` accepts `--switch-timeout-s` (default `1200`) and polls heartbeat with progress logging until `ready: true`, releasing the lease cleanly on switch error or timeout.
-5. **Safe `usage` token accounting**:
+5. **Chat delivery** ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
+   - A chat to a client node is sent again, at the same address, only after a refused connection (`ConnectError`). A connect timeout counts as never sent but fails at once.
+   - Any other failure before the first visible output, meaning the first chunk with content, a tool call or a finish reason (read error, write error, server disconnect, read or write timeout) is never resent. Streaming and non-streaming callers both get `502` with code `backend_delivery_uncertain` before any response header.
+6. **Safe `usage` token accounting**:
    - Both streaming (`_stream_chunks`) and non-streaming (`collect_completion`) safely default missing or null `prompt_tokens` / `completion_tokens` to `0`.
 
 ## Acceptance Scenarios
