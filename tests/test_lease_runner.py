@@ -448,10 +448,13 @@ def test_without_wait_a_waitable_refusal_exits_at_once():
     api = _ScriptedApi([_held()])
     clock = _Clock()
 
-    code = _run(api, clock, [], wait_s=0)
+    lines: list[str] = []
+
+    code = _run(api, clock, lines, wait_s=0)
 
     assert code == EXIT_REFUSED
     assert clock.sleeps == []
+    assert not any("gave up" in line for line in lines)
 
 
 def test_interrupt_while_waiting_stops_with_nothing_reserved():
