@@ -26,6 +26,7 @@ from llm_home_lab.api.lease_runtime import (
 )
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, SlotStreamingResponse
 from llm_home_lab.api.models import ChatCompletionRequest, Message
+from llm_home_lab.api.silence_check import NodeChatBook, SilenceCheck, watch_for_lost_chat
 from llm_home_lab.backends.base import (
     BackendConnectionError,
     BackendDeliveryUncertainError,
@@ -510,6 +511,8 @@ def create_app(
     min_curation_nodes: int = 0,
     max_nodes_per_model: int | None = None,
     route_clock: Callable[[], float] | None = None,
+    silence_clock: Callable[[], float] | None = None,
+    silence_sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -537,6 +540,9 @@ def create_app(
     backends_by_route: dict[tuple[str, str], tuple[HostCapabilities, ChatBackend]] = {}
     routes: dict[str, NodeRoute] = {}
     route_now = route_clock or time.monotonic
+    silence_now = silence_clock or time.monotonic
+    silence_wait = silence_sleep or asyncio.sleep
+    node_chats = NodeChatBook(silence_now)
 
     def _route_for(host_id: str, capabilities: HostCapabilities) -> NodeRoute:
         route = routes.get(host_id)
@@ -1790,6 +1796,36 @@ def create_app(
                     _release_model_slot(reserved_host, entry.id)
                 if trial_owned:
                     health_monitor.release_model_trial(host.host_id, entry.id)
+
+    def _silence_check(host: HostInfo) -> SilenceCheck | None:
+        """The check for a chat on this client node, or ``None`` when it has no status to read."""
+        targets = _route_for(host.host_id, host.capabilities).read_targets()
+        if not targets or not hasattr(
+            _backend_at(host.host_id, host.capabilities, targets[0].url), "get_status"
+        ):
+            return None
+
+        async def read_status() -> ClientStatusSnapshot | None:
+            # The route is decided afresh for each read, so a node that moved to its other
+            # address is read there and is not mistaken for a silent one.
+            for target in _route_for(host.host_id, host.capabilities).read_targets():
+                get_status = getattr(
+                    _backend_at(host.host_id, host.capabilities, target.url), "get_status", None
+                )
+                if get_status is None:
+                    return None
+                status: ClientStatusSnapshot | None = await get_status()
+                if status is not None:
+                    return status
+            return None
+
+        return SilenceCheck(
+            node_id=host.host_id,
+            book=node_chats,
+            read_status=read_status,
+            clock=silence_now,
+            sleep=silence_wait,
+        )
 
     async def _check_route_leg(host: HostInfo, backend: ChatBackend) -> ProbeOutcome:
         get_capabilities = getattr(backend, "get_capabilities", None)
@@ -3227,6 +3263,8 @@ def create_app(
         # Read from the host this chat reserved, so a node removed while it runs still counts.
         resendable = _is_client_host(reserved_host) and not is_router_host
         activity_node_holder["resendable"] = "yes" if resendable else None
+        silence = _silence_check(reserved_host) if resendable else None
+        leave_book = node_chats.enter(decision.backend_id) if resendable else (lambda: None)
 
         def _record_failover_failure(exc: BaseException) -> None:
             if not failover_in_play:
@@ -3245,6 +3283,7 @@ def create_app(
         if request.stream:
 
             def _release_stream_slot() -> None:
+                leave_book()
                 _release_model_slot(reserved_host, request.model)
                 record_activity("failed")
 
@@ -3266,11 +3305,19 @@ def create_app(
             )
             # Read the backend status or first chunk before any response headers.
             try:
-                await chunks.prefetch()
-            except BaseException:
+                if silence is None:
+                    await chunks.prefetch()
+                else:
+                    await watch_for_lost_chat(chunks.prefetch(), silence)
+            except BaseException as exc:
                 await chunks.aclose()
                 if is_router_host:
                     health_monitor.release_model_trial(decision.backend_id, request.model)
+                if silence is not None and isinstance(exc, BackendDeliveryUncertainError):
+                    health_monitor.record_probe(
+                        decision.backend_id, healthy=False, at=_health_now()
+                    )
+                    _record_failover_failure(exc)
                 raise
             pending = chunks.pending_error()
             if isinstance(pending, BackendError):
@@ -3339,11 +3386,12 @@ def create_app(
         backend_call_start = time.perf_counter()
         try:
             try:
-                result = await backend.complete(
+                call = backend.complete(
                     request
                     if backend_model is None
                     else request.model_copy(update={"model": backend_model})
                 )
+                result = await (call if silence is None else watch_for_lost_chat(call, silence))
             except BackendError as exc:
                 if is_router_host and _is_loading_response_error(exc):
                     health_monitor.release_model_trial(decision.backend_id, request.model)
@@ -3382,6 +3430,7 @@ def create_app(
                     )
                 raise
             finally:
+                leave_book()
                 _release_model_slot(reserved_host, request.model)
             backend_call_latency_ms = (time.perf_counter() - backend_call_start) * 1000
 

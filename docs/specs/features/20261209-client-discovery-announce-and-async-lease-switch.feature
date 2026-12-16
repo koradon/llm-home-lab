@@ -49,6 +49,20 @@ Feature: Client-backed node discovery, announce, and async lease switch
     Then the caller receives 502 with code backend_delivery_uncertain before any stream header
     And the node received the chat exactly twice
 
+  Scenario: A node that stops reporting the chat is noticed in seconds
+    Given two announced client-backed nodes
+    And the first holds a chat that has shown the caller nothing
+    And the first stops answering /v1/node/status or reports fewer chats than the gateway sent
+    When three status reads in a row, about 5 seconds apart, do not show the chat
+    Then the gateway sends the chat once more to the second node and the caller receives 200
+
+  Scenario: A node that keeps reporting the chat is never cut off
+    Given an announced client-backed node that reports a chat it is still reading the prompt of
+    When 30 minutes pass without visible output
+    Then the gateway does not send the chat again
+    And a status read that fails once or twice and then shows the chat starts the count over
+    And an authentication refusal on the status read is not a miss
+
   Scenario: A lost chat is not queued when no node can take the second send
     Given a client node lost the reply of a chat before any visible output
     And no node can take a second send right now

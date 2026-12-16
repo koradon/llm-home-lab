@@ -102,6 +102,11 @@ byte-gap timeout (see the [configuration reference](../../README.md#configuratio
 A timeout before headers returns HTTP 504 with the
 OpenAI envelope and `error.code=backend_timeout`, except a client node's read or write timeout before its first visible output, which returns HTTP 502 `backend_delivery_uncertain` once the gateway's second send has failed too ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md), [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)). After streaming headers are sent, errors close
 the stream. A response making byte progress can exceed the gap budget in total duration.
+For a client node, a chat that has shown the caller nothing is also checked against the node's
+`/v1/node/status` about every 5 seconds: three misses in a row (a failed or slow read, or a
+`lab_in_flight` below the chats this gateway sent at least 5 seconds earlier) count as a lost
+reply and take the second send of ADR 0029, while a node that keeps reporting the chat is waited
+for up to the gap budget. An authentication refusal is not a miss.
 See [ADR-0014](../adr/0014-request-lifetimes-and-finite-progress.md).
 
 ## Acceptance scenarios (BDD)

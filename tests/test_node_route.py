@@ -219,3 +219,24 @@ def test_changing_the_lan_scheme_keeps_the_same_route_without_a_new_window() -> 
 
     assert route.target() is not None
     assert route.target().url == "https://nas.local:8081"  # type: ignore[union-attr]
+
+
+def test_a_read_may_try_the_other_address_until_it_fails_or_answers_as_another_node() -> None:
+    clock = Clock()
+    route = _route(clock)
+    _check(route, "lan", "up")
+    _check(route, "tailscale", "up")
+
+    both = [(t.kind, t.url) for t in route.read_targets()]
+    _check(route, "tailscale", "wrong_node")
+    only_lan = [(t.kind, t.url) for t in route.read_targets()]
+
+    assert both == [("lan", LAN), ("tailscale", TAILNET)]
+    assert only_lan == [("lan", LAN)]
+
+
+def test_a_read_has_no_address_for_a_disabled_node() -> None:
+    route = NodeRoute(Clock())
+    route.configure(RouteEndpoints(LAN, TAILNET), enabled=False)
+
+    assert route.read_targets() == []

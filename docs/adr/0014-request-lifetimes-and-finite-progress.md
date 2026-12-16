@@ -6,6 +6,8 @@ accepted — supersedes [ADR-0010](0010-unbounded-gap-timeout-by-default-for-lms
 
 Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): for client-managed nodes a lost reply or a read or write timeout before the first visible output is `502 backend_delivery_uncertain` before any header, after the gateway sent the chat once more ([ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 
+Amended by the silent-node check below: for client-managed nodes, a chat that has shown the caller nothing is checked against the node's status every 5 seconds, so a node that lost it is noticed in seconds, not after the 1800-second read silence.
+
 ## Context and Problem Statement
 
 On 2026-11-01 a shared LAN interruption was followed by three Mini nodes retaining all eight
@@ -68,6 +70,28 @@ Use explicit request ownership and independent transport-phase bounds:
   making progress. Saturation alone is not proof of a stall.
 - TCP keepalive, richer request logging, transport metrics and mismatch watchdogs remain follow-up
   work. This change does not alter production settings or reconcile counters from external load.
+
+## Amendment: notice a silent client node in seconds
+
+The 1800-second limit still decides how long a node that keeps the chat may stay silent. It was also the only way to learn that a node had restarted or dropped the chat: the caller waited the full read silence, up to 30 minutes, for a reply that would never come (three such silences on 2026-12-15).
+
+For a chat on a client-managed node that has produced no visible output (no content, tool call or finish reason; a reasoning-only reply does not count), the gateway reads the node's `/v1/node/status` reply about every 5 seconds. The node program is unchanged: `lab_in_flight` already says how many gateway chats it holds.
+
+- A read is a **miss** when it fails, answers badly, takes more than 5 seconds, or reports a `lab_in_flight` lower than the number of chats this gateway has on that node. **Three misses in a row** count as a lost reply: the chat is cancelled and goes through the one second send of [ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md) as a `BackendDeliveryUncertainError`, with the same reason label, health record and error after a second failure. A node that vanishes is noticed after about 15 seconds; reads that hang for their full 5 seconds make it about 30.
+- A read that shows the chat starts the count over. While the node reports the chat the gateway keeps waiting up to the read limit, so a prompt read of 30 minutes is never cut.
+- An authentication refusal (`401` or `403`) proves the node answered and says nothing about the chat: it is neither a miss nor a reset, and the read limit stays the backstop.
+- The read uses the node's current route ([ADR 0027](0027-one-route-decision-per-node.md)). When that address fails, the other address is tried in the same read unless it failed or answered as another node, so a node reachable only there is not counted as silent.
+- **Counting our chats.** The gateway keeps the time each chat was sent to each node. A read expects every chat sent at least one interval (5 seconds) before the read began, because a status composed before a chat arrived cannot show it. A chat sent a moment ago is never a miss.
+- **Other gateways and leases.** A chat from another gateway or from a lease holder also raises `lab_in_flight`, and the gateway cannot tell it apart. The check therefore only ever misses a chat when the node shows fewer chats than this gateway sent. A foreign chat can hide a lost one; the read limit then catches it as before. This errs towards waiting, never towards sending a chat that is still running.
+- The check stops when the first visible output arrives, when the chat ends or when the caller leaves; a caller that leaves cancels the check and the chat and starts no second send. Only client-managed chats that can be sent once more are checked; LM Studio and llama.cpp nodes keep the read limit alone.
+- The interval, read timeout and number of misses are constants in `api/silence_check.py`; tests drive them with a controlled clock.
+
+### Consequences of the amendment
+
+- Good, because a lost reply that used to cost up to 1800 seconds now reaches the other node in about 15 to 30 seconds.
+- Good, because a slow prompt read is not cut while the node reports it.
+- Bad, because a node that is slow to answer status reads while busy can be mistaken for silent; three consecutive 5-second misses are required.
+- Bad, because an extra status read per watched chat every 5 seconds loads each node a little.
 
 ## Related
 
