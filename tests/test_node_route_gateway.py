@@ -7,7 +7,8 @@ traffic to a node".
 
 from __future__ import annotations
 
-import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -40,9 +41,13 @@ class CountingServer(FakeNodeClientServer):
     def __init__(self, **options: Any) -> None:
         super().__init__(**options)
         self.requests: list[str] = []
+        # Fails only the control-plane reads, so a chat already in flight is untouched.
+        self.probes_fail = False
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request.url.path)
+        if self.probes_fail and request.url.path.startswith("/v1/node/"):
+            raise httpx.ConnectError("probes fail", request=request)
         return super()._handle(request)
 
     @property
@@ -376,28 +381,29 @@ def test_changing_the_route_does_not_rewrite_the_saved_base_url(tmp_path: Path) 
     assert registry.get("node-a").capabilities.base_url == LAN
 
 
-class SlowPrefillServer(CountingServer):
-    """Answers a chat only after a long wait, as a node prefilling a large prompt does."""
-
-    async def _handle_async(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/chat/completions":
-            await asyncio.sleep(0.3)
-        return await super()._handle_async(request)
-
-
-def test_a_long_prefill_neither_switches_the_route_nor_adds_a_generation(tmp_path: Path) -> None:
-    servers = {LAN: SlowPrefillServer(), TAILNET: CountingServer()}
-    clock = Clock()
-    client, _ = _gateway(tmp_path, servers, clock)
+def test_a_long_prefill_keeps_its_lan_connection_while_the_route_moves_to_tailscale(
+    tmp_path: Path,
+) -> None:
+    servers = _two_networks(hold_user_chats=True)
+    client, _ = _gateway(tmp_path, servers, Clock())
     _register(client, addresses=_both_addresses())
     _poll(client)
 
-    reply = _chat(client)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        chat = pool.submit(_chat, client)
+        deadline = time.monotonic() + 5
+        while not servers[LAN].user_chats_started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        servers[LAN].probes_fail = True
+        _poll(client)
+        route_during_prefill = _node(client)["route"]["active"]
+        servers[LAN].release_chats.set()
+        reply = chat.result(timeout=10)
 
+    assert route_during_prefill == "tailscale"
     assert reply.status_code == 200
     assert servers[LAN].generations == 1
     assert servers[TAILNET].generations == 0
-    assert _node(client)["route"]["active"] == "lan"
 
 
 def test_both_addresses_down_send_nothing_and_the_lan_recovers_when_it_answers(
@@ -419,6 +425,8 @@ def test_both_addresses_down_send_nothing_and_the_lan_recovers_when_it_answers(
     assert none_active is None
     assert servers[LAN].generations == 0
     assert servers[TAILNET].generations == 0
+    assert "/v1/chat/completions" not in servers[LAN].requests
+    assert "/v1/chat/completions" not in servers[TAILNET].requests
     assert _node(client)["route"]["active"] == "lan"
     assert _chat(client).status_code == 200
 
