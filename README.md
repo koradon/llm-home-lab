@@ -420,7 +420,7 @@ connection that survived its own tries, a connect timeout and a `5xx` reply, for
 A lost reply can therefore cost one extra generation. A `4xx` reply, a pool timeout and any failure after the first
 visible output are not sent again. If the second send fails too, the caller gets the error it would have had: `502`
 with code `backend_delivery_uncertain` for a lost reply, `503` or `504` otherwise, always before any stream header.
-Each second send is logged and counted in `llm_home_lab_chat_resends_total{host_id,reason}`. The gateway sets no
+The second send never waits for a free node or a model switch: if no node can take it, the caller gets the first failure at once. Each second send that reaches a node is logged and counted in `llm_home_lab_chat_resends_total{host_id,reason}`. The gateway sets no
 `x-should-retry` header, and LM Studio and llama.cpp nodes keep the rule above.
 
 `LMSTUDIO_TIMEOUT` and `LLAMASERVER_TIMEOUT` default to **1800 seconds of read silence**,

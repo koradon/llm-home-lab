@@ -1,4 +1,4 @@
-"""The gateway sends a lost client-node chat one more time (ADR 0028, LLHL-56 part 1).
+"""The gateway sends a lost client-node chat one more time (ADR 0028).
 
 While the caller has seen no output, a chat that fails on a client node goes out once more:
 to another eligible node first, to the same node when it is the only one. The failures that
@@ -13,7 +13,9 @@ import asyncio
 import contextlib
 import json
 import sqlite3
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,10 +42,11 @@ from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
+from llm_home_lab.routing.store import StickySessionStore
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 MODEL = "qwen4-35b-a3b"
-URLS = {"node-a": "http://node-a.example:8081", "node-b": "http://node-b.example:8081"}
+URLS = {f"node-{n}": f"http://node-{n}.example:8081" for n in "abc"}
 
 
 class _ThenDrops(httpx.AsyncByteStream):
@@ -68,6 +71,7 @@ class _ScriptedNode(FakeNodeClientServer):
         super().__init__(node_id=node_id, active_engine="splash", active_model=MODEL)
         self.script = script
         self.posts = 0
+        self.on_lost: Callable[[], None] = lambda: None
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path != "/v1/chat/completions":
@@ -77,6 +81,7 @@ class _ScriptedNode(FakeNodeClientServer):
         if behaviour == "ok":
             return super()._handle(request)
         if behaviour == "lost":
+            self.on_lost()
             raise httpx.ReadError("reply lost after POST", request=request)
         if behaviour == "refused":
             raise httpx.ConnectError("connection refused", request=request)
@@ -183,7 +188,7 @@ def test_a_lost_reply_goes_to_the_other_node_and_the_caller_gets_its_answer(
     assert counts == {
         'llm_home_lab_chat_resends_total{host_id="node-a",reason="delivery_uncertain"}': "1"
     }
-    assert "node=node-a" in caplog.text and "sending it once more" in caplog.text
+    assert "node=node-a" in caplog.text and "sent once more to node=node-b" in caplog.text
     assert "x-should-retry" not in response.headers
     [entry] = gateway.activity.recent(limit=5)
     assert (entry.node, entry.status) == ("node-b", "completed")
@@ -342,18 +347,69 @@ def test_a_session_moves_to_the_node_that_answered_the_second_send(tmp_path: Pat
     assert (node_a.posts, node_b.posts) == (2, 2)
 
 
-def test_a_session_on_the_only_node_keeps_its_binding_after_the_second_send(
+def test_a_session_bound_to_another_node_keeps_its_binding_when_a_different_node_loses_a_chat(
     tmp_path: Path,
 ) -> None:
-    node = _ScriptedNode("node-a", "ok", "lost", "ok")
-    gateway = _Gateway(tmp_path, node)
+    store = tmp_path / "sticky.db"
+    StickySessionStore(str(store)).save("conv-1", "node-c")
+    node_a, node_b = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-b", "ok")
+    node_c = _ScriptedNode("node-c", "ok")
+    gateway = _Gateway(tmp_path, node_a, node_b, node_c, sticky_db_path=str(store))
 
     with gateway.client() as client:
-        _post(client, stream=False, session_id="conv-1")
+        for _ in range(3):
+            gateway.monitor.record_probe("node-c", False, datetime.now(UTC))
         response = _post(client, stream=False, session_id="conv-1")
 
     assert response.status_code == 200
-    assert gateway.router.sticky_backend_for("conv-1") == "node-a"
+    assert (node_a.posts, node_b.posts, node_c.posts) == (1, 1, 0)
+    assert _store_rows(store) == {"conv-1": "node-c"}
+
+
+def test_one_answered_request_records_one_failover_outcome(tmp_path: Path) -> None:
+    node_a, node_b = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-b", "ok")
+    node_c = _ScriptedNode("node-c", "ok")
+    gateway = _Gateway(tmp_path, node_a, node_b, node_c)
+
+    with gateway.client() as client:
+        for _ in range(3):
+            gateway.monitor.record_probe("node-c", False, datetime.now(UTC))
+        response = _post(client, stream=False)
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 200
+    assert "llm_home_lab_failover_success_ratio 1.0" in metrics
+
+
+def _deregister(gateway: _Gateway) -> None:
+    gateway.registry.deregister("node-a")
+
+
+def _disable(gateway: _Gateway) -> None:
+    host = gateway.registry.get("node-a")
+    host.capabilities = replace(host.capabilities, enabled=False)
+
+
+@STREAMING
+@pytest.mark.parametrize("remove", [_deregister, _disable], ids=["deregistered", "disabled"])
+def test_a_second_send_that_no_node_can_take_gives_the_first_failure_at_once(
+    tmp_path: Path, stream: bool, remove: Callable[[_Gateway], None]
+) -> None:
+    node = _ScriptedNode("node-a", "lost", "ok")
+    gateway = _Gateway(tmp_path, node)
+
+    with gateway.client() as client:
+        node.on_lost = lambda: remove(gateway)
+        started = time.monotonic()
+        response = _post(client, stream=stream)
+        elapsed = time.monotonic() - started
+        counts = gateway.resend_counts(client)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert node.posts == 1
+    assert elapsed < 5
+    assert counts == {}
 
 
 class _StaticHostBackend:
@@ -422,7 +478,6 @@ class _Lifecycle:
     """The gateway under a real server, with a node whose first chat is held open."""
 
     def __init__(self, tmp_path: Path) -> None:
-        self.release_first = asyncio.Event()
         self.first_started = asyncio.Event()
         lifecycle = self
 
@@ -432,11 +487,10 @@ class _Lifecycle:
                     lifecycle.first_started.set()
                     self.posts += 1
                     try:
-                        await lifecycle.release_first.wait()
+                        await asyncio.sleep(3600)
                     except asyncio.CancelledError:
                         # The reply is lost at the instant the caller leaves.
                         raise httpx.ReadError("reply lost after POST", request=request) from None
-                    raise httpx.ReadError("reply lost after POST", request=request)
                 return self._handle(request)
 
         self.node_a = _HeldNode("node-a", "ok")

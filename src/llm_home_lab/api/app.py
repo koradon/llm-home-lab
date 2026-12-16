@@ -351,32 +351,30 @@ def _serialize_addresses(
     ]
 
 
-class _AttemptActivity:
-    """Holds one attempt's activity statuses until it is known whether a second send follows.
+def _hold_activity(
+    sink: Callable[[ActivityStatus], None],
+) -> tuple[Callable[[ActivityStatus], None], Callable[[], None]]:
+    """Hold one attempt's activity statuses until it is known that no second send follows.
 
-    A failed first attempt must not close the request's single activity record; the second
-    attempt's outcome is the one that counts.
+    A failed first send must not close the request's single activity record. Its late
+    statuses stay held for good when the attempt is dropped.
     """
+    held: list[ActivityStatus] = []
+    released = False
 
-    def __init__(self, sink: Callable[[ActivityStatus], None]) -> None:
-        self._sink = sink
-        self._held: list[ActivityStatus] = []
-        self._mode = "holding"
+    def record(status: ActivityStatus) -> None:
+        if released:
+            sink(status)
+        else:
+            held.append(status)
 
-    def __call__(self, status: ActivityStatus) -> None:
-        if self._mode == "holding":
-            self._held.append(status)
-        elif self._mode == "passing":
-            self._sink(status)
+    def release() -> None:
+        nonlocal released
+        released = True
+        for status in held:
+            sink(status)
 
-    def settle(self, *, keep: bool) -> None:
-        if self._mode != "holding":
-            return
-        self._mode = "passing" if keep else "dropping"
-        if keep:
-            for status in self._held:
-                self._sink(status)
-        self._held.clear()
+    return record, release
 
 
 def _error_response(
@@ -1596,7 +1594,7 @@ def create_app(
         at: datetime,
         model: str | None = None,
         *,
-        retry_hosts: frozenset[str] | set[str] = frozenset(),
+        retry_host: str | None = None,
     ) -> list[RoutingCandidate]:
         candidates = []
         for host in hosts:
@@ -1605,7 +1603,7 @@ def create_app(
             # A node that just lost this chat was healthy when the chat went to it. Its own
             # failure may have tripped the monitor, which must not leave a single-node fleet
             # with nowhere to send the second try.
-            if host.host_id not in retry_hosts and not health_monitor.is_healthy(host.host_id, at):
+            if host.host_id != retry_host and not health_monitor.is_healthy(host.host_id, at):
                 continue
             if not _host_model_may_admit(host, model, at):
                 continue
@@ -2836,40 +2834,57 @@ def create_app(
                 client=client_label,
             )
 
-        activity_node_holder: dict[str, str | None] = {"node": None}
-        lost_on: set[str] = set()
+        activity_node_holder: dict[str, str | None] = {"node": None, "resendable": None}
+        lost_node: str | None = None
+        first_error: BackendError | None = None
+        first_reason = ""
         try:
             while True:
-                attempt = _AttemptActivity(
+                record, release = _hold_activity(
                     lambda status: _record_activity(status, node=activity_node_holder["node"])
                 )
                 try:
-                    result = await _chat_completions_inner(
-                        request, response, http_request, activity_node_holder, attempt, lost_on
-                    )
-                except BackendError as exc:
-                    reason = resend_reason(exc)
-                    lost = activity_node_holder["node"]
-                    if reason is None or lost is None or lost_on or not _is_client_node_id(lost):
-                        attempt.settle(keep=True)
+                    try:
+                        result = await _chat_completions_inner(
+                            request, response, http_request, activity_node_holder, record, lost_node
+                        )
+                    finally:
+                        if lost_node is not None and activity_node_holder["node"] is not None:
+                            metrics_registry.record_chat_resend(lost_node, first_reason)
+                            api_logger.warning(
+                                "request_id=%s node=%s model=%s chat lost before any output "
+                                "(%s); sent once more to node=%s",
+                                _http_request_id(http_request),
+                                lost_node,
+                                request.model,
+                                first_error,
+                                activity_node_holder["node"],
+                            )
+                except Exception as exc:
+                    if first_error is not None:
+                        if activity_node_holder["node"] is None:
+                            # No node took the second send, so the first failure is the answer.
+                            activity_node_holder["node"] = lost_node
+                            raise first_error from None
+                        release()
                         raise
-                    attempt.settle(keep=False)
-                    lost_on.add(lost)
-                    metrics_registry.record_chat_resend(lost, reason)
-                    api_logger.warning(
-                        "request_id=%s node=%s model=%s chat lost before any output (%s: %s); "
-                        "sending it once more",
-                        _http_request_id(http_request),
-                        lost,
-                        request.model,
-                        reason,
-                        exc,
-                    )
+                    node = activity_node_holder["node"]
+                    reason = resend_reason(exc)
+                    if (
+                        not isinstance(exc, BackendError)
+                        or reason is None
+                        or node is None
+                        or activity_node_holder["resendable"] is None
+                    ):
+                        release()
+                        raise
+                    first_error, first_reason, lost_node = exc, reason, node
+                    activity_node_holder["node"] = None
                     continue
                 except BaseException:
-                    attempt.settle(keep=True)
+                    release()
                     raise
-                attempt.settle(keep=True)
+                release()
                 return result
         except ModelLoadingError:
             _record_activity("loading", node=activity_node_holder["node"])
@@ -2878,21 +2893,13 @@ def create_app(
             _record_activity("failed", node=activity_node_holder["node"])
             raise
 
-    def _is_client_node_id(host_id: str) -> bool:
-        return any(
-            host.host_id == host_id
-            and _is_client_host(host)
-            and host.capabilities.swap_mode != "router"
-            for host in registry.hosts()
-        )
-
     async def _chat_completions_inner(
         request: ChatCompletionRequest,
         response: Response,
         http_request: Request,
         activity_node_holder: dict[str, str | None],
         record_activity: Callable[[ActivityStatus], None],
-        lost_on: set[str],
+        lost_node: str | None,
     ) -> StreamingResponse | JSONResponse | dict[str, object]:
         def _set_activity_node(node_id: str) -> None:
             activity_node_holder["node"] = node_id
@@ -3017,10 +3024,13 @@ def create_app(
 
         def current_candidates() -> list[RoutingCandidate]:
             found = _eligible_candidates(
-                current_matching_hosts(), _health_now(), model=request.model, retry_hosts=lost_on
+                current_matching_hosts(),
+                _health_now(),
+                model=request.model,
+                retry_host=lost_node,
             )
             # The second send goes to another node when one can take it, else back to the same.
-            others = [c for c in found if c.backend.backend_id not in lost_on]
+            others = [c for c in found if c.backend.backend_id != lost_node]
             return others or found
 
         def queued_host_ids() -> set[str]:
@@ -3030,6 +3040,10 @@ def create_app(
                 return set()
 
         candidates = current_candidates()
+        if lost_node is not None and (not candidates or cold_budget is not None):
+            # A second send never waits for a model switch or a free node; the caller gets
+            # the first failure instead.
+            raise NoAvailableBackendError("no node can take the second send")
         if not candidates or cold_budget is not None:
             check_now = _health_now()
             matching_now = current_matching_hosts()
@@ -3136,7 +3150,7 @@ def create_app(
                     request,
                     candidates,
                     session_id=resolved_session_id,
-                    rebind_sticky=bool(lost_on),
+                    rebind_sticky_from=lost_node,
                 )
                 reserved_host = registry.get(decision.backend_id)
                 _reserve_model_slot(reserved_host, request.model)
@@ -3164,7 +3178,7 @@ def create_app(
                 if (
                     current is not reserved_host
                     or (
-                        decision.backend_id not in lost_on
+                        decision.backend_id != lost_node
                         and not health_monitor.is_healthy(decision.backend_id, revalidate_now)
                     )
                     or not _host_model_may_admit(current, request.model, revalidate_now)
@@ -3184,7 +3198,7 @@ def create_app(
                 request,
                 candidates,
                 session_id=resolved_session_id,
-                rebind_sticky=bool(lost_on),
+                rebind_sticky_from=lost_node,
             )
             reserved_host = registry.get(decision.backend_id)
             _reserve_model_slot(reserved_host, request.model)
@@ -3202,6 +3216,13 @@ def create_app(
         )
         _set_activity_node(decision.backend_id)
         is_router_host = reserved_host.capabilities.swap_mode == "router"
+        # Read from the host this chat reserved, so a node removed while it runs still counts.
+        resendable = _is_client_host(reserved_host) and not is_router_host
+        activity_node_holder["resendable"] = "yes" if resendable else None
+
+        def _resend_follows(exc: BaseException) -> bool:
+            return resendable and lost_node is None and resend_reason(exc) is not None
+
         if is_router_host and not health_monitor.claim_model_trial(
             decision.backend_id, request.model, _health_now()
         ):
@@ -3266,7 +3287,7 @@ def create_app(
                     health_monitor.record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
-                    if failover_in_play:
+                    if failover_in_play and not _resend_follows(pending):
                         metrics_registry.record_failover_outcome(False, datetime.now(UTC))
                     raise pending
                 if is_router_host:
@@ -3317,7 +3338,7 @@ def create_app(
                     raise ModelLoadingError(
                         f"model {request.model!r} is currently loading; retry shortly"
                     ) from exc
-                if failover_in_play:
+                if failover_in_play and not _resend_follows(exc):
                     metrics_registry.record_failover_outcome(False, datetime.now(UTC))
                 rejection = _request_rejection(exc)
                 if rejection is not None:

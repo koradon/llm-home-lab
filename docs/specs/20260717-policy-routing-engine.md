@@ -65,7 +65,8 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   (`StickySessionStore` in `src/llm_home_lab/routing/store.py`, analogous to `HostRegistryStore`).
   When configured (default `./data/sticky_sessions.db` via
   `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` in `main.py`), sticky assignments are persisted on first
-  assignment and reloaded on gateway restart; omitting `sticky_db_path` keeps the engine purely
+  assignment (and rewritten only when the bound node loses a chat that is sent once more, see
+  [ADR 0028](../adr/0028-send-a-lost-chat-once-more-to-another-node-first.md)) and reloaded on gateway restart; omitting `sticky_db_path` keeps the engine purely
   in-memory.
 - Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
   with no session identity, `RoutingEngine` hashes the model name plus the concatenated `system`
@@ -112,7 +113,8 @@ sticky backend without re-scoring, as long as it is still present and healthy in
 **Sticky session, recorded backend now unhealthy**: if the sticky backend is no longer in
 `candidates`, that request falls back to normal scoring among the remaining candidates for that
 one request (whether the sticky record itself is updated is an interaction with backend health
-policy — see Open Questions).
+policy — see Open Questions). The one exception is the second send of a chat lost on the bound
+node ([ADR 0028](../adr/0028-send-a-lost-chat-once-more-to-another-node-first.md)): the session is then bound to the node chosen for that send.
 
 **Sticky routing disabled**: with sticky routing off, repeated requests for the same
 `session_id` are scored independently every time; no sticky record is read or written.
@@ -124,7 +126,8 @@ when both body `session_id` and session headers are present, body `session_id` w
 **Sticky persistence across restarts**: when `sticky_db_path` is configured, a sticky assignment
 recorded before a gateway restart is reloaded on startup and continues routing that session to the
 same healthy backend; per-request failover when the sticky node is unhealthy does not overwrite the
-persisted assignment.
+persisted assignment, except for a session whose bound node lost a chat that was sent once more
+([ADR 0028](../adr/0028-send-a-lost-chat-once-more-to-another-node-first.md)).
 
 **Prefix affinity, repeat prompt**: a sessionless request whose model and system prompt were
 routed before goes to the recorded node, even when another node now scores better, as long as the

@@ -25,11 +25,12 @@ Chosen option: **Option A, for chats to client-managed nodes.**
 - A 4xx reply is never sent again: the request itself is wrong. A pool timeout is not sent again either, and neither is any failure after the first visible output. The visible-output boundary is ADR 0026's: the first chunk with content, a tool call or a finish reason.
 - The second send is a new dispatch of the whole request. It goes to another eligible node when one can take it, and to the same node when it is the only one. A node that just lost the chat counts as healthy for this one choice, so a node whose failure tripped the health monitor still receives the second send when it is alone.
 - One request makes at most two sends that may run. The route fallback of [ADR 0027](0027-one-route-decision-per-node.md) stays inside one send and only follows a failure that proved nothing was sent.
-- The first send ends completely before the second begins: its slot is released, its failure is recorded in node health, and its activity status is dropped so the request keeps a single outcome.
+- The first send ends completely before the second begins: its slot is released, its failure is recorded in node health, and its activity status and failover outcome are dropped so the request keeps a single outcome.
 - A caller that has left cancels the whole request, so no second send starts.
+- The second send never waits. If no node can take it (the node was removed or disabled, no node serves the model any more, or a model switch would be needed), the caller gets the first failure at once.
 - After the second failure the caller gets the error that the second send produced: `502 backend_delivery_uncertain`, `503` or `504`. A streaming caller gets that status before any header. It never gets an empty `200`.
-- A session bound to the node that lost the chat is bound to the node that takes the second send, because that node now holds the conversation's cache. With one node the binding does not change.
-- Each second send is logged with the request id, node and reason, and counted in `llm_home_lab_chat_resends_total{host_id,reason}`, where `host_id` is the node that lost the chat.
+- A session bound to the node that lost the chat is bound to the node that takes the second send, because that node now holds the conversation's cache. A session bound to any other node, or to none, keeps its binding.
+- Each second send that reaches a node is logged with the request id, node and reason, and counted in `llm_home_lab_chat_resends_total{host_id,reason}`, where `host_id` is the node that lost the chat.
 - LM Studio and llama.cpp nodes keep ADR 0003's rule. Switch and release requests are never replayed. The gateway sets no `x-should-retry` header: an app may still retry after the final error.
 
 ### Consequences
