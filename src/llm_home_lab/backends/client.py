@@ -288,17 +288,16 @@ class NodeClientBackend:
             response = await self._client.post(
                 "/v1/node/switch", json=body, timeout=self.health_timeout
             )
-        except httpx.TimeoutException as exc:
-            raise BackendTimeoutError(str(exc) or "node switch request timed out") from exc
         except httpx.TransportError as exc:
-            raise BackendConnectionError(str(exc)) from exc
+            raise _control_transport_error(exc, "node switch") from exc
         if response.status_code not in (200, 202):
             _raise_if_auth_refused(response)
             code, message = _extract_client_error(response)
             raise NodeClientError(response.status_code, code, message)
         parsed = _parse_json_status(response)
         if parsed is None:
-            raise BackendError("node switch returned malformed status payload")
+            # The node answered 200 or 202, so it took the switch; only the status is unreadable.
+            raise BackendDeliveryUncertainError("node switch returned malformed status payload")
         return response.status_code, parsed
 
     async def vacate_node(
@@ -340,10 +339,8 @@ class NodeClientBackend:
             response = await self._client.post(
                 "/v1/node/release", json=body, timeout=self.health_timeout
             )
-        except httpx.TimeoutException as exc:
-            raise BackendTimeoutError(str(exc) or "node release request timed out") from exc
         except httpx.TransportError as exc:
-            raise BackendConnectionError(str(exc)) from exc
+            raise _control_transport_error(exc, "node release") from exc
         if response.status_code == 204:
             return 204, None
         if response.status_code == 202:

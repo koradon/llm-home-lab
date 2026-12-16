@@ -53,6 +53,12 @@ class NodeStatusSource(Protocol):
 
 
 @runtime_checkable
+class ControlledNode(ModelSwitcher, NodeStatusSource, Protocol):
+    """A client node whose holder the gateway switches and releases, and whose status it reads
+    to settle a reply that was lost."""
+
+
+@runtime_checkable
 class InventorySource(Protocol):
     """A backend that lists the models it can serve without loading another."""
 

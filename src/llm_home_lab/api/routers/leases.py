@@ -58,14 +58,16 @@ def lease_router(
         return await node_leases.heartbeat(http_request.headers.get(LEASE_HEADER, ""))
 
     @router.delete("/v1/node-leases")
-    async def release_node_lease(http_request: Request) -> dict[str, str]:
-        await node_leases.release(http_request.headers.get(LEASE_HEADER, ""))
-        return {"status": "released"}
+    async def release_node_lease(http_request: Request) -> dict[str, object]:
+        outcome = await node_leases.release(http_request.headers.get(LEASE_HEADER, ""))
+        return {"status": "released", "node_release": outcome.to_dict()}
 
     @router.post("/v1/node-leases/force-release")
-    async def force_release_node_lease(payload: NodeLeaseForceReleaseRequest) -> dict[str, str]:
-        await node_leases.force_release(payload.host_id)
-        return {"status": "force_released"}
+    async def force_release_node_lease(
+        payload: NodeLeaseForceReleaseRequest,
+    ) -> dict[str, object]:
+        outcome = await node_leases.force_release(payload.host_id)
+        return {"status": "force_released", "node_release": outcome.to_dict()}
 
     def _lease_runtime_leased_host(token: str) -> HostInfo:
         try:

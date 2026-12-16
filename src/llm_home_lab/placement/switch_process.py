@@ -5,7 +5,12 @@ import logging
 import time
 from typing import TYPE_CHECKING, Protocol
 
-from llm_home_lab.backends.base import BackendError, BackendResponseError, ChatBackend
+from llm_home_lab.backends.base import (
+    BackendDeliveryUncertainError,
+    BackendError,
+    BackendResponseError,
+    ChatBackend,
+)
 from llm_home_lab.backends.client import ClientStatusSnapshot
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.fleet.client_nodes import AutomaticSwitch, ClientNodeState
@@ -65,8 +70,7 @@ class ClientSwitchProcess:
         self._reuse_holder = reuse_holder
         self._holder = placement.client_nodes.automatic_holder
         self._poll_s = min(1.0, max(0.05, placement.settings.poll_interval_s))
-        # A transport error can hide a switch the node accepted, so the node counts as claimed
-        # from the moment the request goes out. A takeover starts with the holder already held.
+        # A takeover starts with the holder already held.
         self._claimed = reuse_holder
         self._ttl_s = 1
         # The switch rule the node failed when the claim step read it again, if it did.
@@ -126,15 +130,38 @@ class ClientSwitchProcess:
             assert state.capabilities is not None
             self._ttl_s = max(1, state.capabilities.policy.default_holder_ttl_s)
             state.changed_at = time.monotonic()
+            try:
+                _, accepted = await self._backend.switch_model(
+                    engine=entry.engine,
+                    model=entry.id,
+                    holder=self._holder,
+                    ttl_s=self._ttl_s,
+                    drain_timeout_s=self._drain_s,
+                    warmup_timeout_s=self._load_s,
+                )
+            except BackendDeliveryUncertainError as exc:
+                # The node may hold the reservation. Read first, never send the switch
+                # again, and release only after a read showing it is ours.
+                seen = await placement.node_control.read_status(host.host_id)
+                if seen is None:
+                    self._claimed = False
+                    logger.warning(
+                        "automatic switch reply lost on %s and status unreadable; "
+                        "the holder TTL is the last recovery: %s",
+                        host.host_id,
+                        exc,
+                    )
+                    return False
+                state.record_status(seen)
+                if seen.holder != self._holder:
+                    self._claimed = False
+                    logger.warning(
+                        "automatic switch reply lost on %s; the node did not take it",
+                        host.host_id,
+                    )
+                    return False
+                accepted = seen
             self._claimed = True
-            _, accepted = await self._backend.switch_model(
-                engine=entry.engine,
-                model=entry.id,
-                holder=self._holder,
-                ttl_s=self._ttl_s,
-                drain_timeout_s=self._drain_s,
-                warmup_timeout_s=self._load_s,
-            )
             state.record_status(accepted)
         return True
 
@@ -196,12 +223,25 @@ class ClientSwitchProcess:
                         or not self._on_target(status)
                     ):
                         break
-                    _, renewed = await self._backend.switch_model(
-                        engine=entry.engine,
-                        model=entry.id,
-                        holder=self._holder,
-                        ttl_s=self._ttl_s,
-                    )
+                    try:
+                        _, renewed = await self._backend.switch_model(
+                            engine=entry.engine,
+                            model=entry.id,
+                            holder=self._holder,
+                            ttl_s=self._ttl_s,
+                        )
+                    except BackendDeliveryUncertainError:
+                        seen = await placement.node_control.read_status(host.host_id)
+                        if seen is not None:
+                            state.record_status(seen)
+                        if seen is None or seen.holder != self._holder:
+                            self._claimed = False
+                            logger.warning(
+                                "automatic renewal reply lost on %s; no longer our holder",
+                                host.host_id,
+                            )
+                            break
+                        renewed = seen
                     state.record_status(renewed)
                 renew_at = time.monotonic() + self._ttl_s / 2
             await asyncio.sleep(min(self._poll_s, self._ttl_s / 4))
@@ -218,12 +258,15 @@ class ClientSwitchProcess:
         try:
             if self._claimed and placement.reader.is_enabled(host.host_id):
                 async with state.status_lock:
-                    try:
-                        _, status = await self._backend.release_holder(holder=self._holder)
-                        state.record_status(status)
-                    except BackendError as exc:
+                    released = await placement.node_control.release_holder(
+                        host.host_id, state, self._holder, force=False
+                    )
+                    if released.outcome != "released":
                         logger.warning(
-                            "automatic holder release on %s failed: %s", host.host_id, exc
+                            "automatic holder release on %s %s: %s",
+                            host.host_id,
+                            released.outcome,
+                            released.detail,
                         )
                     if self._is_same_client():
                         await placement.reader.read(placement.registry.get(host.host_id), state)
