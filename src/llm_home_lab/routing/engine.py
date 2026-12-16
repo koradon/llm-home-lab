@@ -120,7 +120,11 @@ class RoutingEngine:
         request: ChatCompletionRequest,
         candidates: Sequence[RoutingCandidate],
         session_id: str | None = None,
+        rebind_sticky_from: str | None = None,
     ) -> RoutingDecision:
+        """Pick a backend. ``rebind_sticky_from`` names the node that lost this chat: a session
+        bound to that node moves to the node chosen now, which will hold the conversation's
+        cache from here on. A session bound to any other node keeps its binding."""
         token_budget = _estimate_token_budget(request)
         eligible = [c for c in candidates if c.context_window >= token_budget]
 
@@ -145,6 +149,15 @@ class RoutingEngine:
         best_backend_id = winner.backend.backend_id
         if sticky_backend_id is not None and sticky_backend_id in scores:
             winner_backend_id = sticky_backend_id
+        elif (
+            session_id is not None
+            and sticky_backend_id is not None
+            and sticky_backend_id == rebind_sticky_from
+        ):
+            winner_backend_id = best_backend_id
+            if self._store is not None:
+                self._store.save(session_id, winner_backend_id)
+            self._sticky_assignments[session_id] = winner_backend_id
         elif session_id is not None and self._sticky_sessions_enabled:
             winner_backend_id = best_backend_id
             if session_id not in self._sticky_assignments:

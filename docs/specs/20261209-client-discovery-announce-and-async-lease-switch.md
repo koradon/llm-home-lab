@@ -32,8 +32,12 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` call `POST /v1/node/release` on the client node.
    - `llm-home-lab-run` accepts `--switch-timeout-s` (default `1200`) and polls heartbeat with progress logging until `ready: true`, releasing the lease cleanly on switch error or timeout.
 5. **Chat delivery** ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
-   - A chat to a client node is sent again, at the same address, only after a refused connection (`ConnectError`). A connect timeout counts as never sent but fails at once.
-   - Any other failure before the first visible output, meaning the first chunk with content, a tool call or a finish reason (read error, write error, server disconnect, read or write timeout) is never resent. Streaming and non-streaming callers both get `502` with code `backend_delivery_uncertain` before any response header.
+   - The adapter sends a chat again, at the same address, only after a refused connection (`ConnectError`), up to `NODE_CLIENT_MAX_RETRIES` extra tries. A connect timeout counts as never sent but is not retried at that address.
+   - The gateway then sends a failed chat one more time ([ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)) while no visible output has reached the caller, meaning the first chunk with content, a tool call or a finish reason. The failures are a lost reply (read error, write error, server disconnect, read or write timeout, a loss while only reasoning arrived), a refused connection after its own tries, a connect timeout and a `5xx` reply. The second send goes to another eligible node first and to the same node when it is the only one; the first send's slot is released and its failure stays in node health first.
+   - A `4xx` reply, a pool timeout, a failure after the first visible output and a caller that has left are not sent again. A session bound to the node that lost the chat moves to the node that takes the second send.
+   - After the second failure the caller gets that error before any response header: `502` with code `backend_delivery_uncertain` for a lost reply, `503 backend_unavailable` or `504 backend_timeout` otherwise, for streaming and non-streaming callers alike.
+   - The second send never waits for a busy or cold node: when no other node can take it at once and the first node cannot either, the caller gets the first failure immediately.
+   - Only a second send that reaches a node is logged and counted in `llm_home_lab_chat_resends_total{host_id,reason}`; an unplaced second send is neither.
 6. **Safe `usage` token accounting**:
    - Both streaming (`_stream_chunks`) and non-streaming (`collect_completion`) safely default missing or null `prompt_tokens` / `completion_tokens` to `0`.
 

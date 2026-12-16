@@ -12,7 +12,7 @@ accepted
 
 - **Option A, a pure route object per node outside `HostCapabilities` (chosen).**
 - **Option B, rewrite `base_url` on a failover.** Rejected: it looks like a re-registration and breaks running work.
-- **Option C, retry every failed chat on the other address.** Rejected: only a failure that proves no byte was sent is safe, see [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md).
+- **Option C, retry every failed chat on the other address.** Rejected: a route fallback is allowed only for a failure that proves no byte was sent, see [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md). A chat that may have reached the node is sent once more by the gateway as a whole request instead ([ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 
 ## Decision Outcome
 
@@ -29,7 +29,7 @@ Chosen option: **Option A.** `registry/route.py` holds the state (LAN, else `bas
 ### Consequences
 
 - Good, because a node that leaves home keeps serving through Tailscale with no registration change.
-- Good, because one request still yields at most one generation.
+- Good, because one request yields at most two sends that may run ([ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md)); the route fallback never adds one.
 - Bad, because a chat already running when the LAN disappears cannot move and keeps waiting under [ADR 0014](0014-request-lifetimes-and-finite-progress.md).
 - Bad, because static (non-client) nodes report no node id, so their addresses are trusted as operator-entered.
 

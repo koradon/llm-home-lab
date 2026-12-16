@@ -16,6 +16,7 @@ class MetricsRegistry:
         self._window = window
         self._requests: dict[str, deque[tuple[int, float, datetime]]] = defaultdict(deque)
         self._failover_outcomes: deque[tuple[bool, datetime]] = deque()
+        self._chat_resends_total: dict[tuple[str, str], int] = defaultdict(int)
         self._token_usage_total: dict[str, int] = defaultdict(int)
         self._host_cached_tokens_total: dict[str, int] = {}
         self._host_model_cached_tokens_total: dict[tuple[str, str], int] = {}
@@ -47,6 +48,10 @@ class MetricsRegistry:
     def record_failover_outcome(self, succeeded: bool, at: datetime) -> None:
         self._failover_outcomes.append((succeeded, at))
         self._evict(self._failover_outcomes, at, timestamp_index=1)
+
+    def record_chat_resend(self, host_id: str, reason: str) -> None:
+        """Count one second send of a chat, keyed by the node that lost the first one."""
+        self._chat_resends_total[(host_id, reason)] += 1
 
     def record_token_usage(
         self,
@@ -211,6 +216,18 @@ class MetricsRegistry:
                 "requests that still succeeded.",
                 "# TYPE llm_home_lab_failover_success_ratio gauge",
                 f"llm_home_lab_failover_success_ratio {snapshot.failover_success_rate}",
+            ]
+
+        if self._chat_resends_total:
+            lines += [
+                "# HELP llm_home_lab_chat_resends_total Chats sent a second time because the "
+                "first send failed before any output, per node that failed and reason.",
+                "# TYPE llm_home_lab_chat_resends_total counter",
+            ]
+            lines += [
+                f'llm_home_lab_chat_resends_total{{host_id="{_escape_label(host_id)}",'
+                f'reason="{_escape_label(reason)}"}} {count}'
+                for (host_id, reason), count in sorted(self._chat_resends_total.items())
             ]
 
         if snapshot.host_saturation:

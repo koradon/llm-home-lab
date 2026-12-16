@@ -21,10 +21,16 @@ Feature: Report backend request errors before the response starts
     When the client posts that completion
     Then the gateway responds HTTP 400 with the same error object
 
-  Scenario: Backend 5xx before any chunk
-    Given a non-router node answers a streaming chat completion with HTTP 500
+  Scenario: Backend 5xx before any chunk on an LM Studio or llama.cpp node
+    Given a non-router LM Studio or llama.cpp node answers a streaming chat completion with HTTP 500
     When the client streams that completion
     Then the gateway still commits the event-stream response before that error
+
+  Scenario: Backend 5xx before any chunk on a client node
+    Given a client node answers a streaming chat completion with HTTP 500 every time
+    When the client streams that completion
+    Then the node receives the chat twice
+    And the gateway responds HTTP 503 before any event-stream header
 
   Scenario: Request rejection stays on the chosen node
     Given two nodes can serve the model and the first refuses the prompt

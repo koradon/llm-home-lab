@@ -95,7 +95,7 @@ usable immediately, not presumed guilty.
 `HealthMonitor.is_healthy` before calling `RoutingEngine.select_backend` means an unhealthy
 sticky backend is simply absent from `candidates` for that call. `RoutingEngine`'s existing
 behavior — re-score among the remaining candidates for that one request, without overwriting the
-sticky record — is exactly what fires, with no changes needed to `RoutingEngine` itself and no
+sticky record — is exactly what fires (the one exception is the second send of a chat lost on the bound node, which moves the session, [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)) for health alone, with no changes needed to `RoutingEngine` itself and no
 awareness of health policy required inside it. The sticky record then resolves back to the
 recovering backend automatically once `HealthMonitor.is_healthy` reports it healthy again.
 

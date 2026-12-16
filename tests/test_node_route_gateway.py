@@ -206,7 +206,9 @@ def test_pool_timeout_on_lan_does_not_try_tailscale(tmp_path: Path) -> None:
     assert _node(client)["in_flight"] == 0
 
 
-def test_a_reply_lost_after_the_post_is_never_sent_over_the_other_route(tmp_path: Path) -> None:
+def test_a_reply_lost_after_the_post_is_sent_again_on_the_same_route_never_the_other(
+    tmp_path: Path,
+) -> None:
     servers = _two_networks(chat_transport_error=httpx.ReadError("reset after post"))
     client, _ = _gateway(tmp_path, servers, Clock())
     _register(client, addresses=_both_addresses())
@@ -215,7 +217,7 @@ def test_a_reply_lost_after_the_post_is_never_sent_over_the_other_route(tmp_path
     reply = _chat(client)
 
     assert reply.status_code == 502
-    assert servers[LAN].generations == 1
+    assert servers[LAN].generations == 2
     assert servers[TAILNET].generations == 0
 
 

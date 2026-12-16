@@ -31,11 +31,37 @@ Feature: Client-backed node discovery, announce, and async lease switch
     When a caller sends a streaming or non-streaming chat completion request
     Then the gateway records 0 for missing token counts and completes without error
 
-  Scenario: A chat whose reply is lost is never sent again
-    Given an announced client-backed node that accepts a chat request and closes the connection
+  Scenario: A chat whose reply is lost is sent once more, to another node first
+    Given two announced client-backed nodes
+    And the first accepts a chat request and closes the connection
     When a streaming or non-streaming caller sends a chat completion request
-    Then the caller receives 502 with code backend_delivery_uncertain
-    And the node received the chat exactly once
+    Then the second node answers and the caller receives 200
+    And each node received the chat exactly once
+
+  Scenario: A chat whose reply is lost on the only node is sent to that node again
+    Given one announced client-backed node that closes the connection on the first chat only
+    When a streaming or non-streaming caller sends a chat completion request
+    Then the caller receives 200 and the node received the chat twice
+
+  Scenario: A chat whose reply is lost twice gives the caller the error
+    Given an announced client-backed node that accepts every chat request and closes the connection
+    When a streaming or non-streaming caller sends a chat completion request
+    Then the caller receives 502 with code backend_delivery_uncertain before any stream header
+    And the node received the chat exactly twice
+
+  Scenario: A lost chat is not queued when no node can take the second send
+    Given a client node lost the reply of a chat before any visible output
+    And no node can take a second send right now
+    When the gateway tries to send the chat once more
+    Then it does not wait for a node
+    And the caller gets the first failure at once
+    And no second send is logged or counted
+
+  Scenario: A chat is not sent again after visible output
+    Given an announced client-backed node that sends text and then closes the connection
+    When a streaming caller sends a chat completion request
+    Then the stream ends with an error event
+    And no node received the chat a second time
 
   Scenario: A node that refuses the gateway token is reported as refusing, not unreachable
     Given an announced client-backed node that now answers 403 on status

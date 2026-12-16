@@ -41,8 +41,9 @@ def is_route_fault(exc: BaseException) -> bool:
 class BackendDeliveryUncertainError(BackendError):
     """A chat request may have reached the backend, and the reply was lost.
 
-    The backend may have started, or finished, a generation. The gateway never sends the
-    chat again after this error; whether to ask again is the caller's decision.
+    The backend may have started, or finished, a generation. The backend adapter never sends
+    the chat again itself; the gateway sends it once more while the caller has seen nothing
+    (ADR 0029, see ``resend_reason``).
     """
 
 
@@ -53,6 +54,25 @@ class BackendResponseError(BackendError):
         super().__init__(f"backend responded with status {status_code}: {body}")
         self.status_code = status_code
         self.body = body
+
+
+def resend_reason(exc: BaseException) -> str | None:
+    """Why the gateway may send this chat once more, or ``None`` when it must not.
+
+    Resendable failures all happen before the caller saw any output: a lost reply, a
+    connection refused on every try, a connect timeout and a 5xx reply. A 4xx reply means the
+    request itself is wrong, and a failure after visible output arrives as another error type.
+    The value is the ``reason`` label of the resend counter.
+    """
+    if isinstance(exc, BackendDeliveryUncertainError):
+        return "delivery_uncertain"
+    if isinstance(exc, BackendUnreachableError):
+        return "connection_refused"
+    if isinstance(exc, BackendConnectTimeoutError):
+        return "connect_timeout"
+    if isinstance(exc, BackendResponseError) and exc.status_code >= 500:
+        return "server_error"
+    return None
 
 
 @dataclass

@@ -386,9 +386,7 @@ class NodeClientBackend:
                 if received_any:
                     logger.error("backend %s request timed out: %s", self.backend_id, exc)
                     raise BackendTimeoutError(str(exc) or "backend request timed out") from exc
-                logger.error(
-                    "backend %s delivery uncertain, chat not resent: %s", self.backend_id, exc
-                )
+                logger.error("backend %s delivery uncertain: %s", self.backend_id, exc)
                 raise BackendDeliveryUncertainError(
                     f"chat may have reached {self.backend_id} and timed out before the "
                     f"first visible output: {str(exc) or type(exc).__name__}"
@@ -403,9 +401,7 @@ class NodeClientBackend:
                         "backend %s connection failed mid-stream: %s", self.backend_id, exc
                     )
                     raise BackendConnectionError(str(exc)) from exc
-                logger.error(
-                    "backend %s delivery uncertain, chat not resent: %s", self.backend_id, exc
-                )
+                logger.error("backend %s delivery uncertain: %s", self.backend_id, exc)
                 raise BackendDeliveryUncertainError(
                     f"chat may have reached {self.backend_id} and the reply was lost: "
                     f"{str(exc) or type(exc).__name__}"

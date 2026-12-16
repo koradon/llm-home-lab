@@ -19,7 +19,8 @@ class RouteFallbackBackend:
 
     ``fallback`` receives the failure and returns the backend for the other route, or
     ``None`` to let the failure stand. It runs at most once per request, and only for a
-    failure that proves nothing was sent, so a started chat is never sent twice.
+    failure that proves nothing was sent, so this wrapper never repeats a started chat. The
+    gateway's own second send of a lost chat is a separate decision (ADR 0029).
     """
 
     def __init__(

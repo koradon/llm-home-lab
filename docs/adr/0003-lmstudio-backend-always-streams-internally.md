@@ -4,7 +4,7 @@
 
 accepted
 
-Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): client-managed nodes now resend a chat only after a refused connection, not after any connection failure.
+Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): client-managed nodes now resend a chat only after a refused connection, not after any connection failure. The gateway itself sends a lost client-node chat once more ([ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 
 ## Context and Problem Statement
 

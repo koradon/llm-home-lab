@@ -410,13 +410,18 @@ still generating or stalled, and resending the same prompt could compound the wa
 `LMSTUDIO_MAX_RETRIES` only covers a connection failure before any output has arrived at all
 (e.g. LM Studio not running yet).
 
-Client-managed nodes follow a stricter rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
-`NODE_CLIENT_MAX_RETRIES` (default `2`) resends a chat only after a refused connection, which proves
-no request byte left the gateway. A connect or pool timeout also counts as never sent, but it is not
-resent: it fails at once (a non-streaming caller gets `504 backend_timeout`; a streaming caller gets an empty HTTP `200` today, a known defect). Any other failure before the first visible output
-(a lost reply, a server disconnect, a read or write timeout) may mean the node is already generating,
-so the gateway does not send the chat again. It answers `502` with code `backend_delivery_uncertain`,
-streaming or not, and leaves the decision to the caller.
+Client-managed nodes follow their own rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md),
+[ADR 0029](docs/adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)).
+The adapter resends a chat at the same address only after a refused connection
+(`NODE_CLIENT_MAX_RETRIES`, default `2`), which proves no request byte left the gateway. Above that, while the
+caller has seen no output, the gateway sends the chat **one more time**: to another eligible node first, and to the
+same node when it is the only one. This covers a lost reply, a server disconnect, a read or write timeout, a refused
+connection that survived its own tries, a connect timeout and a `5xx` reply, for streaming and non-streaming callers.
+A lost reply can therefore cost one extra generation. A `4xx` reply, a pool timeout and any failure after the first
+visible output are not sent again. If the second send fails too, the caller gets the error it would have had: `502`
+with code `backend_delivery_uncertain` for a lost reply, `503` or `504` otherwise, always before any stream header.
+The second send never waits for a free node or a model switch: if no node can take it, the caller gets the first failure at once. Each second send that reaches a node is logged and counted in `llm_home_lab_chat_resends_total{host_id,reason}`. The gateway sets no
+`x-should-retry` header, and LM Studio and llama.cpp nodes keep the rule above.
 
 `LMSTUDIO_TIMEOUT` and `LLAMASERVER_TIMEOUT` default to **1800 seconds of read silence**,
 covering the first response bytes and later gaps. This generous ceiling permits multi-minute
@@ -430,7 +435,7 @@ not prove that older inference exchanges are progressing (see
 default to 10, 10 and 60 seconds. Health checks retain an independent 10-second timeout. These
 bounds remain finite when reads are explicitly unbounded. Timeouts fail without retry and return
 `504 backend_timeout` before response headers (a client node's read or write timeout before its first
-visible output returns `502 backend_delivery_uncertain` instead, see above); an already-started stream closes on error.
+visible output returns `502 backend_delivery_uncertain` instead, after the second send, see above); an already-started stream closes on error.
 
 Disconnecting the inbound client cancels and awaits backend work before returning its node slot,
 for both response modes. Queue waits and streaming bodies closed before first iteration also
