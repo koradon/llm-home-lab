@@ -100,7 +100,7 @@ released; repeated closure cannot decrement twice.
 A connected caller with silent inference is bounded by the adapter's configured first-byte /
 byte-gap timeout (see the [configuration reference](../../README.md#configuration-reference)).
 A timeout before headers returns HTTP 504 with the
-OpenAI envelope and `error.code=backend_timeout`, except a client node's read or write timeout before its first visible output, which returns HTTP 502 `backend_delivery_uncertain` once the gateway's second send has failed too ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md), [ADR 0028](../adr/0028-send-a-lost-chat-once-more-to-another-node-first.md)). After streaming headers are sent, errors close
+OpenAI envelope and `error.code=backend_timeout`, except a client node's read or write timeout before its first visible output, which returns HTTP 502 `backend_delivery_uncertain` once the gateway's second send has failed too ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md), [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)). After streaming headers are sent, errors close
 the stream. A response making byte progress can exceed the gap budget in total duration.
 See [ADR-0014](../adr/0014-request-lifetimes-and-finite-progress.md).
 

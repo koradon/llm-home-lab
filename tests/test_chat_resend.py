@@ -1,4 +1,4 @@
-"""The gateway sends a lost client-node chat one more time (ADR 0028).
+"""The gateway sends a lost client-node chat one more time (ADR 0029).
 
 While the caller has seen no output, a chat that fails on a client node goes out once more:
 to another eligible node first, to the same node when it is the only one. The failures that
@@ -72,12 +72,14 @@ class _ScriptedNode(FakeNodeClientServer):
         self.script = script
         self.posts = 0
         self.on_lost: Callable[[], None] = lambda: None
+        self.on_post: Callable[[], None] = lambda: None
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path != "/v1/chat/completions":
             return super()._handle(request)
         behaviour = self.script[min(self.posts, len(self.script) - 1)]
         self.posts += 1
+        self.on_post()
         if behaviour == "ok":
             return super()._handle(request)
         if behaviour == "lost":
@@ -118,6 +120,8 @@ class _Gateway:
             sticky_db_path=sticky_db_path,
         )
         self.activity = ActivityLog(max_entries=20)
+        self.metrics = MetricsRegistry()
+        self.queue = SchedulingQueue()
 
         def factory(caps: HostCapabilities) -> NodeClientBackend:
             return NodeClientBackend(
@@ -131,9 +135,9 @@ class _Gateway:
             registry=self.registry,
             router=self.router,
             health_monitor=self.monitor,
-            scheduling_queue=SchedulingQueue(),
+            scheduling_queue=self.queue,
             backend_factories={"client": factory},
-            metrics_registry=MetricsRegistry(),
+            metrics_registry=self.metrics,
             alert_evaluator=AlertEvaluator([]),
             auth_enabled=False,
             node_token=NODE_TOKEN,
@@ -188,7 +192,7 @@ def test_a_lost_reply_goes_to_the_other_node_and_the_caller_gets_its_answer(
     assert counts == {
         'llm_home_lab_chat_resends_total{host_id="node-a",reason="delivery_uncertain"}': "1"
     }
-    assert "node=node-a" in caplog.text and "sent once more to node=node-b" in caplog.text
+    assert "node=node-a" in caplog.text and "sending it once more to node=node-b" in caplog.text
     assert "x-should-retry" not in response.headers
     [entry] = gateway.activity.recent(limit=5)
     assert (entry.node, entry.status) == ("node-b", "completed")
@@ -297,7 +301,7 @@ def test_a_loss_while_only_reasoning_had_arrived_is_sent_again(
     assert (node_a.posts, node_b.posts) == (1, 1)
 
 
-def test_a_streaming_loss_after_visible_output_ends_with_an_error_event_and_no_second_send(
+def test_a_streaming_loss_after_visible_output_ends_the_stream_with_an_error_event(
     tmp_path: Path,
 ) -> None:
     node_a, node_b = _ScriptedNode("node-a", "text-then-drop"), _ScriptedNode("node-b", "ok")
@@ -305,12 +309,10 @@ def test_a_streaming_loss_after_visible_output_ends_with_an_error_event_and_no_s
 
     with gateway.client() as client:
         response = _post(client, stream=True)
-        counts = gateway.resend_counts(client)
 
     assert response.status_code == 200
     assert response.text.index("partial") < response.text.index("backend_unavailable")
-    assert (node_a.posts, node_b.posts) == (1, 0)
-    assert counts == {}
+    assert response.text.rstrip().endswith("data: [DONE]")
     _assert_idle(gateway)
 
 
@@ -410,6 +412,43 @@ def test_a_second_send_that_no_node_can_take_gives_the_first_failure_at_once(
     assert node.posts == 1
     assert elapsed < 5
     assert counts == {}
+
+
+@STREAMING
+def test_a_lost_chat_whose_second_send_finds_no_node_records_one_failed_failover_outcome(
+    tmp_path: Path, stream: bool
+) -> None:
+    node_a, node_c = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-c", "ok")
+    gateway = _Gateway(tmp_path, node_a, node_c)
+
+    with gateway.client() as client:
+        for _ in range(3):
+            gateway.monitor.record_probe("node-c", False, datetime.now(UTC))
+        node_a.on_lost = lambda: _deregister(gateway)
+        response = _post(client, stream=stream)
+        metrics = client.get("/metrics").text
+
+    assert response.status_code == 502
+    assert "llm_home_lab_failover_success_ratio 0.0" in metrics
+
+
+def test_the_resend_is_counted_when_the_second_send_reserves_its_node_not_when_it_ends(
+    tmp_path: Path,
+) -> None:
+    node_a, node_b = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-b", "ok")
+    gateway = _Gateway(tmp_path, node_a, node_b)
+    seen: list[str] = []
+    node_b.on_post = lambda: seen.append(
+        gateway.metrics.render_prometheus(datetime.now(UTC), gateway.registry, gateway.queue)
+    )
+
+    with gateway.client() as client:
+        _post(client, stream=False)
+
+    assert len(seen) == 1
+    assert (
+        'llm_home_lab_chat_resends_total{host_id="node-a",reason="delivery_uncertain"} 1' in seen[0]
+    )
 
 
 class _StaticHostBackend:

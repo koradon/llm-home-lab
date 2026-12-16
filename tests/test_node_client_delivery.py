@@ -4,7 +4,7 @@ The adapter sends a chat again only when the connection was refused, which prove
 request byte left the gateway. A connect or pool timeout counts as never sent too, but still
 fails at once. Every other failure before the first visible output leaves it unknown whether
 the node generated, so the adapter raises it and sends nothing itself. The gateway's one
-second send (ADR 0028) is tested in ``test_chat_resend.py``; the 502 tests below see two
+second send (ADR 0029) is tested in ``test_chat_resend.py``; the 502 tests below see two
 sends because of it.
 """
 

@@ -43,7 +43,7 @@ class BackendDeliveryUncertainError(BackendError):
 
     The backend may have started, or finished, a generation. The backend adapter never sends
     the chat again itself; the gateway sends it once more while the caller has seen nothing
-    (ADR 0028, see ``resend_reason``).
+    (ADR 0029, see ``resend_reason``).
     """
 
 

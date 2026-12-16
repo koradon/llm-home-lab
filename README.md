@@ -411,7 +411,7 @@ still generating or stalled, and resending the same prompt could compound the wa
 (e.g. LM Studio not running yet).
 
 Client-managed nodes follow their own rule ([ADR 0026](docs/adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md),
-[ADR 0028](docs/adr/0028-send-a-lost-chat-once-more-to-another-node-first.md)).
+[ADR 0029](docs/adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 The adapter resends a chat at the same address only after a refused connection
 (`NODE_CLIENT_MAX_RETRIES`, default `2`), which proves no request byte left the gateway. Above that, while the
 caller has seen no output, the gateway sends the chat **one more time**: to another eligible node first, and to the

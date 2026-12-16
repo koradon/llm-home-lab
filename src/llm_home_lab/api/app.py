@@ -351,6 +351,18 @@ def _serialize_addresses(
     ]
 
 
+@dataclass
+class _FirstSend:
+    """What a chat's second send needs from the first one; empty while the first runs."""
+
+    node: str | None = None
+    reason: str = ""
+    error: BackendError | None = None
+    # A failed failover outcome waits here: the second send records the request's outcome, or
+    # the first failure does when no node takes the second send.
+    held_failover: list[bool] = field(default_factory=list)
+
+
 def _hold_activity(
     sink: Callable[[ActivityStatus], None],
 ) -> tuple[Callable[[ActivityStatus], None], Callable[[], None]]:
@@ -2835,37 +2847,26 @@ def create_app(
             )
 
         activity_node_holder: dict[str, str | None] = {"node": None, "resendable": None}
-        lost_node: str | None = None
-        first_error: BackendError | None = None
-        first_reason = ""
+        first = _FirstSend()
         try:
             while True:
                 record, release = _hold_activity(
                     lambda status: _record_activity(status, node=activity_node_holder["node"])
                 )
                 try:
-                    try:
-                        result = await _chat_completions_inner(
-                            request, response, http_request, activity_node_holder, record, lost_node
-                        )
-                    finally:
-                        if lost_node is not None and activity_node_holder["node"] is not None:
-                            metrics_registry.record_chat_resend(lost_node, first_reason)
-                            api_logger.warning(
-                                "request_id=%s node=%s model=%s chat lost before any output "
-                                "(%s); sent once more to node=%s",
-                                _http_request_id(http_request),
-                                lost_node,
-                                request.model,
-                                first_error,
-                                activity_node_holder["node"],
-                            )
+                    result = await _chat_completions_inner(
+                        request, response, http_request, activity_node_holder, record, first
+                    )
                 except Exception as exc:
-                    if first_error is not None:
+                    if first.error is not None:
                         if activity_node_holder["node"] is None:
                             # No node took the second send, so the first failure is the answer.
-                            activity_node_holder["node"] = lost_node
-                            raise first_error from None
+                            activity_node_holder["node"] = first.node
+                            for succeeded in first.held_failover:
+                                metrics_registry.record_failover_outcome(
+                                    succeeded, datetime.now(UTC)
+                                )
+                            raise first.error from None
                         release()
                         raise
                     node = activity_node_holder["node"]
@@ -2878,7 +2879,7 @@ def create_app(
                     ):
                         release()
                         raise
-                    first_error, first_reason, lost_node = exc, reason, node
+                    first.node, first.reason, first.error = node, reason, exc
                     activity_node_holder["node"] = None
                     continue
                 except BaseException:
@@ -2899,8 +2900,10 @@ def create_app(
         http_request: Request,
         activity_node_holder: dict[str, str | None],
         record_activity: Callable[[ActivityStatus], None],
-        lost_node: str | None,
+        first: _FirstSend,
     ) -> StreamingResponse | JSONResponse | dict[str, object]:
+        lost_node = first.node
+
         def _set_activity_node(node_id: str) -> None:
             activity_node_holder["node"] = node_id
 
@@ -3147,10 +3150,7 @@ def create_app(
                         "no host became available before the dispatch timeout"
                     )
                 decision = router.select_backend(
-                    request,
-                    candidates,
-                    session_id=resolved_session_id,
-                    rebind_sticky_from=lost_node,
+                    request, candidates, session_id=resolved_session_id
                 )
                 reserved_host = registry.get(decision.backend_id)
                 _reserve_model_slot(reserved_host, request.model)
@@ -3177,10 +3177,7 @@ def create_app(
                 revalidate_now = _health_now()
                 if (
                     current is not reserved_host
-                    or (
-                        decision.backend_id != lost_node
-                        and not health_monitor.is_healthy(decision.backend_id, revalidate_now)
-                    )
+                    or not health_monitor.is_healthy(decision.backend_id, revalidate_now)
                     or not _host_model_may_admit(current, request.model, revalidate_now)
                     or _is_router_model_loading(current, request.model)
                     or not catalog_is_current(current)
@@ -3215,13 +3212,29 @@ def create_app(
             else None
         )
         _set_activity_node(decision.backend_id)
+        if first.error is not None:
+            metrics_registry.record_chat_resend(lost_node or "", first.reason)
+            api_logger.warning(
+                "request_id=%s node=%s model=%s chat lost before any output (%s); "
+                "sending it once more to node=%s",
+                _http_request_id(http_request),
+                lost_node,
+                request.model,
+                first.reason,
+                decision.backend_id,
+            )
         is_router_host = reserved_host.capabilities.swap_mode == "router"
         # Read from the host this chat reserved, so a node removed while it runs still counts.
         resendable = _is_client_host(reserved_host) and not is_router_host
         activity_node_holder["resendable"] = "yes" if resendable else None
 
-        def _resend_follows(exc: BaseException) -> bool:
-            return resendable and lost_node is None and resend_reason(exc) is not None
+        def _record_failover_failure(exc: BaseException) -> None:
+            if not failover_in_play:
+                return
+            if resendable and lost_node is None and resend_reason(exc) is not None:
+                first.held_failover.append(False)
+            else:
+                metrics_registry.record_failover_outcome(False, datetime.now(UTC))
 
         if is_router_host and not health_monitor.claim_model_trial(
             decision.backend_id, request.model, _health_now()
@@ -3287,8 +3300,7 @@ def create_app(
                     health_monitor.record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
-                    if failover_in_play and not _resend_follows(pending):
-                        metrics_registry.record_failover_outcome(False, datetime.now(UTC))
+                    _record_failover_failure(pending)
                     raise pending
                 if is_router_host:
                     chunks.discard_pending_error()
@@ -3338,8 +3350,7 @@ def create_app(
                     raise ModelLoadingError(
                         f"model {request.model!r} is currently loading; retry shortly"
                     ) from exc
-                if failover_in_play and not _resend_follows(exc):
-                    metrics_registry.record_failover_outcome(False, datetime.now(UTC))
+                _record_failover_failure(exc)
                 rejection = _request_rejection(exc)
                 if rejection is not None:
                     if is_router_host:

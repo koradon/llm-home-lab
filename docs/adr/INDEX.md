@@ -27,7 +27,7 @@
 | [0023-qwen4-native-context-opencode.md](0023-qwen4-native-context-opencode.md) | Advertise Qwen4's native context in OpenCode | accepted |
 | [0024-report-backend-request-errors-before-response-starts.md](0024-report-backend-request-errors-before-response-starts.md) | Report backend request errors before the response starts | accepted |
 | [0025-prefix-content-affinity-routing.md](0025-prefix-content-affinity-routing.md) | Prefix-content affinity routing | accepted |
-| [0026-never-resend-a-chat-that-may-have-reached-a-node.md](0026-never-resend-a-chat-that-may-have-reached-a-node.md) | Never resend a chat that may have reached a node | superseded in part by 0028 |
+| [0026-never-resend-a-chat-that-may-have-reached-a-node.md](0026-never-resend-a-chat-that-may-have-reached-a-node.md) | Never resend a chat that may have reached a node | superseded in part by 0029 |
 | [0027-one-route-decision-per-node.md](0027-one-route-decision-per-node.md) | One route decision per node | accepted |
 | [0028-per-lease-opt-in-to-empty-routing.md](0028-per-lease-opt-in-to-empty-routing.md) | Per-lease opt-in to empty routing, and waiting for a held node | accepted |
-| [0028-send-a-lost-chat-once-more-to-another-node-first.md](0028-send-a-lost-chat-once-more-to-another-node-first.md) | Send a lost chat once more, to another node first | accepted |
+| [0029-send-a-lost-chat-once-more-to-another-node-first.md](0029-send-a-lost-chat-once-more-to-another-node-first.md) | Send a lost chat once more, to another node first | accepted |

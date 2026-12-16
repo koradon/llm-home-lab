@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted. Its never-resend rule is superseded by [ADR 0028](0028-send-a-lost-chat-once-more-to-another-node-first.md): the gateway now sends a lost chat one more time. What this record defines still stands: what the adapter itself sends again, the visible-output boundary, the `502 backend_delivery_uncertain` error and the authentication refusal on status reads.
+accepted. Its never-resend rule is superseded by [ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md): the gateway now sends a lost chat one more time. What this record defines still stands: what the adapter itself sends again, the visible-output boundary, the `502 backend_delivery_uncertain` error and the authentication refusal on status reads.
 
 ## Context and Problem Statement
 

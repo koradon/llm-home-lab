@@ -49,6 +49,14 @@ Feature: Client-backed node discovery, announce, and async lease switch
     Then the caller receives 502 with code backend_delivery_uncertain before any stream header
     And the node received the chat exactly twice
 
+  Scenario: A lost chat is not queued when no node can take the second send
+    Given a client node lost the reply of a chat before any visible output
+    And no node can take a second send right now
+    When the gateway tries to send the chat once more
+    Then it does not wait for a node
+    And the caller gets the first failure at once
+    And no second send is logged or counted
+
   Scenario: A chat is not sent again after visible output
     Given an announced client-backed node that sends text and then closes the connection
     When a streaming caller sends a chat completion request
