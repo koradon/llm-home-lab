@@ -1157,6 +1157,70 @@ def test_an_automatic_renewal_lost_with_the_status_unreadable_is_not_sent_again(
     assert any("not confirmed" in line for line in _renewal_warnings(caplog))
 
 
+def test_an_automatic_renewal_whose_reply_was_lost_after_it_landed_waits_for_the_next_half_ttl(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    node = LossyNode()
+    node.holder_ttl_s = 2
+    node.lose_reply(SWITCH, accepted=True, after=1)
+    url = "http://node-a.example:8081"
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=6,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"), client:
+        _announce(client, node.node_id, url)
+        client.post("/v1/chat/completions", json=_chat())
+        lost = _wait_until(lambda: node.count(SWITCH) >= 2, seconds=8)
+        # Half the holder TTL is 1 s; the next renewal is due that long after the lost one.
+        resent_early = _wait_until(lambda: node.count(SWITCH) >= 3, seconds=0.5)
+        renewed_on_time = _wait_until(lambda: node.count(SWITCH) >= 3, seconds=8)
+
+    assert lost
+    assert not resent_early
+    assert renewed_on_time
+    assert _renewal_warnings(caplog) == []
+
+
+def test_an_automatic_renewal_lost_while_another_holder_took_the_node_ends_without_a_release(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    node = LossyNode()
+    node.holder_ttl_s = 2
+    node.lose_reply(SWITCH, accepted=False, after=1)
+    node.takeover = "someone-else"
+    url = "http://node-a.example:8081"
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 1
+    client, _ = _make_gateway(
+        tmp_path,
+        {url: node},
+        min_model_dwell_s=0.05,
+        model_idle_timeout_s=6,
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=1.0,
+    )
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.health"), client:
+        _announce(client, node.node_id, url)
+        client.post("/v1/chat/completions", json=_chat())
+        ended = _wait_until(
+            lambda: any("no longer ours" in line for line in _renewal_warnings(caplog)),
+            seconds=8,
+        )
+        released = _wait_until(lambda: node.count(RELEASE) >= 1, seconds=1)
+
+    assert ended
+    assert not released
+    assert node.count(SWITCH) == 2
+    assert node.holder == "someone-else"
+
+
 def test_a_lost_reply_on_a_chained_automatic_switch_not_taken_releases_the_holder_it_kept(
     tmp_path: Path,
 ) -> None:
