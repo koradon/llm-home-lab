@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import socket
+import struct
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -213,6 +214,16 @@ async def test_read_or_write_timeout_before_the_first_chunk_is_uncertain_and_sen
     assert counter.posts == 1
 
 
+async def test_uncertain_timeout_message_names_the_first_visible_output_and_the_error_type():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("", request=request)
+
+    with pytest.raises(BackendDeliveryUncertainError) as raised:
+        await _backend(_Counting(handler)).complete(_request())
+
+    assert "before the first visible output: ReadTimeout" in str(raised.value)
+
+
 async def test_read_timeout_after_the_first_chunk_stays_a_plain_timeout_and_is_sent_once():
     class _TimesOutAfterFirstChunk(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -296,7 +307,9 @@ class _StandInNode:
     Control calls are answered by ``FakeNodeClientServer``. A chat is counted, then treated
     according to ``chat_mode``: ``close`` accepts it and drops the connection with no reply,
     ``silent`` accepts it and says nothing for ``delay_s``, ``slow`` waits ``delay_s`` and
-    then answers like the fake node.
+    then answers like the fake node. ``thinking-drop``, ``thinking-reset`` and
+    ``thinking-silent`` start a chunked event stream, send one chunk with no visible output
+    (a role-only delta), then close the connection, reset it, or go silent for ``delay_s``.
     """
 
     def __init__(self, chat_mode: str, delay_s: float = 0.0) -> None:
@@ -312,6 +325,17 @@ class _StandInNode:
             def log_message(self, *args: object) -> None:
                 pass
 
+            def _send_thinking_chunk(self) -> None:
+                chunk = b'data: {"choices": [{"delta": {"role": "assistant"}}]}\n\n'
+                self.wfile.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + f"{len(chunk):x}\r\n".encode()
+                    + chunk
+                    + b"\r\n"
+                )
+                self.wfile.flush()
+
             def _serve(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
@@ -319,6 +343,17 @@ class _StandInNode:
                     stand_in.chat_posts += 1
                     if stand_in.chat_mode == "close":
                         self.connection.shutdown(socket.SHUT_RDWR)
+                        self.close_connection = True
+                        return
+                    if stand_in.chat_mode.startswith("thinking-"):
+                        self._send_thinking_chunk()
+                        if stand_in.chat_mode == "thinking-silent":
+                            time.sleep(stand_in.delay_s)
+                        elif stand_in.chat_mode == "thinking-reset":
+                            self.connection.setsockopt(
+                                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                            )
+                        self.connection.close()
                         self.close_connection = True
                         return
                     time.sleep(stand_in.delay_s)
@@ -435,3 +470,27 @@ def test_gateway_waits_through_a_silent_prefill_shorter_than_the_read_timeout(
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"]
     assert node.chat_posts == 1
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["non-streaming", "streaming"])
+@pytest.mark.parametrize(
+    ("mode", "timeout"),
+    [("thinking-drop", 5.0), ("thinking-reset", 5.0), ("thinking-silent", 0.3)],
+    ids=["drop", "reset", "silent"],
+)
+def test_gateway_answers_502_when_the_node_fails_after_a_thinking_only_chunk(
+    tmp_path: Path, stream: bool, mode: str, timeout: float
+) -> None:
+    with _StandInNode(mode, delay_s=1.0) as node:
+        client, registry, monitor = _gateway_to(node, tmp_path, timeout=timeout)
+        with client:
+            _announce(client, node.fake.node_id, node.url)
+
+            response = client.post(
+                "/v1/chat/completions", json=_chat("qwen4-35b-a3b", stream=stream)
+            )
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert node.chat_posts == 1
+    _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)

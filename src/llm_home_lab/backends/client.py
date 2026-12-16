@@ -384,7 +384,7 @@ class NodeClientBackend:
                 )
                 raise BackendDeliveryUncertainError(
                     f"chat may have reached {self.backend_id} and timed out before the "
-                    f"first chunk: {exc or type(exc).__name__}"
+                    f"first visible output: {str(exc) or type(exc).__name__}"
                 ) from exc
             except httpx.ConnectError as exc:
                 # Only a refused connection is safe to send again at the same address.
@@ -401,7 +401,7 @@ class NodeClientBackend:
                 )
                 raise BackendDeliveryUncertainError(
                     f"chat may have reached {self.backend_id} and the reply was lost: "
-                    f"{exc or type(exc).__name__}"
+                    f"{str(exc) or type(exc).__name__}"
                 ) from exc
 
         logger.error(
