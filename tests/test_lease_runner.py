@@ -412,7 +412,9 @@ def test_wait_retries_a_held_node_every_5_seconds_and_prints_once_per_change():
     assert code == 0
     assert clock.sleeps == [5.0, 5.0, 5.0]
     waiting = [line for line in lines if "waiting (held)" in line]
+    assert len(lines) == len(waiting) + 1 + 1  # two changes, then "reserved" and "released"
     assert len(waiting) == 2
+    assert "host-a status=offline holder=ada" in waiting[1]
 
 
 def test_wait_gives_up_at_the_deadline_with_the_last_refusal():

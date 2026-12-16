@@ -245,8 +245,10 @@ def _wait_until_ready(
 
 
 def _roster_without_times(roster: str) -> tuple[str, ...]:
-    """Roster lines up to ``until``, so a holder renewing its lease is not a change."""
-    return tuple(line.split(" until ", 1)[0] for line in roster.splitlines())
+    """Roster lines up to ``until``, so a holder renewing its lease is not a change.
+
+    The first entry is the ``nodes:`` heading."""
+    return tuple(line.removeprefix("- ").split(" until ", 1)[0] for line in roster.splitlines())
 
 
 def _reserve_waiting(
@@ -287,9 +289,11 @@ def _reserve_waiting(
             first, _, roster = str(exc).partition("\n")
             seen = (exc.reason, _roster_without_times(roster))
             if seen != last_seen:
-                log(f"llm-home-lab-run: waiting ({exc.reason}): {first}")
-                if roster:
-                    log(roster)
+                nodes = ", ".join(_roster_without_times(roster)[1:])
+                log(
+                    f"llm-home-lab-run: waiting ({exc.reason}): {first}"
+                    + (f" [{nodes}]" if nodes else "")
+                )
                 last_seen = seen
             try:
                 sleep(min(WAIT_RETRY_S, remaining))

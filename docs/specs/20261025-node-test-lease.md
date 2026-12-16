@@ -194,7 +194,7 @@ Exit codes:
 | 2 | reservation refused (also when the `--wait` deadline passes), missing command, or argparse usage. The command did not start. Stderr starts with `llm-home-lab-run: refused:` for a refusal. |
 | 3 | orchestrator unreachable, or another error that is not a refusal, before the command starts |
 | 4 | the lease ended or was rejected while the command was running. The command is terminated, then the lease is released. |
-| 130 | Ctrl-C before the command started: while waiting nothing is reserved; during a switch the lease is released |
+| 130 | Ctrl-C before the command started: between wait attempts nothing is reserved; during a reservation request a granted lease frees the node when it expires; during a switch the lease is released |
 | 127 | the command could not be started. The lease is still released. |
 
 Release runs on success, failure, a lost lease, and interrupt. A command interrupted with
