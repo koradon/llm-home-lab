@@ -37,6 +37,7 @@ from llm_home_lab.backends.base import (
     NodeUnroutableError,
     RouterModelState,
     extract_cached_tokens,
+    resend_reason,
 )
 from llm_home_lab.backends.client import (
     ClientCapabilitiesSnapshot,
@@ -348,6 +349,34 @@ def _serialize_addresses(
         }
         for addr in addresses
     ]
+
+
+class _AttemptActivity:
+    """Holds one attempt's activity statuses until it is known whether a second send follows.
+
+    A failed first attempt must not close the request's single activity record; the second
+    attempt's outcome is the one that counts.
+    """
+
+    def __init__(self, sink: Callable[[ActivityStatus], None]) -> None:
+        self._sink = sink
+        self._held: list[ActivityStatus] = []
+        self._mode = "holding"
+
+    def __call__(self, status: ActivityStatus) -> None:
+        if self._mode == "holding":
+            self._held.append(status)
+        elif self._mode == "passing":
+            self._sink(status)
+
+    def settle(self, *, keep: bool) -> None:
+        if self._mode != "holding":
+            return
+        self._mode = "passing" if keep else "dropping"
+        if keep:
+            for status in self._held:
+                self._sink(status)
+        self._held.clear()
 
 
 def _error_response(
@@ -1563,13 +1592,20 @@ def create_app(
         )
 
     def _eligible_candidates(
-        hosts: list[HostInfo], at: datetime, model: str | None = None
+        hosts: list[HostInfo],
+        at: datetime,
+        model: str | None = None,
+        *,
+        retry_hosts: frozenset[str] | set[str] = frozenset(),
     ) -> list[RoutingCandidate]:
         candidates = []
         for host in hosts:
             if not _routable(host):
                 continue
-            if not health_monitor.is_healthy(host.host_id, at):
+            # A node that just lost this chat was healthy when the chat went to it. Its own
+            # failure may have tripped the monitor, which must not leave a single-node fleet
+            # with nowhere to send the second try.
+            if host.host_id not in retry_hosts and not health_monitor.is_healthy(host.host_id, at):
                 continue
             if not _host_model_may_admit(host, model, at):
                 continue
@@ -2801,14 +2837,40 @@ def create_app(
             )
 
         activity_node_holder: dict[str, str | None] = {"node": None}
+        lost_on: set[str] = set()
         try:
-            return await _chat_completions_inner(
-                request,
-                response,
-                http_request,
-                activity_node_holder,
-                lambda status: _record_activity(status, node=activity_node_holder["node"]),
-            )
+            while True:
+                attempt = _AttemptActivity(
+                    lambda status: _record_activity(status, node=activity_node_holder["node"])
+                )
+                try:
+                    result = await _chat_completions_inner(
+                        request, response, http_request, activity_node_holder, attempt, lost_on
+                    )
+                except BackendError as exc:
+                    reason = resend_reason(exc)
+                    lost = activity_node_holder["node"]
+                    if reason is None or lost is None or lost_on or not _is_client_node_id(lost):
+                        attempt.settle(keep=True)
+                        raise
+                    attempt.settle(keep=False)
+                    lost_on.add(lost)
+                    metrics_registry.record_chat_resend(lost, reason)
+                    api_logger.warning(
+                        "request_id=%s node=%s model=%s chat lost before any output (%s: %s); "
+                        "sending it once more",
+                        _http_request_id(http_request),
+                        lost,
+                        request.model,
+                        reason,
+                        exc,
+                    )
+                    continue
+                except BaseException:
+                    attempt.settle(keep=True)
+                    raise
+                attempt.settle(keep=True)
+                return result
         except ModelLoadingError:
             _record_activity("loading", node=activity_node_holder["node"])
             raise
@@ -2816,12 +2878,21 @@ def create_app(
             _record_activity("failed", node=activity_node_holder["node"])
             raise
 
+    def _is_client_node_id(host_id: str) -> bool:
+        return any(
+            host.host_id == host_id
+            and _is_client_host(host)
+            and host.capabilities.swap_mode != "router"
+            for host in registry.hosts()
+        )
+
     async def _chat_completions_inner(
         request: ChatCompletionRequest,
         response: Response,
         http_request: Request,
         activity_node_holder: dict[str, str | None],
         record_activity: Callable[[ActivityStatus], None],
+        lost_on: set[str],
     ) -> StreamingResponse | JSONResponse | dict[str, object]:
         def _set_activity_node(node_id: str) -> None:
             activity_node_holder["node"] = node_id
@@ -2945,9 +3016,12 @@ def create_app(
             return [host for host in lease_eligible_hosts() if matches(host)]
 
         def current_candidates() -> list[RoutingCandidate]:
-            return _eligible_candidates(
-                current_matching_hosts(), _health_now(), model=request.model
+            found = _eligible_candidates(
+                current_matching_hosts(), _health_now(), model=request.model, retry_hosts=lost_on
             )
+            # The second send goes to another node when one can take it, else back to the same.
+            others = [c for c in found if c.backend.backend_id not in lost_on]
+            return others or found
 
         def queued_host_ids() -> set[str]:
             try:
@@ -3059,7 +3133,10 @@ def create_app(
                         "no host became available before the dispatch timeout"
                     )
                 decision = router.select_backend(
-                    request, candidates, session_id=resolved_session_id
+                    request,
+                    candidates,
+                    session_id=resolved_session_id,
+                    rebind_sticky=bool(lost_on),
                 )
                 reserved_host = registry.get(decision.backend_id)
                 _reserve_model_slot(reserved_host, request.model)
@@ -3086,7 +3163,10 @@ def create_app(
                 revalidate_now = _health_now()
                 if (
                     current is not reserved_host
-                    or not health_monitor.is_healthy(decision.backend_id, revalidate_now)
+                    or (
+                        decision.backend_id not in lost_on
+                        and not health_monitor.is_healthy(decision.backend_id, revalidate_now)
+                    )
                     or not _host_model_may_admit(current, request.model, revalidate_now)
                     or _is_router_model_loading(current, request.model)
                     or not catalog_is_current(current)
@@ -3100,7 +3180,12 @@ def create_app(
                 _release_model_slot(reserved_host, request.model)
                 raise
         else:
-            decision = router.select_backend(request, candidates, session_id=resolved_session_id)
+            decision = router.select_backend(
+                request,
+                candidates,
+                session_id=resolved_session_id,
+                rebind_sticky=bool(lost_on),
+            )
             reserved_host = registry.get(decision.backend_id)
             _reserve_model_slot(reserved_host, request.model)
 
@@ -3169,9 +3254,13 @@ def create_app(
                     return _error_response(
                         status_code, error_message, "invalid_request_error", code
                     )
-                if isinstance(pending, BackendDeliveryUncertainError) and not is_router_host:
-                    # Headers are not sent yet, so the caller gets the 502 instead of a
-                    # 200 whose stream breaks on the first read.
+                if not is_router_host and (
+                    isinstance(pending, BackendDeliveryUncertainError)
+                    or _is_client_host(reserved_host)
+                ):
+                    # Headers are not sent yet, so the caller gets the error instead of a
+                    # 200 whose stream breaks on the first read, and a second send can still
+                    # follow.
                     chunks.discard_pending_error()
                     await chunks.aclose()
                     health_monitor.record_probe(

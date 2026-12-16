@@ -1,9 +1,11 @@
 """Delivery guarantees of ``NodeClientBackend`` chats (GitHub issue 137, change 1).
 
-A chat is sent again only when the connection was refused, which proves that no request
-byte left the gateway. A connect or pool timeout counts as never sent too, but still fails
-at once. Every other failure before the first visible output leaves it unknown whether the
-node generated, so the gateway reports it and never resends.
+The adapter sends a chat again only when the connection was refused, which proves that no
+request byte left the gateway. A connect or pool timeout counts as never sent too, but still
+fails at once. Every other failure before the first visible output leaves it unknown whether
+the node generated, so the adapter raises it and sends nothing itself. The gateway's one
+second send (ADR 0028) is tested in ``test_chat_resend.py``; the 502 tests below see two
+sends because of it.
 """
 
 from __future__ import annotations
@@ -434,7 +436,7 @@ def test_gateway_answers_502_when_the_node_accepts_a_chat_and_closes(
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
-    assert node.chat_posts == 1
+    assert node.chat_posts == 2
     _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)
 
 
@@ -453,7 +455,7 @@ def test_gateway_answers_502_when_the_node_is_silent_past_the_read_timeout(
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
-    assert node.chat_posts == 1
+    assert node.chat_posts == 2
     _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)
 
 
@@ -492,5 +494,5 @@ def test_gateway_answers_502_when_the_node_fails_after_a_thinking_only_chunk(
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
-    assert node.chat_posts == 1
+    assert node.chat_posts == 2
     _assert_slot_freed_and_node_unhealthy(registry, monitor, node.fake.node_id)

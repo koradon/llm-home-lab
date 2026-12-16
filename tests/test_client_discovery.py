@@ -1622,7 +1622,9 @@ def test_streaming_error_after_first_chunk_ends_with_sse_error_and_done(
     assert "Traceback" not in caplog.text
 
 
-def test_streaming_backend_5xx_before_a_chunk_still_commits_headers(tmp_path: Path) -> None:
+def test_streaming_backend_5xx_before_a_chunk_is_a_503_after_the_second_send(
+    tmp_path: Path,
+) -> None:
     server = _hot_qwen_node(
         "mini-1",
         chat_http_error=(
@@ -1642,9 +1644,9 @@ def test_streaming_backend_5xx_before_a_chunk_still_commits_headers(tmp_path: Pa
             json=_chat("qwen4-35b-a3b", stream=True),
         )
 
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    assert response.headers["x-backend-id"] == "mini-1"
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "backend_unavailable"
+    assert len(server.chat_calls) == 2
 
 
 def test_context_overflow_is_not_sent_to_another_node(tmp_path: Path) -> None:
@@ -1711,7 +1713,7 @@ def test_backend_5xx_still_marks_the_node_unhealthy(tmp_path: Path) -> None:
     assert not monitor.is_healthy("mini-1", datetime.now(UTC))
 
 
-def test_lost_reply_to_a_non_streaming_chat_is_502_and_the_chat_is_sent_once(
+def test_lost_reply_to_a_non_streaming_chat_is_502_after_the_chat_was_sent_twice(
     tmp_path: Path,
 ) -> None:
     node = _hot_qwen_node("mini-1", chat_transport_error=httpx.ReadError("reply lost after POST"))
@@ -1726,7 +1728,7 @@ def test_lost_reply_to_a_non_streaming_chat_is_502_and_the_chat_is_sent_once(
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "backend_delivery_uncertain"
-    assert len(node.chat_calls) == 1
+    assert len(node.chat_calls) == 2
 
 
 def test_lease_heartbeat_reports_authentication_refused_when_the_node_refuses_the_token(

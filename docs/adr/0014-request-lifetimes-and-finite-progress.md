@@ -4,7 +4,7 @@
 
 accepted — supersedes [ADR-0010](0010-unbounded-gap-timeout-by-default-for-lmstudio-and-llamaserver.md)
 
-Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): for client-managed nodes a lost reply or a read or write timeout before the first visible output is `502 backend_delivery_uncertain` before any header, and is not resent.
+Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): for client-managed nodes a lost reply or a read or write timeout before the first visible output is `502 backend_delivery_uncertain` before any header, after the gateway sent the chat once more ([ADR 0028](0028-send-a-lost-chat-once-more-to-another-node-first.md)).
 
 ## Context and Problem Statement
 
