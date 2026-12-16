@@ -90,8 +90,8 @@ or a reset, is a lost reply, as is a `200`/`202` answer to a *switch* with an un
 (an unreadable body on a `202` *release* is treated as released). After a lost reply the
 gateway reads the node status and holder over the node's current route (which may differ from
 the route the request used; a refused status read there is retried once on the new route)
-before it decides anything. The holder alone does not settle a switch whose holder was already ours (a chained
-switch or a renewal), so the status is judged as well:
+before it decides anything. The holder alone does not settle a switch whose holder was already
+ours (a chained switch or a renewal), so the status is judged as well:
 
 - Reserving (`POST /v1/node-leases`): if the holder is the lease holder and the node is ready
   on the requested model, or is switching, the switch was taken and the lease continues with
