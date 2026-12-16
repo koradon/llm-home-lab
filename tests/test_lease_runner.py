@@ -1,3 +1,4 @@
+import json
 import subprocess
 import threading
 from collections.abc import Mapping
@@ -21,6 +22,7 @@ from llm_home_lab.leases.runner import (
 class _FakeApi:
     def __init__(self, *, refuse: str | None = None, unreachable: bool = False) -> None:
         self.refuse = refuse
+        self.reserve_calls = 0
         self.unreachable = unreachable
         self.released = False
         self.heartbeats = 0
@@ -29,6 +31,7 @@ class _FakeApi:
 
     def reserve(self, **kwargs: object) -> Mapping[str, object]:
         self.reserve_kwargs = kwargs
+        self.reserve_calls += 1
         if self.unreachable:
             raise OrchestratorUnreachable("connection refused")
         if self.refuse is not None:
@@ -156,6 +159,7 @@ def test_a_refused_reservation_does_not_start_the_command():
         "host_id": None,
         "model": "gemma",
         "ceiling_s": 600,
+        "allow_empty_routing": False,
     }
 
 
@@ -334,4 +338,205 @@ def test_interrupt_timeout_kills_child_and_normalizes_kill_status():
     )
     assert proc.code == -9
     assert code == 137
+    assert api.released
+
+
+class _ScriptedApi(_FakeApi):
+    """Refuses with each scripted refusal in turn, then grants."""
+
+    def __init__(self, refusals: list[ReservationRefused]) -> None:
+        super().__init__()
+        self.refusals = list(refusals)
+
+    def reserve(self, **kwargs: object) -> Mapping[str, object]:
+        if self.refusals:
+            self.reserve_calls += 1
+            raise self.refusals.pop(0)
+        return super().reserve(**kwargs)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _held(roster: str = "nodes:\n- host-a status=online holder=ada") -> ReservationRefused:
+    return ReservationRefused(
+        f"host-a is already reserved by ada\n{roster}", reason="held", waitable=True
+    )
+
+
+def _run(api, clock: _Clock, lines: list[str], *, wait_s: float, **extra):
+    return run_leased(
+        ["true"],
+        api,
+        base_url="http://orch",
+        holder="ada",
+        host_id="host-a",
+        model=None,
+        ceiling_s=None,
+        wait_s=wait_s,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        popen=_popen_factory(_Proc()),
+        heartbeat_interval_s=3600,
+        stderr=lines.append,
+        **extra,
+    )
+
+
+def test_wait_retries_a_held_node_every_5_seconds_and_prints_once_per_change():
+    def roster(status: str, until: str) -> str:
+        return f"nodes:\n- host-a status={status} holder=ada until {until} ceiling later"
+
+    api = _ScriptedApi(
+        [
+            _held(roster("online", "10:03")),
+            _held(roster("online", "10:04")),
+            _held(roster("offline", "10:05")),
+        ]
+    )
+    clock = _Clock()
+    lines: list[str] = []
+
+    code = _run(api, clock, lines, wait_s=60)
+
+    assert code == 0
+    assert clock.sleeps == [5.0, 5.0, 5.0]
+    waiting = [line for line in lines if "waiting (held)" in line]
+    assert len(lines) == len(waiting) + 1 + 1  # two changes, then "reserved" and "released"
+    assert len(waiting) == 2
+    assert "host-a status=offline holder=ada" in waiting[1]
+
+
+def test_wait_gives_up_at_the_deadline_with_the_last_refusal():
+    api = _ScriptedApi([_held() for _ in range(10)])
+    clock = _Clock()
+    lines: list[str] = []
+
+    code = _run(api, clock, lines, wait_s=12)
+
+    assert code == EXIT_REFUSED
+    assert clock.sleeps == [5.0, 5.0, 2.0]
+    assert any(
+        "refused: gave up after waiting 12s" in line and "reserved by ada" in line for line in lines
+    )
+
+
+def test_wait_never_retries_a_refusal_that_is_not_waitable_or_has_no_reason():
+    for refusal in (
+        ReservationRefused("below the minimum", reason="routing_minimum", waitable=False),
+        ReservationRefused("older gateway refusal"),
+    ):
+        api = _ScriptedApi([refusal, _held()])
+        clock = _Clock()
+
+        code = _run(api, clock, [], wait_s=60)
+
+        assert code == EXIT_REFUSED
+        assert api.reserve_calls == 1
+        assert clock.sleeps == []
+
+
+def test_without_wait_a_waitable_refusal_exits_at_once():
+    api = _ScriptedApi([_held()])
+    clock = _Clock()
+
+    lines: list[str] = []
+
+    code = _run(api, clock, lines, wait_s=0)
+
+    assert code == EXIT_REFUSED
+    assert clock.sleeps == []
+    assert not any("gave up" in line for line in lines)
+
+
+def test_interrupt_while_waiting_stops_with_nothing_reserved():
+    api = _ScriptedApi([_held()])
+    clock = _Clock()
+    lines: list[str] = []
+
+    def interrupted(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    clock.sleep = interrupted  # type: ignore[method-assign]
+    code = _run(api, clock, lines, wait_s=60)
+
+    assert code == 130
+    assert not api.released
+    assert any("nothing reserved" in line for line in lines)
+
+
+def test_allow_empty_routing_reaches_the_reservation_call():
+    api = _FakeApi()
+
+    _run(api, _Clock(), [], wait_s=0, allow_empty_routing=True)
+
+    assert api.reserve_kwargs is not None
+    assert api.reserve_kwargs["allow_empty_routing"] is True
+
+
+def test_the_http_client_reads_reason_and_waitable_and_sends_the_flag():
+    bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        error: dict[str, object] = {"message": "m", "code": "lease_refused"}
+        if len(bodies) == 1:
+            error.update(reason="held", waitable=True)
+        return httpx.Response(409, json={"error": error})
+
+    api = OrchestratorLeaseApi("http://orchestrator", None, transport=httpx.MockTransport(handler))
+    verdicts = []
+    for flag in (True, False):
+        try:
+            api.reserve(
+                holder="ada", host_id="host-a", model=None, ceiling_s=None, allow_empty_routing=flag
+            )
+        except ReservationRefused as exc:
+            verdicts.append((exc.reason, exc.waitable))
+    api.close()
+
+    assert verdicts == [("held", True), (None, False)]
+    assert bodies[0]["allow_empty_routing"] is True
+    assert "allow_empty_routing" not in bodies[1]
+
+
+class _InterruptingApi(_FakeApi):
+    def reserve(self, **kwargs: object) -> Mapping[str, object]:
+        raise KeyboardInterrupt
+
+
+def test_interrupt_during_the_reservation_request_does_not_claim_nothing_was_reserved():
+    lines: list[str] = []
+
+    code = _run(_InterruptingApi(), _Clock(), lines, wait_s=60)
+
+    assert code == 130
+    assert any("lease expires" in line for line in lines)
+    assert not any("nothing reserved" in line for line in lines)
+
+
+def test_interrupt_while_a_node_switch_is_pending_releases_the_lease():
+    class _Switching(_FakeApi):
+        def reserve(self, **kwargs: object) -> Mapping[str, object]:
+            return {**super().reserve(**kwargs), "ready": False, "state": "switching"}
+
+        def heartbeat(self, token: str) -> None:
+            raise KeyboardInterrupt
+
+    api = _Switching()
+    clock = _Clock()
+
+    code = _run(api, clock, [], wait_s=0)
+
+    assert code == 130
     assert api.released

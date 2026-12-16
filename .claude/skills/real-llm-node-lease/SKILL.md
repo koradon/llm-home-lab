@@ -27,4 +27,6 @@ After the reservation, the command's `ORCHESTRATOR_BASE_URL` and `OPENAI_BASE_UR
 
 Never switch a node off by hand. Never hold a node longer than the command you are running. Never use a leased node for a check that can use fakes.
 
+Agents never pass `--allow-empty-routing`. It is for node updates, which run with no traffic and need to take the last serving node; a test lease keeps the routing minimum. `--wait SECONDS` makes a reservation retry while the node is held or switching instead of exiting 2 at once.
+
 A refused reservation exits 2 and names who holds which node. An unreachable orchestrator exits 3. The command's own exit code is passed through. SIGINT returns 130. A lease that ends while the command is running exits 4.

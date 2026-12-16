@@ -20,6 +20,9 @@ EXIT_REFUSED = 2
 EXIT_UNREACHABLE = 3
 EXIT_LOST = 4
 
+EXIT_INTERRUPTED = 130
+WAIT_RETRY_S = 5.0
+
 HEARTBEAT_INTERVAL_S = 60.0
 DEFAULT_SWITCH_TIMEOUT_S = 1200.0
 DEFAULT_SWITCH_POLL_S = 2.0
@@ -40,11 +43,24 @@ def leased_client_base(base_url: str, token: str) -> str:
 
 
 class ReservationRefused(Exception):
-    """The orchestrator refused the reservation. Exit 2."""
+    """The orchestrator refused the reservation. Exit 2.
+
+    ``waitable`` is the gateway's own verdict that the refusal can clear by itself; a refusal
+    without a ``reason`` (an older gateway, or a failure the gateway does not classify) never is.
+    """
+
+    def __init__(self, message: str, *, reason: str | None = None, waitable: bool = False) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.waitable = waitable
 
 
 class OrchestratorUnreachable(Exception):
     """The orchestrator could not be contacted. Exit 3."""
+
+
+class _InterruptedBetweenAttempts(Exception):
+    """Ctrl-C landed while waiting to retry, so no reservation request was in flight."""
 
 
 class LeaseLost(Exception):
@@ -59,6 +75,7 @@ class LeaseApi(Protocol):
         host_id: str | None,
         model: str | None,
         ceiling_s: int | None,
+        allow_empty_routing: bool = False,
     ) -> Mapping[str, object]: ...
 
     def heartbeat(self, token: str) -> Mapping[str, object] | None: ...
@@ -95,6 +112,7 @@ class OrchestratorLeaseApi:
         host_id: str | None,
         model: str | None,
         ceiling_s: int | None,
+        allow_empty_routing: bool = False,
     ) -> Mapping[str, object]:
         body: dict[str, object] = {"holder": holder}
         if host_id is not None:
@@ -103,9 +121,12 @@ class OrchestratorLeaseApi:
             body["model"] = model
         if ceiling_s is not None:
             body["ceiling_s"] = ceiling_s
+        if allow_empty_routing:
+            body["allow_empty_routing"] = True
         response = self._request("POST", "/v1/node-leases", json_body=body)
         if response.status_code in (400, 404, 409):
-            raise ReservationRefused(_error_message(response))
+            reason, waitable = _refusal_verdict(response)
+            raise ReservationRefused(_error_message(response), reason=reason, waitable=waitable)
         if response.status_code >= 400:
             raise OrchestratorUnreachable(_error_message(response))
         payload = response.json()
@@ -223,6 +244,63 @@ def _wait_until_ready(
     return None
 
 
+def _roster_without_times(roster: str) -> tuple[str, ...]:
+    """Roster lines up to ``until``, so a holder renewing its lease is not a change.
+
+    The first entry is the ``nodes:`` heading."""
+    return tuple(line.removeprefix("- ").split(" until ", 1)[0] for line in roster.splitlines())
+
+
+def _reserve_waiting(
+    api: LeaseApi,
+    *,
+    holder: str,
+    host_id: str | None,
+    model: str | None,
+    ceiling_s: int | None,
+    allow_empty_routing: bool,
+    wait_s: float,
+    log: Callable[[str], None],
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+) -> Mapping[str, object]:
+    """Reserve, retrying refusals the gateway marks waitable until ``wait_s`` runs out."""
+    deadline = monotonic() + wait_s
+    last_seen: tuple[str | None, tuple[str, ...]] | None = None
+    while True:
+        try:
+            return api.reserve(
+                holder=holder,
+                host_id=host_id,
+                model=model,
+                ceiling_s=ceiling_s,
+                allow_empty_routing=allow_empty_routing,
+            )
+        except ReservationRefused as exc:
+            if wait_s <= 0 or not exc.waitable:
+                raise
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ReservationRefused(
+                    f"gave up after waiting {wait_s:g}s: {exc}",
+                    reason=exc.reason,
+                    waitable=True,
+                ) from exc
+            first, _, roster = str(exc).partition("\n")
+            seen = (exc.reason, _roster_without_times(roster))
+            if seen != last_seen:
+                nodes = ", ".join(_roster_without_times(roster)[1:])
+                log(
+                    f"llm-home-lab-run: waiting ({exc.reason}): {first}"
+                    + (f" [{nodes}]" if nodes else "")
+                )
+                last_seen = seen
+            try:
+                sleep(min(WAIT_RETRY_S, remaining))
+            except KeyboardInterrupt:
+                raise _InterruptedBetweenAttempts from None
+
+
 def run_leased(
     command: Sequence[str],
     api: LeaseApi,
@@ -232,9 +310,13 @@ def run_leased(
     host_id: str | None,
     model: str | None,
     ceiling_s: int | None,
+    allow_empty_routing: bool = False,
+    wait_s: float = 0.0,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     switch_timeout_s: float = DEFAULT_SWITCH_TIMEOUT_S,
     switch_poll_s: float = DEFAULT_SWITCH_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     stderr: Callable[[str], None] | None = None,
 ) -> int:
@@ -245,7 +327,27 @@ def run_leased(
         return EXIT_REFUSED
 
     try:
-        lease = api.reserve(holder=holder, host_id=host_id, model=model, ceiling_s=ceiling_s)
+        lease = _reserve_waiting(
+            api,
+            holder=holder,
+            host_id=host_id,
+            model=model,
+            ceiling_s=ceiling_s,
+            allow_empty_routing=allow_empty_routing,
+            wait_s=wait_s,
+            log=log,
+            sleep=sleep,
+            monotonic=monotonic,
+        )
+    except _InterruptedBetweenAttempts:
+        log("llm-home-lab-run: interrupted while waiting; nothing reserved")
+        return EXIT_INTERRUPTED
+    except KeyboardInterrupt:
+        log(
+            "llm-home-lab-run: interrupted while reserving; if the gateway granted the lease "
+            "it frees the node when the lease expires"
+        )
+        return EXIT_INTERRUPTED
     except ReservationRefused as exc:
         log(f"llm-home-lab-run: refused: {exc}")
         return EXIT_REFUSED
@@ -261,15 +363,19 @@ def run_leased(
         f"ceiling {lease['hard_expires_at']}"
     )
     if lease.get("ready") is False:
-        wait_error = _wait_until_ready(
-            api,
-            token,
-            leased_host,
-            lease,
-            switch_timeout_s=switch_timeout_s,
-            switch_poll_s=switch_poll_s,
-            log=log,
-        )
+        try:
+            wait_error = _wait_until_ready(
+                api,
+                token,
+                leased_host,
+                lease,
+                switch_timeout_s=switch_timeout_s,
+                switch_poll_s=switch_poll_s,
+                log=log,
+            )
+        except KeyboardInterrupt:
+            _release(api, token, leased_host, log)
+            return EXIT_INTERRUPTED
         if wait_error is not None:
             if wait_error != EXIT_LOST:
                 _release(api, token, leased_host, log)
@@ -331,6 +437,20 @@ def _wait_for(proc: subprocess.Popen[bytes]) -> int:
             return proc.wait()
 
 
+def _refusal_verdict(response: httpx.Response) -> tuple[str | None, bool]:
+    try:
+        body = response.json()
+    except ValueError:
+        return None, False
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return None, False
+    reason = error.get("reason")
+    if not isinstance(reason, str):
+        return None, False
+    return reason, error.get("waitable") is True
+
+
 def _error_message(response: httpx.Response) -> str:
     try:
         body = response.json()
@@ -379,6 +499,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="total hold ceiling for this reservation, up to the server maximum",
     )
     parser.add_argument(
+        "--wait",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help=(
+            "when the node is held or switching, retry every "
+            f"{WAIT_RETRY_S:g}s for up to this long (default: 0, fail at once)"
+        ),
+    )
+    parser.add_argument(
+        "--allow-empty-routing",
+        action="store_true",
+        help=(
+            "node updates only, needs --node: let this lease take the last serving node. "
+            "Agents testing against a real model never pass it"
+        ),
+    )
+    parser.add_argument(
         "--heartbeat-seconds",
         type=float,
         default=HEARTBEAT_INTERVAL_S,
@@ -410,6 +548,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.allow_empty_routing and args.node is None:
+        parser.error("--allow-empty-routing needs --node")
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
@@ -423,6 +563,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             host_id=args.node,
             model=args.model,
             ceiling_s=args.ceiling_seconds,
+            allow_empty_routing=args.allow_empty_routing,
+            wait_s=args.wait,
             heartbeat_interval_s=args.heartbeat_seconds,
             switch_timeout_s=args.switch_timeout_s,
             switch_poll_s=args.switch_poll_seconds,

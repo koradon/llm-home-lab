@@ -702,6 +702,7 @@ def test_async_lease_switch_e2e_with_runner_heartbeat_and_release(tmp_path: Path
             host_id: str | None,
             model: str | None,
             ceiling_s: int | None,
+            allow_empty_routing: bool = False,
         ) -> Mapping[str, object]:
             body: dict[str, object] = {"holder": holder}
             if host_id is not None:
@@ -943,6 +944,32 @@ def test_cold_alias_and_canonical_requests_share_switch_and_dispatch(tmp_path: P
         assert len(node.switch_calls) == 1
         assert node.switch_calls[0]["engine"] == "splash"
         assert [chat["model"] for chat in node.chat_calls] == ["qwen4-35b-a3b"] * 3
+
+
+def test_a_lease_during_an_automatic_switch_is_refused_as_switching_and_waitable(
+    tmp_path: Path,
+) -> None:
+    node = FakeNodeClientServer(switch_polls_until_ready=10_000)
+    node.drain_timeout_s = node.cold_warmup_timeout_s = 2
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        _announce(client, node.node_id, url)
+        pool.submit(client.post, "/v1/chat/completions", json=_chat())
+        deadline = time.monotonic() + 3
+        refusal = None
+        while time.monotonic() < deadline:
+            attempt = client.post(
+                "/v1/node-leases", json={"holder": "ada", "host_id": node.node_id}
+            )
+            if attempt.status_code == 409 and attempt.json()["error"].get("reason") == "switching":
+                refusal = attempt.json()["error"]
+                break
+            time.sleep(0.02)
+
+        assert refusal is not None
+        assert refusal["waitable"] is True
 
 
 def test_cold_request_waits_for_drain_and_load_budget_before_503(tmp_path: Path) -> None:

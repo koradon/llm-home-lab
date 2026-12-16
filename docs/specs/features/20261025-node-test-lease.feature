@@ -93,3 +93,27 @@ Feature: Node test lease
     When the dashboard refreshes
     Then each state is visible in the Nodes table
     And the exported screenshot contains distinct colours for reserved, expiring, online, and offline
+
+  Scenario: A node update takes the last serving node
+    Given one registered node and a minimum of 1 active node
+    When a holder reserves that node with allow_empty_routing
+    Then the lease is granted and its view shows allow_empty_routing
+    And a chat request is refused at once as maintenance
+    And a reservation that names no node with allow_empty_routing is rejected as invalid
+
+  Scenario: A refusal says whether waiting can help
+    Given host-a is reserved by ada
+    When bea reserves host-a
+    Then the refusal has reason held and waitable true
+    And a refusal for the routing minimum has waitable false
+
+  Scenario: The runner waits for a held node
+    Given host-a is reserved by ada
+    When llm-home-lab-run --wait 60 reserves host-a
+    Then it retries every 5 seconds and exits 2 with the last refusal at the deadline
+    And a refusal without a reason is not retried
+
+  Scenario: Ctrl-C while waiting reserves nothing
+    Given llm-home-lab-run is waiting for a held node
+    When the holder presses Ctrl-C
+    Then the wrapper exits 130 and no lease was granted

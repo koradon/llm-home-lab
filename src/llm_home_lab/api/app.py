@@ -52,6 +52,7 @@ from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
     LEASE_HEADER,
+    REFUSAL_SWITCHING,
     LeaseEndedError,
     LeaseInvalidError,
     LeaseNotFoundError,
@@ -253,6 +254,7 @@ class NodeLeaseCreateRequest(BaseModel):
     host_id: str | None = None
     model: str | None = None
     ceiling_s: int | None = None
+    allow_empty_routing: bool = False
 
 
 class NodeLeaseForceReleaseRequest(BaseModel):
@@ -348,10 +350,12 @@ def _serialize_addresses(
     ]
 
 
-def _error_response(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
+def _error_response(
+    status_code: int, message: str, error_type: str, code: str, **extra: object
+) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
-        content={"error": {"message": message, "type": error_type, "code": code}},
+        content={"error": {"message": message, "type": error_type, "code": code, **extra}},
     )
 
 
@@ -2073,7 +2077,10 @@ def create_app(
 
     @app.exception_handler(LeaseRefusedError)
     async def on_lease_refused(request: Request, exc: LeaseRefusedError) -> JSONResponse:
-        return _error_response(409, str(exc), "invalid_request_error", "lease_refused")
+        extra: dict[str, object] = {}
+        if exc.reason is not None:
+            extra = {"reason": exc.reason, "waitable": exc.waitable}
+        return _error_response(409, str(exc), "invalid_request_error", "lease_refused", **extra)
 
     @app.exception_handler(LeaseInvalidError)
     async def on_lease_invalid(request: Request, exc: LeaseInvalidError) -> JSONResponse:
@@ -2257,7 +2264,9 @@ def create_app(
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
         hosts = await _reservable_hosts(payload.model)
         if payload.host_id is not None and _client_switch_held(payload.host_id):
-            raise LeaseRefusedError(f"{payload.host_id} is serving an automatic model switch")
+            raise LeaseRefusedError(
+                f"{payload.host_id} is serving an automatic model switch", reason=REFUSAL_SWITCHING
+            )
         now = _lease_now()
         ceiling = None if payload.ceiling_s is None else timedelta(seconds=payload.ceiling_s)
         lease = lease_book.reserve(
@@ -2267,6 +2276,7 @@ def create_app(
             model=payload.model,
             ceiling=ceiling,
             now=now,
+            allow_empty_routing=payload.allow_empty_routing,
         )
         host = registry.get(lease.host_id)
         if not _is_client_host(host):
@@ -2865,8 +2875,14 @@ def create_app(
                 open_hosts.append(host)
             if not open_hosts:
                 if leased_any:
+                    under_maintenance = any(
+                        lease_book.is_empty_routing_held(host.host_id, lease_now)
+                        for host in model_hosts
+                    )
                     raise NoAvailableBackendError(
-                        "every host that serves this model is reserved for a test"
+                        "every host that serves this model is under maintenance"
+                        if under_maintenance
+                        else "every host that serves this model is reserved for a test"
                     )
                 unleased_hosts = [
                     h for h in registry.hosts() if not lease_book.is_held(h.host_id, lease_now)

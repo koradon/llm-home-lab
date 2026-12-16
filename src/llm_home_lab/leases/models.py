@@ -52,6 +52,7 @@ class NodeLease:
     hard_expires_at: datetime
     created_at: datetime
     requested_model: str | None = None
+    allow_empty_routing: bool = False
 
     def public_dict(self, *, include_token: bool, expiring_soon: bool) -> dict[str, object]:
         body: dict[str, object] = {
@@ -60,6 +61,7 @@ class NodeLease:
             "expires_at": self.expires_at.isoformat(),
             "hard_expires_at": self.hard_expires_at.isoformat(),
             "expiring_soon": expiring_soon,
+            "allow_empty_routing": self.allow_empty_routing,
         }
         if include_token:
             body["token"] = self.token
@@ -70,8 +72,27 @@ class LeaseInvalidError(Exception):
     """The reservation request itself is not acceptable."""
 
 
+# Why a reservation was refused. Only held and switching are waitable: the same request is
+# granted once the holder lets go or the switch ends. A routing minimum can also clear, but only
+# when another node recovers or another lease ends, which a caller cannot expect; a node that does
+# not serve the model stays that way.
+REFUSAL_ROUTING_MINIMUM = "routing_minimum"
+REFUSAL_HELD = "held"
+REFUSAL_SWITCHING = "switching"
+REFUSAL_NOT_SERVING = "not_serving"
+WAITABLE_REFUSALS = frozenset({REFUSAL_HELD, REFUSAL_SWITCHING})
+
+
 class LeaseRefusedError(Exception):
     """A reservation was refused. The message names the current holders."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+    @property
+    def waitable(self) -> bool:
+        return self.reason in WAITABLE_REFUSALS
 
 
 class LeaseNotHeldError(Exception):
