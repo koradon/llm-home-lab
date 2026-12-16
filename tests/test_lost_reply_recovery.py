@@ -895,6 +895,24 @@ def test_lost_reply_on_a_chained_switch_the_node_never_took_frees_the_holder_it_
     assert fleet.node.active_model == "gemma-4-e4b"
 
 
+def test_a_lost_switch_reply_while_the_node_releases_the_same_holder_name_is_not_taken(
+    fleet: Fleet,
+) -> None:
+    """An earlier lease under this holder name was released while its switch still ran: the
+    node keeps the holder until it is back on its default, and refuses a new switch meanwhile."""
+    fleet.node.holder = "test"
+    fleet.node.state = "releasing"
+    fleet.node.ready = False
+    fleet.node.transition = {"stage": "drain", "elapsed_s": 0.2}
+    fleet.node.lose_reply(SWITCH, accepted=False)
+
+    reply = _chained_lease(fleet)
+
+    assert reply.status_code == 409
+    assert "was not taken" in reply.json()["error"]["message"]
+    assert fleet.node.count(SWITCH) == 1
+
+
 def test_a_refused_chained_lease_whose_node_release_failed_reports_and_logs_it(
     fleet: Fleet, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -844,6 +844,10 @@ def create_app(
         request would read as ours either way. A fresh switch shows as the target model
         ready, or a transition under way. A renewal (``expires_before`` set) shows as a
         later holder expiry than the one read before it was sent.
+
+        A node that reports ``releasing`` is returning to its default model and refuses a
+        switch meanwhile. Once that return runs it reports ``draining`` or ``switching`` like a
+        switch, and the status does not name the target, so that case still reads as taken.
         """
         if status.holder != holder:
             return "not_taken"
@@ -851,6 +855,8 @@ def create_app(
             return "taken" if status.holder_expires_at != expires_before else "not_taken"
         if status.ready and (status.active_engine, status.active_model) == (engine, model):
             return "taken"
+        if status.state == "releasing":
+            return "not_taken"
         if not status.ready and (status.transition is not None or status.state == "switching"):
             return "taken"
         return "not_taken"
