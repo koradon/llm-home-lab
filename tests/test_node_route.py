@@ -240,3 +240,18 @@ def test_a_read_has_no_address_for_a_disabled_node() -> None:
     route.configure(RouteEndpoints(LAN, TAILNET), enabled=False)
 
     assert route.read_targets() == []
+
+
+def test_a_read_still_tries_every_address_that_did_not_answer_as_another_node_when_all_failed() -> (
+    None
+):
+    route = _route(Clock())
+    _check(route, "lan", "down")
+    _check(route, "tailscale", "down")
+
+    assert route.target() is None
+    assert [(t.kind, t.url) for t in route.read_targets()] == [("lan", LAN), ("tailscale", TAILNET)]
+
+    _check(route, "tailscale", "wrong_node")
+
+    assert [(t.kind, t.url) for t in route.read_targets()] == [("lan", LAN)]

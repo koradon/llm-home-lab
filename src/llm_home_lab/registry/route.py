@@ -149,11 +149,19 @@ class NodeRoute:
         """Addresses a read-only question may try, current target first.
 
         The other address is included while it has not failed or answered as another node, so
-        a node reachable only there is not mistaken for a silent one.
+        a node reachable only there is not mistaken for a silent one. When every address has
+        failed there is no current target, and each address that did not answer as another node
+        is still worth asking: a failed health probe does not prove the node dropped a chat.
         """
-        current = self.target()
-        if not self._enabled or current is None:
+        if not self._enabled:
             return []
+        current = self.target()
+        if current is None:
+            return [
+                RouteTarget(kind, leg.url)
+                for kind, leg in self._legs.items()
+                if leg.status != "wrong_node"
+            ]
         others = [
             RouteTarget(kind, leg.url)
             for kind, leg in self._legs.items()

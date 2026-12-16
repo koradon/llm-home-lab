@@ -1819,14 +1819,15 @@ def create_app(
                 current = registry.get(host.host_id)
             except HostNotRegisteredError:
                 raise StatusReadSkipped from None
-            route = routes.get(host.host_id)
-            targets = [] if route is None else route.read_targets()
             if current.registration_id is not host.registration_id or (
-                not current.capabilities.enabled or not targets
+                not current.capabilities.enabled
             ):
                 # A removed, replaced or disabled node gets no traffic, so there is nothing
                 # to read; the running chat is left to the read limit.
                 raise StatusReadSkipped
+            route = routes.get(host.host_id)
+            # No address left to try means every one failed: that is a miss, not a skip.
+            targets = [] if route is None else route.read_targets()
             for target in targets:
                 get_status = getattr(
                     _backend_at(host.host_id, current.capabilities, target.url),

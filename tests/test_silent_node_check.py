@@ -171,11 +171,13 @@ class Fleet:
 
         return asyncio.ensure_future(send())
 
-    async def api(self, method: str, path: str, **body: Any) -> httpx.Response:
+    async def api(
+        self, method: str, path: str, *, headers: dict[str, str] | None = None, **body: Any
+    ) -> httpx.Response:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app), base_url="http://t"
         ) as client:
-            return await client.request(method, path, json=body or None)
+            return await client.request(method, path, json=body or None, headers=headers)
 
     def in_flight(self) -> int:
         return sum(self.registry.get(host_id).in_flight for host_id in self.nodes)
@@ -533,6 +535,55 @@ async def test_a_node_removed_during_a_watched_chat_is_not_read_and_not_cut_off(
     await reply
 
     assert (node_a.posts, node_b.posts) == (1, 0)
+
+
+async def test_a_node_removed_and_registered_again_during_a_chat_is_not_read_as_the_old_one(
+    tmp_path: Path,
+) -> None:
+    fleet, node_a, node_b = _pair(tmp_path)
+
+    reply = fleet.chat()
+    await fleet.time.advance(7)
+    assert (await fleet.api("DELETE", "/v1/nodes/node-a")).status_code == 200
+    announced = await fleet.api(
+        "POST",
+        "/v1/nodes/announce",
+        headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+        contract_version="1",
+        node_id="node-a",
+        base_url=URLS["node-a"],
+        catalog_revision="rev-0001",
+        reason="startup",
+    )
+    assert announced.status_code == 202
+    node_a.reported = 0
+    await fleet.time.advance(120)
+
+    assert (node_b.posts, reply.done()) == (0, False)
+
+    node_a.release.set()
+    await reply
+
+    assert (node_a.posts, node_b.posts) == (1, 0)
+
+
+async def test_a_two_address_node_that_goes_offline_is_given_up_even_after_the_health_poll(
+    tmp_path: Path,
+) -> None:
+    fleet, lan, tailnet = _dual_fleet(tmp_path)
+    started = fleet.time.now
+
+    reply = fleet.chat()
+    await fleet.time.advance(7)
+    lan.offline = tailnet.offline = True
+    await fleet.api("GET", "/health/ready")
+    await fleet.time.advance(13)
+    response = await asyncio.wait_for(reply, timeout=5)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "backend_delivery_uncertain"
+    assert fleet.time.now - started == 20
+    assert (lan.posts, tailnet.posts) == (1, 0)
 
 
 async def test_a_node_whose_address_changed_during_a_watched_chat_is_read_at_the_new_one(
