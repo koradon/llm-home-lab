@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -33,6 +34,18 @@ from test_node_route_gateway import (
 )
 
 MAX_RUNS_AFTER_A_LOST_REPLY = 2
+CHAT = "/v1/chat/completions"
+
+
+class _ShortBudgetServer(CountingServer):
+    """A node whose switch budgets are one second, so a chat with no way to the node ends soon."""
+
+    def _capabilities_payload(self) -> dict[str, Any]:
+        payload = super()._capabilities_payload()
+        payload["policy"].update(
+            drain_timeout_s=1, warm_switch_timeout_s=1, cold_warmup_timeout_s=1
+        )
+        return payload
 
 
 def _runs(servers: dict[str, CountingServer]) -> int:
@@ -89,16 +102,19 @@ def test_tailscale_only_serves_every_request_once(tmp_path: Path) -> None:
 
 
 def test_both_down_runs_nothing_and_does_not_queue_a_replay(tmp_path: Path) -> None:
-    client, servers, _ = _fleet(tmp_path)
+    servers: dict[str, CountingServer] = {LAN: _ShortBudgetServer(), TAILNET: _ShortBudgetServer()}
+    client, _ = _gateway(tmp_path, servers, Clock())
     _register(client, addresses=_both_addresses())
+    _poll(client)
     servers[LAN].offline = servers[TAILNET].offline = True
     _poll(client)
 
     reply = _chat(client)
+
     servers[LAN].offline = servers[TAILNET].offline = False
     _poll(client)
-
     assert reply.status_code >= 400
+    assert CHAT not in servers[LAN].requests + servers[TAILNET].requests
     assert _runs(servers) == 0
 
 
@@ -163,15 +179,19 @@ def test_wrong_node_id_on_the_lan_sends_nothing_there(tmp_path: Path) -> None:
 
 
 def test_disabled_node_runs_nothing(tmp_path: Path) -> None:
-    client, servers, _ = _fleet(tmp_path)
-    _register(client, addresses=_both_addresses(), enabled=False)
+    servers: dict[str, CountingServer] = {LAN: _ShortBudgetServer(), TAILNET: _ShortBudgetServer()}
+    client, _ = _gateway(tmp_path, servers, Clock())
+    _register(client, addresses=_both_addresses())
+    _poll(client)
+    assert client.patch("/v1/nodes/node-a", json={"enabled": False}).status_code == 200
+    sent_before = len(servers[LAN].requests) + len(servers[TAILNET].requests)
     _poll(client)
 
     reply = _chat(client)
 
     assert reply.status_code >= 400
     assert _runs(servers) == 0
-    assert servers[LAN].requests == servers[TAILNET].requests == []
+    assert len(servers[LAN].requests) + len(servers[TAILNET].requests) == sent_before
 
 
 def test_auth_refusal_runs_nothing_and_is_not_retried_on_the_other_route(

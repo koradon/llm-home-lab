@@ -6,6 +6,7 @@ from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.fleet.ports import (
+    ControlledNode,
     InventorySource,
     ModelSwitcher,
     NodeStatusSource,
@@ -17,6 +18,7 @@ from llm_home_lab.fleet.ports import (
 PORTS = (
     ModelSwitcher,
     NodeStatusSource,
+    ControlledNode,
     InventorySource,
     RouterModelStateSource,
     TokenCounter,
@@ -41,6 +43,7 @@ def _offered(backend: object) -> set[str]:
             {
                 "ModelSwitcher",
                 "NodeStatusSource",
+                "ControlledNode",
                 "InventorySource",
                 "TokenCounter",
                 "SplashTokenCounter",

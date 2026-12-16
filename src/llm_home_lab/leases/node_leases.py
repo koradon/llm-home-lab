@@ -5,11 +5,7 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from llm_home_lab.backends.base import (
-    BackendDeliveryUncertainError,
-    BackendError,
-    NodeUnroutableError,
-)
+from llm_home_lab.backends.base import BackendError, NodeUnroutableError
 from llm_home_lab.backends.client import (
     ClientStatusSnapshot,
     NodeAuthenticationError,
@@ -22,7 +18,7 @@ from llm_home_lab.fleet.client_sync import ClientNodeSync
 from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_control import NodeControl, NodeReleaseOutcome
 from llm_home_lab.fleet.node_status import node_status
-from llm_home_lab.fleet.ports import ModelSwitcher, NodeStatusSource
+from llm_home_lab.fleet.ports import ControlledNode
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -232,47 +228,54 @@ class NodeLeases:
         except NodeUnroutableError as exc:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"{host.host_id} cannot be reached: {exc}") from exc
-        if not isinstance(backend, ModelSwitcher):
+        if not isinstance(backend, ControlledNode):
             return lease, self._body(lease, now, include_token=True, ready=True)
         ttl_s = self._ttl_s()
         node_state = self._client_nodes.state_for(host.host_id)
         async with node_state.status_lock:
             try:
-                _, client_status = await backend.switch_model(
-                    engine=engine, model=model_id, holder=lease.holder, ttl_s=ttl_s
+                outcome = await self._node_control.switch(
+                    host.host_id,
+                    node_state,
+                    engine=engine,
+                    model=model_id,
+                    holder=lease.holder,
+                    ttl_s=ttl_s,
                 )
-            except BackendDeliveryUncertainError as exc:
-                # The node may hold the reservation, so the lease stays until a status read
-                # says otherwise. The switch is never sent again from here.
-                seen = await self._node_control.read_status(host.host_id)
-                if seen is None:
-                    self._unconfirmed.add(lease.token)
-                    health_logger.warning(
-                        "node switch reply lost on %s and status unreadable; lease kept: %s",
-                        host.host_id,
-                        exc,
-                    )
-                    return lease, self._body(
-                        lease, now, include_token=True, ready=False, state="switch_unconfirmed"
-                    )
-                node_state.record_status(seen)
-                if seen.holder != lease.holder:
-                    lease_book.release(lease.token, now)
-                    raise LeaseRefusedError(
-                        f"node switch reply lost on {host.host_id} and the node did not take it"
-                    ) from exc
-                client_status = seen
             except NodeClientError as exc:
                 lease_book.release(lease.token, now)
                 raise LeaseRefusedError(
                     f"node switch refused on {host.host_id}: {exc}",
                     reason=WAITABLE_NODE_REFUSALS.get(exc.code),
                 ) from exc
-            except BackendError as exc:
+            except (BackendError, HostNotRegisteredError) as exc:
                 lease_book.release(lease.token, now)
                 raise LeaseRefusedError(f"node switch refused on {host.host_id}: {exc}") from exc
-            else:
-                node_state.record_status(client_status)
+            if outcome.verdict == "unknown":
+                # The node may hold the reservation, so the lease stays until a status read
+                # says otherwise. The switch is never sent again from here.
+                self._unconfirmed.add(lease.token)
+                health_logger.warning(
+                    "node switch reply lost on %s and status unreadable; lease kept",
+                    host.host_id,
+                )
+                return lease, self._body(
+                    lease, now, include_token=True, ready=False, state="switch_unconfirmed"
+                )
+            if outcome.verdict == "not_taken":
+                lease_book.release(lease.token, now)
+                assert outcome.status is not None
+                if outcome.status.holder == lease.holder:
+                    # The name was already the node's holder (an earlier lease of the same
+                    # holder); without the new model it only blocks the node until its TTL.
+                    await self._node_control.release_holder(
+                        host.host_id, node_state, lease.holder, force=False
+                    )
+                raise LeaseRefusedError(
+                    f"node switch reply lost on {host.host_id} and the node did not take it"
+                )
+            assert outcome.status is not None
+            client_status = outcome.status
         self._health.of(host).record_probe(host.host_id, client_status.ready, self._health_now())
         is_ready = client_status.ready and client_status.active_model == model_id
         if is_ready and node_state.capabilities is not None:
@@ -304,84 +307,85 @@ class NodeLeases:
         except NodeUnroutableError:
             return self._body(lease, now, include_token=False, ready=False, state="unreachable")
         node_state = self._client_nodes.state_for(host.host_id)
-        if lease.vacate:
-            async with node_state.status_lock:
-                return await self._vacate.heartbeat(lease, now, backend, node_state)
-        if not isinstance(backend, NodeStatusSource):
-            return self._body(lease, now, include_token=False, ready=True)
-        try:
-            client_status: ClientStatusSnapshot | None = await backend.get_status()
-        except NodeAuthenticationError:
-            return self._body(
-                lease, now, include_token=False, ready=False, state="authentication_refused"
-            )
-        if client_status is None:
-            return self._body(lease, now, include_token=False, ready=False, state="unreachable")
+        # One hold covers the lease check, the read and the renewal: a read taken outside it
+        # could be older than a poll's or a release's, and a heartbeat that waited behind a
+        # release would otherwise renew a holder whose lease has ended.
         async with node_state.status_lock:
+            self._lease_book.require(lease.token, self._lease_now())
+            if lease.vacate:
+                return await self._vacate.heartbeat(lease, now, backend, node_state)
+            if not isinstance(backend, ControlledNode):
+                return self._body(lease, now, include_token=False, ready=True)
+            try:
+                client_status: ClientStatusSnapshot | None = await self._node_control.call(
+                    host.host_id, lambda node: node.fetch_status()
+                )
+            except NodeAuthenticationError:
+                return self._body(
+                    lease, now, include_token=False, ready=False, state="authentication_refused"
+                )
+            except (BackendError, HostNotRegisteredError):
+                client_status = None
+            if client_status is None:
+                return self._body(lease, now, include_token=False, ready=False, state="unreachable")
             node_state.record_status(client_status)
-        if lease.token in self._unconfirmed:
-            self._unconfirmed.discard(lease.token)
-            if client_status.holder != lease.holder:
-                self._lease_book.release(lease.token, now)
-                raise LeaseRefusedError(
-                    f"node switch on {host.host_id} was never taken: the node's holder is not "
-                    "this lease's"
-                )
-        target = self._switch_target(host, lease.requested_model)
-        target_model = target[1] if target is not None else lease.requested_model
-        is_ready = client_status.ready and (
-            target_model is None or client_status.active_model == target_model
-        )
-        if is_ready:
-            self._health.of(host).record_probe(host.host_id, True, self._health_now())
-            if node_state.capabilities is not None:
-                self._client_sync.apply_capabilities(
-                    host.host_id, node_state.capabilities, client_status, now
-                )
-            if (
-                isinstance(backend, ModelSwitcher)
-                and client_status.active_engine
-                and client_status.active_model
-                and client_status.holder == lease.holder
-            ):
-                ttl_s = self._ttl_s()
-                renewed: ClientStatusSnapshot | None
-                async with node_state.status_lock:
+            if lease.token in self._unconfirmed:
+                self._unconfirmed.discard(lease.token)
+                if client_status.holder != lease.holder:
+                    self._lease_book.release(lease.token, now)
+                    raise LeaseRefusedError(
+                        f"node switch on {host.host_id} was never taken: the node's holder is "
+                        "not this lease's"
+                    )
+            target = self._switch_target(host, lease.requested_model)
+            target_model = target[1] if target is not None else lease.requested_model
+            is_ready = client_status.ready and (
+                target_model is None or client_status.active_model == target_model
+            )
+            if is_ready:
+                self._health.of(host).record_probe(host.host_id, True, self._health_now())
+                if node_state.capabilities is not None:
+                    self._client_sync.apply_capabilities(
+                        host.host_id, node_state.capabilities, client_status, now
+                    )
+                if (
+                    client_status.active_engine
+                    and client_status.active_model
+                    and client_status.holder == lease.holder
+                ):
                     try:
-                        _, renewed = await backend.switch_model(
+                        renewal = await self._node_control.switch(
+                            host.host_id,
+                            node_state,
                             engine=client_status.active_engine,
                             model=client_status.active_model,
                             holder=lease.holder,
-                            ttl_s=ttl_s,
+                            ttl_s=self._ttl_s(),
+                            expires_before=client_status.holder_expires_at,
                         )
-                    except BackendDeliveryUncertainError:
-                        # Never renew again blindly; the status shows whether it landed.
-                        seen = await self._node_control.read_status(host.host_id)
-                        renewed = seen if seen is not None and seen.holder == lease.holder else None
-                        if seen is not None:
-                            node_state.record_status(seen)
-                        health_logger.warning(
-                            "client TTL renewal reply lost on %s; %s",
-                            host.host_id,
-                            "confirmed by status" if renewed else "not confirmed",
-                        )
-                    except BackendError as exc:
-                        renewed = None
+                    except (BackendError, HostNotRegisteredError) as exc:
                         health_logger.warning(
                             "client TTL renewal failed on %s: %s", host.host_id, exc
                         )
                     else:
-                        node_state.record_status(renewed)
-                if renewed is not None:
-                    client_status = renewed
-        return self._body(
-            lease,
-            now,
-            include_token=False,
-            ready=is_ready,
-            state=client_status.state,
-            transition=client_status.transition.to_dict() if client_status.transition else None,
-        )
+                        if renewal.status is not None:
+                            client_status = renewal.status
+                        if renewal.verdict != "taken":
+                            health_logger.warning(
+                                "client TTL renewal reply lost on %s; renewal %s",
+                                host.host_id,
+                                "not confirmed" if renewal.verdict == "unknown" else "not taken",
+                            )
+            return self._body(
+                lease,
+                now,
+                include_token=False,
+                ready=is_ready,
+                state=client_status.state,
+                transition=(
+                    client_status.transition.to_dict() if client_status.transition else None
+                ),
+            )
 
     async def _release_client_holder(
         self, host_id: str, holder: str, *, force: bool

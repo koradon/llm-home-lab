@@ -255,9 +255,26 @@ class NodeClientBackend:
         Raises ``NodeAuthenticationError`` when the node refuses the credentials (401/403).
         """
         try:
-            response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
-        except httpx.TransportError:
+            return await self.fetch_status()
+        except (BackendConnectionError, BackendTimeoutError):
             return None
+
+    async def fetch_status(self) -> ClientStatusSnapshot | None:
+        """Like ``get_status``, but a failed connection raises instead of reading as ``None``.
+
+        A refused connection or a connect timeout raises the route-fault types, so a caller can
+        tell a dead address from a node that answered badly (``None``).
+        """
+        try:
+            response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
+        except httpx.ConnectTimeout as exc:
+            raise BackendConnectTimeoutError(str(exc) or "status connect timed out") from exc
+        except httpx.ConnectError as exc:
+            raise BackendUnreachableError(str(exc) or "status connection refused") from exc
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError(str(exc) or "status request timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError(str(exc)) from exc
         _raise_if_auth_refused(response)
         if response.status_code != 200:
             return None

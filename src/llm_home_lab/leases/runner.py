@@ -31,6 +31,13 @@ DEFAULT_SWITCH_TIMEOUT_S = 1200.0
 DEFAULT_SWITCH_POLL_S = 2.0
 _JOIN_TIMEOUT_S = 2.0
 
+# The gateway may wait for the node's status lock and then spend one node request limit
+# (10 s by default) on each send, read and route retry of a lost-reply recovery. A wrapper
+# timeout equal to that limit gives up before the recovery ends and leaves a lease nobody owns.
+RESERVE_TIMEOUT_S = 120.0
+HEARTBEAT_TIMEOUT_S = 60.0
+RELEASE_TIMEOUT_S = 180.0
+
 
 def orchestrator_origin(base_url: str) -> str:
     """Origin the wrapper calls. A base that already ends in ``/v1`` is accepted."""
@@ -93,15 +100,20 @@ class OrchestratorLeaseApi:
         base_url: str,
         api_key: str | None,
         *,
-        timeout: float = 10.0,
+        timeout: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        self._timeouts = {
+            "reserve": RESERVE_TIMEOUT_S if timeout is None else timeout,
+            "heartbeat": HEARTBEAT_TIMEOUT_S if timeout is None else timeout,
+            "release": RELEASE_TIMEOUT_S if timeout is None else timeout,
+        }
         self._client = httpx.Client(
             base_url=orchestrator_origin(base_url),
-            timeout=timeout,
+            timeout=10.0,
             headers=headers,
             transport=transport,
         )
@@ -130,7 +142,7 @@ class OrchestratorLeaseApi:
             body["allow_empty_routing"] = True
         if vacate:
             body["vacate"] = True
-        response = self._request("POST", "/v1/node-leases", json_body=body)
+        response = self._request("POST", "/v1/node-leases", "reserve", json_body=body)
         if response.status_code in (400, 404, 409):
             reason, waitable = _refusal_verdict(response)
             raise ReservationRefused(_error_message(response), reason=reason, waitable=waitable)
@@ -145,6 +157,7 @@ class OrchestratorLeaseApi:
         response = self._request(
             "POST",
             "/v1/node-leases/heartbeat",
+            "heartbeat",
             headers={LEASE_HEADER_NAME: token},
         )
         if response.status_code == 409:
@@ -164,6 +177,7 @@ class OrchestratorLeaseApi:
         response = self._request(
             "DELETE",
             "/v1/node-leases",
+            "release",
             headers={LEASE_HEADER_NAME: token},
         )
         if response.status_code == 404:
@@ -181,12 +195,19 @@ class OrchestratorLeaseApi:
         self,
         method: str,
         path: str,
+        operation: str,
         *,
         json_body: dict[str, object] | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         try:
-            return self._client.request(method, path, json=json_body, headers=headers)
+            return self._client.request(
+                method,
+                path,
+                json=json_body,
+                headers=headers,
+                timeout=self._timeouts[operation],
+            )
         except httpx.TransportError as exc:
             raise OrchestratorUnreachable(str(exc) or type(exc).__name__) from exc
 
