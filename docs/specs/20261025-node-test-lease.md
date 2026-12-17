@@ -37,6 +37,9 @@ command. The TUI shows the holder and the hard ceiling.
   unleased nodes in routing, the reservation fails at once, unless the request sets
   `allow_empty_routing` for a named node (a node update, which runs with no traffic). The body lists every node, its
   status, the holder or `holder=free`, and for a hold the lease expiry and the hard ceiling.
+- A lease with `vacate` lends a named node run by `llm-home-lab-client` with its engine stopped,
+  for a measurement that needs the whole node. The node starts its default model again when the
+  lease ends ([ADR 0030](../adr/0030-lend-a-client-node-with-its-engine-stopped.md)).
 - Default lease length is 3 minutes. The wrapper renews it every 60 seconds. Default hard
   ceiling is 3 hours. A reservation may set `ceiling_s` up to the server maximum, which defaults
   to 3 hours and is configurable on its own.
@@ -54,7 +57,7 @@ unleased node when `model` is omitted). An explicit `host_id` may name an offlin
 selection does not.
 
 Success is `201` and includes `token`, `host_id`, `holder`, `expires_at`, `hard_expires_at`,
-`expiring_soon` and `allow_empty_routing`. The token is not repeated on `GET /v1/nodes`.
+`expiring_soon`, `allow_empty_routing` and `vacate`. The token is not repeated on `GET /v1/nodes`.
 
 `expires_at` is one ttl after the lease is recorded, capped by the hard ceiling. The clock is
 read after model discovery, immediately before the reservation is stored, so a slow discovery
@@ -79,11 +82,38 @@ token. A host with no live lease is `404`. This is the human override. It still 
 key allowed on `/v1/node-leases`, like every other lease route.
 
 `GET /v1/nodes` adds `lease` on each node: `null`, or `holder`, `expires_at`,
-`hard_expires_at`, `expiring_soon` and `allow_empty_routing`. `expiring_soon` is true when the sooner of the two
+`hard_expires_at`, `expiring_soon`, `allow_empty_routing` and `vacate`. `expiring_soon` is true when the sooner of the two
 timestamps is within 60 seconds. The response never includes the token.
 
 A key whose `allowed_path_prefixes` is only `/v1/chat/completions` can send a leased completion
 but cannot reserve. A prefix of `/v1/` covers both.
+
+### Lending a node with its engine stopped
+
+`"vacate": true` lends one node with no model loaded, for a measurement that starts its own
+server on the node ([ADR 0030](../adr/0030-lend-a-client-node-with-its-engine-stopped.md)).
+It needs `host_id`, takes no `model` and cannot be combined with `allow_empty_routing`;
+otherwise `400`. The routing minimum applies as for any lease.
+
+The gateway calls the node's `POST /v1/node/vacate` with `{"holder": <holder>, "ttl_s": <lease
+ttl>}`. The node finishes its chats, stops its engine and reports state `vacant` with that holder.
+The `201` answer carries `ready`, `state` and `transition`, as a client lease switch does; `ready`
+is true once the node is `vacant` for the holder. A heartbeat reads the node's status, and once it
+is `vacant` calls vacate again to renew the node's holder. When the node no longer names the
+lease's holder (its drain was abandoned, the holder's ttl ran out, or the node program
+restarted), it is starting its default model; the heartbeat drops the lease and answers `409`
+`lease_ended`, and the wrapper stops the command with exit 4.
+
+The lease is refused with `409` and dropped when the node is not run by `llm-home-lab-client`,
+cannot be reached, or refuses. A node program without the operation answers `404`, and the
+refusal says to update the node program.
+
+Release and force-release call the node's release, as for any client lease. The node program
+starts its default model again on release, and on its own when the holder's ttl runs out.
+
+While the node is `vacant` for a live vacate lease, its health probes are not counted, so the
+node shows as reserved rather than offline. Ordinary chats skip it as they skip every leased node.
+A chat pinned to the lease gets `400` `model_not_available`, because no model is loaded.
 
 ### Completions
 
@@ -151,7 +181,12 @@ uv run llm-home-lab-run --model google/gemma-4-e4b -- python check.py
 Flags: `--base-url` / `ORCHESTRATOR_BASE_URL`, `--api-key` / `ORCHESTRATOR_API_KEY`,
 `--holder` / `LLM_HOME_LAB_HOLDER` (default `pid-<pid>`), `--node`, `--model`,
 `--ceiling-seconds`, `--heartbeat-seconds` (default 60), `--wait SECONDS` (default 0) and
-`--allow-empty-routing` (needs `--node`; for node updates, never for agents). With `--wait`, a
+`--allow-empty-routing` (needs `--node`; for node updates, never for agents), `--vacate`
+(needs `--node`, takes no `--model` and no `--allow-empty-routing`) and `--switch-timeout-s`
+(default 1200). With `--vacate` the wrapper waits until the engine has stopped, printing
+`llm-home-lab-run: waiting for <host> to stop its engine (state=...)`, before it starts the
+command; a node in state `error`, or no stop within `--switch-timeout-s`, exits 2 and releases
+the lease. With `--wait`, a
 refusal whose `error.waitable` is true is retried every 5 seconds until the lease is granted or
 the deadline passes, and one line is printed when the reason or a node's status or holder
 changes. The command follows `--`.
@@ -227,7 +262,7 @@ A colour export of all five states is in
 | `ORCHESTRATOR_LEASE_TTL_S` | `180` | short lease, renewed by heartbeat |
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | hard ceiling when the reservation omits `ceiling_s` |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | longest `ceiling_s` a reservation may request. Must be >= the default ceiling. |
-| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | healthy unleased nodes that must remain in ordinary routing. A lease with `allow_empty_routing` skips it |
+| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | healthy unleased nodes that must remain in ordinary routing. A lease with `allow_empty_routing` skips it; a `vacate` lease does not |
 
 ## Acceptance scenarios (BDD)
 
@@ -236,6 +271,7 @@ See `docs/specs/features/20261025-node-test-lease.feature`.
 ## Related
 
 - ADR: [0013-node-test-lease](../adr/0013-node-test-lease.md)
+- ADR: [0030-lend-a-client-node-with-its-engine-stopped](../adr/0030-lend-a-client-node-with-its-engine-stopped.md)
 - Spec: [TUI operator dashboard](20260719-tui-operator-dashboard.md)
 - Issue: https://github.com/koradon/llm-home-lab/issues/82
 - Lease runtime attestation: [Issue 100](https://github.com/koradon/llm-home-lab/issues/100)

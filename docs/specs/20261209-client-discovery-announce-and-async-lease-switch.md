@@ -30,6 +30,7 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - `POST /v1/node-leases` initiates `POST /v1/node/switch` on the client node and returns `201` with `ready: false`, `state`, and `transition` while switching; a node refusal rolls back the gateway lease immediately and returns `409`.
    - `POST /v1/node-leases/heartbeat` polls `/v1/node/status`, renews the node holder TTL when ready, and returns updated `ready`, `state`, and `transition`. State is `unreachable` when the node does not answer and `authentication_refused` when it answers `401` or `403`.
    - `DELETE /v1/node-leases` and `POST /v1/node-leases/force-release` call `POST /v1/node/release` on the client node.
+   - A lease with `vacate` calls `POST /v1/node/vacate` instead of switch: the node stops its engine and reports state `vacant` until release or its holder ttl ends ([ADR 0030](../adr/0030-lend-a-client-node-with-its-engine-stopped.md)). A node program without the operation answers `404` and the lease is refused.
    - `llm-home-lab-run` accepts `--switch-timeout-s` (default `1200`) and polls heartbeat with progress logging until `ready: true`, releasing the lease cleanly on switch error or timeout.
 5. **Chat delivery** ([ADR 0026](../adr/0026-never-resend-a-chat-that-may-have-reached-a-node.md)):
    - The adapter sends a chat again, at the same address, only after a refused connection (`ConnectError`), up to `NODE_CLIENT_MAX_RETRIES` extra tries. A connect timeout counts as never sent but is not retried at that address.

@@ -160,6 +160,7 @@ def test_a_refused_reservation_does_not_start_the_command():
         "model": "gemma",
         "ceiling_s": 600,
         "allow_empty_routing": False,
+        "vacate": False,
     }
 
 

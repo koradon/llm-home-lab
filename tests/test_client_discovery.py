@@ -78,6 +78,8 @@ class FakeNodeClientServer:
         chat_http_error: tuple[int, dict[str, Any]] | None = None,
         drop_chat_after_first_chunk: bool = False,
         chat_transport_error: Exception | None = None,
+        vacate_supported: bool = True,
+        vacate_polls_until_vacant: int = 0,
     ) -> None:
         self.node_id = node_id
         self.token = token
@@ -104,6 +106,9 @@ class FakeNodeClientServer:
         self.drain_timeout_s = 180
         self.cold_warmup_timeout_s = 1200
         self.reject_plain_chat = False
+        self.vacate_supported = vacate_supported
+        self.vacate_polls_until_vacant = vacate_polls_until_vacant
+        self._vacate_polls_left: int | None = None
 
         self.state = "ready"
         self.ready = True
@@ -119,6 +124,7 @@ class FakeNodeClientServer:
         self.status_calls = 0
         self.switch_calls: list[dict[str, Any]] = []
         self.release_calls: list[dict[str, Any]] = []
+        self.vacate_calls: list[dict[str, Any]] = []
         self.chat_calls: list[dict[str, Any]] = []
         self.extra_models: list[dict[str, Any]] = []
 
@@ -252,6 +258,12 @@ class FakeNodeClientServer:
 
         if path == "/v1/node/status":
             self.status_calls += 1
+            if self._vacate_polls_left is not None:
+                if self._vacate_polls_left > 0:
+                    self._vacate_polls_left -= 1
+                else:
+                    self._vacate_polls_left = None
+                    self._become_vacant()
             if self._pending_target is not None:
                 if self._remaining_polls > 0:
                     self._remaining_polls -= 1
@@ -307,9 +319,32 @@ class FakeNodeClientServer:
             self.transition = None
             return httpx.Response(202, json=self._status_payload())
 
+        if path == "/v1/node/vacate" and self.vacate_supported:
+            body = json.loads(request.content.decode())
+            self.vacate_calls.append(body)
+            holder = body["holder"]
+            if self.holder is not None and self.holder != holder:
+                return httpx.Response(
+                    409,
+                    json={"error": {"code": "held_by_other", "message": "held by another"}},
+                )
+            if self.state == "vacant":
+                return httpx.Response(200, json=self._status_payload())
+            self.holder = holder
+            self.holder_expires_at = None
+            if self.vacate_polls_until_vacant > 0:
+                self.state = "draining"
+                self.ready = False
+                self.transition = {"stage": "drain", "elapsed_s": 0.4}
+                self._vacate_polls_left = self.vacate_polls_until_vacant - 1
+                return httpx.Response(202, json=self._status_payload())
+            self._become_vacant()
+            return httpx.Response(202, json=self._status_payload())
+
         if path == "/v1/node/release":
             body = json.loads(request.content.decode())
             self.release_calls.append(body)
+            self._vacate_polls_left = None
             self.holder = None
             self.holder_expires_at = None
             self.state = "ready"
@@ -353,6 +388,14 @@ class FakeNodeClientServer:
             )
 
         return httpx.Response(404, json={"error": {"code": "not_found", "message": path}})
+
+    def _become_vacant(self) -> None:
+        self.state = "vacant"
+        self.ready = False
+        self.active_engine = None
+        self.active_model = None
+        self.holder_expires_at = "2026-12-09T19:05:00Z"
+        self.transition = None
 
 
 class _StaticFakeBackend:
@@ -703,6 +746,7 @@ def test_async_lease_switch_e2e_with_runner_heartbeat_and_release(tmp_path: Path
             model: str | None,
             ceiling_s: int | None,
             allow_empty_routing: bool = False,
+            vacate: bool = False,
         ) -> Mapping[str, object]:
             body: dict[str, object] = {"holder": holder}
             if host_id is not None:

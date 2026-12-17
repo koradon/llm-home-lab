@@ -31,3 +31,4 @@
 | [0027-one-route-decision-per-node.md](0027-one-route-decision-per-node.md) | One route decision per node | accepted |
 | [0028-per-lease-opt-in-to-empty-routing.md](0028-per-lease-opt-in-to-empty-routing.md) | Per-lease opt-in to empty routing, and waiting for a held node | accepted |
 | [0029-send-a-lost-chat-once-more-to-another-node-first.md](0029-send-a-lost-chat-once-more-to-another-node-first.md) | Send a lost chat once more, to another node first | accepted |
+| [0030-lend-a-client-node-with-its-engine-stopped.md](0030-lend-a-client-node-with-its-engine-stopped.md) | Lend a client node with its engine stopped | accepted |

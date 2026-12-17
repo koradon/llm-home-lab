@@ -35,6 +35,8 @@ from llm_home_lab.backends.llamaserver import (
 logger = logging.getLogger(__name__)
 
 CONTRACT_VERSION = "1"
+# Node state while a vacate holder keeps its engine stopped (POST /v1/node/vacate).
+STATE_VACANT = "vacant"
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -275,6 +277,31 @@ class NodeClientBackend:
         parsed = _parse_json_status(response)
         if parsed is None:
             raise BackendError("node switch returned malformed status payload")
+        return response.status_code, parsed
+
+    async def vacate_node(
+        self,
+        *,
+        holder: str,
+        ttl_s: int,
+    ) -> tuple[int, ClientStatusSnapshot]:
+        """Ask the node to stop its engine for ``holder``; a repeat by that holder renews it."""
+        body: dict[str, object] = {"holder": holder, "ttl_s": ttl_s}
+        try:
+            response = await self._client.post(
+                "/v1/node/vacate", json=body, timeout=self.health_timeout
+            )
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError(str(exc) or "node vacate request timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError(str(exc)) from exc
+        if response.status_code not in (200, 202):
+            _raise_if_auth_refused(response)
+            code, message = _extract_client_error(response)
+            raise NodeClientError(response.status_code, code, message)
+        parsed = _parse_json_status(response)
+        if parsed is None:
+            raise BackendError("node vacate returned malformed status payload")
         return response.status_code, parsed
 
     async def release_holder(
