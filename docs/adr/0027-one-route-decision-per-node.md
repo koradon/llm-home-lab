@@ -23,6 +23,8 @@ Chosen option: **Option A.** `registry/route.py` holds the state (LAN, else `bas
 - Traffic failures only count when they prove nothing was sent: `BackendUnreachableError` (every attempt refused) and `BackendConnectTimeoutError`. A pool timeout is this gateway's own limit, so it never changes the route.
 - One chat reads the route once and keeps that backend. Its single fallback runs before the first byte of output and holds the same slot.
 - An authentication refusal never changes the route.
+- A node switch or release, or the status read that settles a lost reply, that fails before sending reports the fault to the route and goes once to the new target, as a chat's fallback does.
+- After a lost reply to a node switch or release, the gateway reads status and holder over the route decided at that moment, and sends a further release only when the holder is still ours. A skipped or failed release is reported as such, never as released. Details are in the node test lease spec.
 - `enabled` defaults to true so saved nodes keep working; a disabled node gets no traffic, probes included.
 - A node saved with only `base_url` has one candidate. If it is unreachable or answers as another node, no traffic is sent and no address is guessed.
 

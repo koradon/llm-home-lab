@@ -514,6 +514,12 @@ worded as maintenance. Agents never pass it; every other lease keeps the minimum
 force-release, are in
 [the node test lease spec](docs/specs/20261025-node-test-lease.md).
 
+If the node does not confirm the release (it is disabled, has no verified route, or refused),
+the wrapper prints `lease released, node release skipped|failed on <host>` instead of
+`released`: the gateway lease is gone, but the node may stay reserved for this holder until its
+holder TTL. After a lost reply to a switch or release the gateway reads the node's status and
+holder first and never sends the request again blindly.
+
 An API key used both to reserve and to call `/v1/chat/completions` needs a path prefix that
 covers `/v1/node-leases` and `/v1/chat/completions` (a prefix of `/v1/` does).
 
