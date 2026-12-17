@@ -396,7 +396,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_LEASE_TTL_S` | `180` | Short node-lease length. A heartbeat renews it; a dead holder loses the node when it expires |
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | Default hard ceiling (3 hours) on a reservation that does not set its own |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | Longest ceiling a reservation may request. Must be at least `ORCHESTRATOR_LEASE_CEILING_S` |
-| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing. A lease with `allow_empty_routing` skips it |
+| `ORCHESTRATOR_LEASE_MIN_ACTIVE_NODES` | `1` | Healthy unleased nodes that must stay in ordinary routing. A lease with `allow_empty_routing` skips it; a `vacate` lease does not |
 | `ORCHESTRATOR_MIN_MODEL_DWELL_S` | `30` | Client-backed nodes: minimum time before changing a model again. See the [on-demand switching spec](docs/specs/20261210-on-demand-model-switching.md) and [ADR 0022](docs/adr/0022-on-demand-client-model-switching.md) |
 | `ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S` | `60` | Client-backed nodes: inactivity before the gateway releases an on-demand model and the node returns to its default |
 | `ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES` | `0` | Client-backed nodes: ready nodes kept on their configured default model before another is switched away. Replaces `ORCHESTRATOR_MIN_CURATION_NODES`, which still works but logs a deprecation warning at startup; when both are set, this one wins |
@@ -516,6 +516,25 @@ force-release, are in
 
 An API key used both to reserve and to call `/v1/chat/completions` needs a path prefix that
 covers `/v1/node-leases` and `/v1/chat/completions` (a prefix of `/v1/` does).
+
+### Borrowing a whole node for a measurement
+
+A measurement that needs a node with nothing else in memory, such as two models side by side in
+its own `llama-server`, borrows one shared node with `--vacate`:
+
+```bash
+uv run llm-home-lab-run --node "$NODE" --vacate --ceiling-seconds 10800 -- ./measure.sh
+```
+
+The node's `llm-home-lab-client` finishes its chats and stops its engine, and the wrapper starts
+the command only once the node reports it stopped. The command then starts its own server on the
+node, for example over SSH on loopback; the leased base URL serves no model meanwhile. The other
+nodes keep serving, and the routing minimum still applies. When the lease ends, or is lost, the
+node starts its default model again and returns to routing. One lease lasts at most
+`ORCHESTRATOR_LEASE_MAX_CEILING_S` (3 hours by default), so a longer measurement runs as several
+leases. `--vacate` needs `--node` and works only on nodes run by `llm-home-lab-client`; a node
+whose program is older refuses with a hint to update it
+([ADR 0030](docs/adr/0030-lend-a-client-node-with-its-engine-stopped.md)).
 
 ## Asking the local model from a shell (`llm-ask`)
 

@@ -48,12 +48,21 @@ class NodeLeaseBook:
         ceiling: timedelta | None,
         now: datetime,
         allow_empty_routing: bool = False,
+        vacate: bool = False,
     ) -> NodeLease:
         cleaned = holder.strip()
         if not cleaned:
             raise LeaseInvalidError("holder must not be empty")
         if allow_empty_routing and host_id is None:
             raise LeaseInvalidError("allow_empty_routing needs host_id")
+        if vacate and host_id is None:
+            raise LeaseInvalidError("vacate needs host_id")
+        if vacate and model is not None:
+            raise LeaseInvalidError("vacate stops the node's engine, so it takes no model")
+        # A borrowed node is taken away from shared work for a whole benchmark, so it always
+        # keeps the routing minimum; skipping it is reserved for node updates.
+        if vacate and allow_empty_routing:
+            raise LeaseInvalidError("vacate cannot be combined with allow_empty_routing")
         if ceiling is None:
             ceiling = self._settings.default_ceiling
         if ceiling <= timedelta(0):
@@ -72,7 +81,7 @@ class NodeLeaseBook:
                 if host is None:
                     raise HostNotRegisteredError(host_id)
                 return self._reserve_specific(
-                    host, hosts, cleaned, model, ceiling, now, allow_empty_routing
+                    host, hosts, cleaned, model, ceiling, now, allow_empty_routing, vacate
                 )
             return self._reserve_any(hosts, cleaned, model, ceiling, now)
 
@@ -155,6 +164,7 @@ class NodeLeaseBook:
         ceiling: timedelta,
         now: datetime,
         allow_empty_routing: bool,
+        vacate: bool,
     ) -> NodeLease:
         if model is not None and not host.serves_requested_model:
             self._refuse(
@@ -187,6 +197,7 @@ class NodeLeaseBook:
             now,
             requested_model=model,
             allow_empty_routing=allow_empty_routing,
+            vacate=vacate,
         )
 
     def _reserve_any(
@@ -226,6 +237,7 @@ class NodeLeaseBook:
         *,
         requested_model: str | None = None,
         allow_empty_routing: bool = False,
+        vacate: bool = False,
     ) -> NodeLease:
         hard_expires_at = now + ceiling
         lease = NodeLease(
@@ -237,6 +249,7 @@ class NodeLeaseBook:
             created_at=now,
             requested_model=requested_model,
             allow_empty_routing=allow_empty_routing,
+            vacate=vacate,
         )
         self._by_host[host_id] = lease
         self._by_token[lease.token] = lease

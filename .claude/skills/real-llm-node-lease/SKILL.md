@@ -29,4 +29,6 @@ Never switch a node off by hand. Never hold a node longer than the command you a
 
 Agents never pass `--allow-empty-routing`. It is for node updates, which run with no traffic and need to take the last serving node; a test lease keeps the routing minimum. `--wait SECONDS` makes a reservation retry while the node is held or switching instead of exiting 2 at once.
 
+Pass `--vacate` with `--node` only when the brief asks for a measurement that needs the whole node with no model loaded, such as models side by side in your own `llama-server`. The wrapper starts the command once the node's engine has stopped; the leased base then serves no model, so the command starts its own server on that node, for example over SSH on loopback, and stops it before it exits. One lease lasts at most 3 hours; split a longer measurement into several runs.
+
 A refused reservation exits 2 and names who holds which node. An unreachable orchestrator exits 3. The command's own exit code is passed through. SIGINT returns 130. A lease that ends while the command is running exits 4.

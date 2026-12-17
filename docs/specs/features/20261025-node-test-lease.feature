@@ -117,3 +117,33 @@ Feature: Node test lease
     Given llm-home-lab-run is waiting for a held node
     When the holder presses Ctrl-C
     Then the wrapper exits 130 and no lease was granted
+
+  Scenario: A measurement borrows a node with its engine stopped
+    Given two client nodes, node-a and node-b, serving gemma-4-e4b
+    When llm-home-lab-run --node node-b --vacate runs a command
+    Then the command starts only after node-b reports state vacant for the holder
+    And an ordinary chat is served by node-a while the command runs
+    And node-b shows as reserved, not offline, while the command runs
+    And node-b is released and loads its default model again when the command ends
+
+  Scenario: A vacate lease keeps the routing minimum
+    Given one client node and a minimum of 1 active node
+    When a holder reserves that node with vacate
+    Then the reservation is refused with reason routing_minimum
+    And the node keeps its model
+
+  Scenario: A node program without vacate refuses the lease
+    Given node-b runs a node program that has no vacate operation
+    When a holder reserves node-b with vacate
+    Then the reservation is refused with a hint to update the node program
+    And node-b has no lease
+
+  Scenario: A vacate lease needs a named node and no model
+    When a holder reserves with vacate and no node, with a model, or with allow_empty_routing
+    Then the reservation is rejected as invalid
+
+  Scenario: A borrowed node that starts its model again ends the lease
+    Given node-b is lent with its engine stopped
+    When node-b forgets the holder and starts its default model
+    Then the next heartbeat answers lease_ended
+    And the wrapper stops the command and exits 4

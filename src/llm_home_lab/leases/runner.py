@@ -76,6 +76,7 @@ class LeaseApi(Protocol):
         model: str | None,
         ceiling_s: int | None,
         allow_empty_routing: bool = False,
+        vacate: bool = False,
     ) -> Mapping[str, object]: ...
 
     def heartbeat(self, token: str) -> Mapping[str, object] | None: ...
@@ -113,6 +114,7 @@ class OrchestratorLeaseApi:
         model: str | None,
         ceiling_s: int | None,
         allow_empty_routing: bool = False,
+        vacate: bool = False,
     ) -> Mapping[str, object]:
         body: dict[str, object] = {"holder": holder}
         if host_id is not None:
@@ -123,6 +125,8 @@ class OrchestratorLeaseApi:
             body["ceiling_s"] = ceiling_s
         if allow_empty_routing:
             body["allow_empty_routing"] = True
+        if vacate:
+            body["vacate"] = True
         response = self._request("POST", "/v1/node-leases", json_body=body)
         if response.status_code in (400, 404, 409):
             reason, waitable = _refusal_verdict(response)
@@ -199,14 +203,16 @@ def _wait_until_ready(
     switch_timeout_s: float,
     switch_poll_s: float,
     log: Callable[[str], None],
+    vacate: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> int | None:
-    """Wait until an async client-backed lease switch becomes ready.
+    """Wait until an async client-backed lease switch, or engine stop, becomes ready.
 
     Returns ``None`` once ready, or an exit code (``EXIT_REFUSED`` / ``EXIT_LOST``) if the switch
     failed, timed out, or the lease ended while waiting.
     """
+    change = f"{host_id} to stop its engine" if vacate else f"{host_id} switch"
     current: Mapping[str, object] = initial
     deadline = monotonic() + switch_timeout_s
     last_reported: tuple[object, object] | None = None
@@ -216,25 +222,23 @@ def _wait_until_ready(
         transition = current.get("transition")
         stage = transition.get("stage") if isinstance(transition, Mapping) else None
         if state == "error":
-            log(f"llm-home-lab-run: node {host_id} switch failed (state=error)")
+            failed = "could not stop its engine" if vacate else "switch failed"
+            log(f"llm-home-lab-run: node {host_id} {failed} (state=error)")
             return EXIT_REFUSED
         marker = (state, stage)
         if marker != last_reported:
             detail = f"state={state}" + (f" stage={stage}" if stage is not None else "")
-            log(f"llm-home-lab-run: waiting for {host_id} switch ({detail})")
+            log(f"llm-home-lab-run: waiting for {change} ({detail})")
             last_reported = marker
         remaining = deadline - monotonic()
         if remaining <= 0:
-            log(
-                f"llm-home-lab-run: timed out after {switch_timeout_s:g}s waiting for "
-                f"{host_id} switch"
-            )
+            log(f"llm-home-lab-run: timed out after {switch_timeout_s:g}s waiting for {change}")
             return EXIT_REFUSED
         sleep(min(switch_poll_s, remaining))
         try:
             polled = api.heartbeat(token)
         except LeaseLost as exc:
-            log(f"llm-home-lab-run: lease ended while switching: {exc}")
+            log(f"llm-home-lab-run: lease ended while waiting for {change}: {exc}")
             return EXIT_LOST
         except OrchestratorUnreachable as exc:
             log(f"llm-home-lab-run: switch poll failed: {exc}")
@@ -259,6 +263,7 @@ def _reserve_waiting(
     model: str | None,
     ceiling_s: int | None,
     allow_empty_routing: bool,
+    vacate: bool,
     wait_s: float,
     log: Callable[[str], None],
     sleep: Callable[[float], None],
@@ -275,6 +280,7 @@ def _reserve_waiting(
                 model=model,
                 ceiling_s=ceiling_s,
                 allow_empty_routing=allow_empty_routing,
+                vacate=vacate,
             )
         except ReservationRefused as exc:
             if wait_s <= 0 or not exc.waitable:
@@ -311,6 +317,7 @@ def run_leased(
     model: str | None,
     ceiling_s: int | None,
     allow_empty_routing: bool = False,
+    vacate: bool = False,
     wait_s: float = 0.0,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     switch_timeout_s: float = DEFAULT_SWITCH_TIMEOUT_S,
@@ -334,6 +341,7 @@ def run_leased(
             model=model,
             ceiling_s=ceiling_s,
             allow_empty_routing=allow_empty_routing,
+            vacate=vacate,
             wait_s=wait_s,
             log=log,
             sleep=sleep,
@@ -372,6 +380,7 @@ def run_leased(
                 switch_timeout_s=switch_timeout_s,
                 switch_poll_s=switch_poll_s,
                 log=log,
+                vacate=vacate,
             )
         except KeyboardInterrupt:
             _release(api, token, leased_host, log)
@@ -517,6 +526,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--vacate",
+        action="store_true",
+        help=(
+            "needs --node: stop that node's engine for the whole command, for a benchmark "
+            "that runs its own server on the machine; the node starts its default model again "
+            "when the lease ends"
+        ),
+    )
+    parser.add_argument(
         "--heartbeat-seconds",
         type=float,
         default=HEARTBEAT_INTERVAL_S,
@@ -527,7 +545,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_SWITCH_TIMEOUT_S,
         help=(
-            "maximum seconds to wait for a client-backed node switch to become ready "
+            "maximum seconds to wait for a client-backed node switch, or engine stop, to finish "
             f"(default: {DEFAULT_SWITCH_TIMEOUT_S:g})"
         ),
     )
@@ -550,6 +568,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.allow_empty_routing and args.node is None:
         parser.error("--allow-empty-routing needs --node")
+    if args.vacate and args.node is None:
+        parser.error("--vacate needs --node")
+    if args.vacate and args.model is not None:
+        parser.error("--vacate stops the node's engine, so it takes no --model")
+    if args.vacate and args.allow_empty_routing:
+        parser.error("--vacate cannot be combined with --allow-empty-routing")
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
@@ -564,6 +588,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             model=args.model,
             ceiling_s=args.ceiling_seconds,
             allow_empty_routing=args.allow_empty_routing,
+            vacate=args.vacate,
             wait_s=args.wait,
             heartbeat_interval_s=args.heartbeat_seconds,
             switch_timeout_s=args.switch_timeout_s,

@@ -53,6 +53,7 @@ class NodeLease:
     created_at: datetime
     requested_model: str | None = None
     allow_empty_routing: bool = False
+    vacate: bool = False
 
     def public_dict(self, *, include_token: bool, expiring_soon: bool) -> dict[str, object]:
         body: dict[str, object] = {
@@ -62,6 +63,7 @@ class NodeLease:
             "hard_expires_at": self.hard_expires_at.isoformat(),
             "expiring_soon": expiring_soon,
             "allow_empty_routing": self.allow_empty_routing,
+            "vacate": self.vacate,
         }
         if include_token:
             body["token"] = self.token

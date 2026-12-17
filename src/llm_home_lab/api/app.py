@@ -47,11 +47,13 @@ from llm_home_lab.backends.base import (
     resend_reason,
 )
 from llm_home_lab.backends.client import (
+    STATE_VACANT,
     ClientCapabilitiesSnapshot,
     ClientModelEntry,
     ClientStatusSnapshot,
     NodeAuthenticationError,
     NodeClientBackend,
+    NodeClientError,
 )
 from llm_home_lab.backends.http_stream import closing_chunks, collect_completion
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
@@ -263,6 +265,7 @@ class NodeLeaseCreateRequest(BaseModel):
     model: str | None = None
     ceiling_s: int | None = None
     allow_empty_routing: bool = False
+    vacate: bool = False
 
 
 class NodeLeaseForceReleaseRequest(BaseModel):
@@ -662,6 +665,17 @@ def create_app(
             if state.last_ready_model is not None and state.last_ready_model != pair:
                 state.changed_at = time.monotonic()
             state.last_ready_model = pair
+
+    def _vacated_for(status: ClientStatusSnapshot, holder: str) -> bool:
+        return status.state == STATE_VACANT and status.holder == holder
+
+    def _lent_with_engine_stopped(host_id: str, status: ClientStatusSnapshot) -> bool:
+        lease = lease_book.view(host_id, _lease_now())
+        return (
+            lease is not None
+            and lease.get("vacate") is True
+            and _vacated_for(status, str(lease.get("holder")))
+        )
 
     def _client_serves(host: HostInfo, model: str) -> bool:
         if not host.capabilities.enabled:
@@ -1217,7 +1231,14 @@ def create_app(
             total_slots=status.engine_total_slots,
             busy_slots=status.lab_in_flight + status.foreign_in_flight,
         )
-        if state.automatic is None or status.state not in ("draining", "switching", "releasing"):
+        # A node lent with its engine stopped cannot serve, but it is not a fault: recording it
+        # unhealthy would show the borrowed node as offline for the whole lease.
+        switching = state.automatic is not None and status.state in (
+            "draining",
+            "switching",
+            "releasing",
+        )
+        if not switching and not _lent_with_engine_stopped(host.host_id, status):
             health_monitor.record_probe(host.host_id, status.ready, now)
         return {"id": host.host_id, "healthy": status.ready, "detail": status.state}
 
@@ -2364,6 +2385,85 @@ def create_app(
                 return state.status.active_engine, state.status.active_model
         return None
 
+    async def _start_vacate(lease: NodeLease, host: HostInfo, now: datetime) -> dict[str, object]:
+        """Ask a client node to stop its engine for this lease, or drop the lease and refuse."""
+        if not _is_client_host(host):
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(
+                f"{host.host_id} cannot stop its engine: only nodes run by "
+                "llm-home-lab-client can be vacated"
+            )
+        try:
+            backend = _backend_for(host.host_id, host.capabilities)
+        except NodeUnroutableError as exc:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(f"{host.host_id} cannot be reached: {exc}") from exc
+        vacate_fn = getattr(backend, "vacate_node", None)
+        if vacate_fn is None:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(f"{host.host_id} cannot stop its engine")
+        ttl_s = max(1, int(lease_book.settings.ttl.total_seconds()))
+        try:
+            _, client_status = await vacate_fn(holder=lease.holder, ttl_s=ttl_s)
+        except NodeClientError as exc:
+            lease_book.release(lease.token, now)
+            if exc.status_code == 404:
+                raise LeaseRefusedError(
+                    f"{host.host_id} cannot stop its engine: its llm-home-lab-client has no "
+                    "vacate operation; update the node program"
+                ) from exc
+            raise LeaseRefusedError(f"node vacate refused on {host.host_id}: {exc}") from exc
+        except BackendError as exc:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(f"node vacate refused on {host.host_id}: {exc}") from exc
+
+        node_state = client_states.setdefault(host.host_id, _ClientNodeState())
+        _record_client_status(node_state, client_status)
+        return _lease_body(
+            lease,
+            now,
+            include_token=True,
+            ready=_vacated_for(client_status, lease.holder),
+            state=client_status.state,
+            transition=client_status.transition.to_dict() if client_status.transition else None,
+        )
+
+    async def _vacate_heartbeat(
+        lease: NodeLease,
+        now: datetime,
+        backend: ChatBackend,
+        node_state: _ClientNodeState,
+        client_status: ClientStatusSnapshot,
+    ) -> dict[str, object]:
+        """Report whether the engine has stopped, and renew the node's holder once it has."""
+        if client_status.holder != lease.holder:
+            # The node dropped the holder (abandoned drain, expiry or a restarted node program)
+            # and is starting its default model, so the borrowed machine is no longer empty.
+            # Ending the lease stops the wrapped command instead of letting it run beside it.
+            lease_book.release(lease.token, now)
+            raise LeaseEndedError(
+                f"{lease.host_id} no longer holds its engine stopped for {lease.holder} "
+                f"(state={client_status.state})"
+            )
+        is_vacant = _vacated_for(client_status, lease.holder)
+        vacate_fn = getattr(backend, "vacate_node", None)
+        if is_vacant and vacate_fn is not None:
+            ttl_s = max(1, int(lease_book.settings.ttl.total_seconds()))
+            try:
+                _, renewed = await vacate_fn(holder=lease.holder, ttl_s=ttl_s)
+                _record_client_status(node_state, renewed)
+                client_status = renewed
+            except BackendError as exc:
+                health_logger.warning("client vacate renewal failed on %s: %s", lease.host_id, exc)
+        return _lease_body(
+            lease,
+            now,
+            include_token=False,
+            ready=is_vacant,
+            state=client_status.state,
+            transition=client_status.transition.to_dict() if client_status.transition else None,
+        )
+
     @app.post("/v1/node-leases", status_code=201)
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
         hosts = await _reservable_hosts(payload.model)
@@ -2381,8 +2481,11 @@ def create_app(
             ceiling=ceiling,
             now=now,
             allow_empty_routing=payload.allow_empty_routing,
+            vacate=payload.vacate,
         )
         host = registry.get(lease.host_id)
+        if lease.vacate:
+            return await _start_vacate(lease, host, now)
         if not _is_client_host(host):
             return _lease_body(lease, now, include_token=True, ready=True)
 
@@ -2453,6 +2556,8 @@ def create_app(
             return _lease_body(lease, now, include_token=False, ready=False, state="unreachable")
         node_state = client_states.setdefault(host.host_id, _ClientNodeState())
         _record_client_status(node_state, client_status)
+        if lease.vacate:
+            return await _vacate_heartbeat(lease, now, backend, node_state, client_status)
         target = _resolve_client_switch_target(host, lease.requested_model)
         target_model = target[1] if target is not None else lease.requested_model
         is_ready = client_status.ready and (
