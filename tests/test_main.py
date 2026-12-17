@@ -384,3 +384,64 @@ def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_p
     restarted_app = create_default_app()
 
     assert restarted_app.state.router.sticky_backend_for("sess-main") == "node-1"
+
+
+@pytest.fixture
+def captured_floor(monkeypatch):
+    import llm_home_lab.main as main_module
+
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", "true")
+
+    seen: dict[str, int] = {}
+    real_create_app = main_module.create_app
+
+    def spy(*args, **kwargs):
+        seen["min_default_model_nodes"] = kwargs["min_default_model_nodes"]
+        return real_create_app(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, "create_app", spy)
+    return seen
+
+
+def test_legacy_min_curation_nodes_sets_floor_and_warns(monkeypatch, caplog, captured_floor):
+    monkeypatch.delenv("ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES", raising=False)
+    monkeypatch.setenv("ORCHESTRATOR_MIN_CURATION_NODES", "2")
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.main"):
+        create_default_app()
+
+    assert captured_floor["min_default_model_nodes"] == 2
+    assert [record.getMessage() for record in caplog.records] == [
+        "ORCHESTRATOR_MIN_CURATION_NODES is deprecated and will be removed; rename it to "
+        "ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES "
+        "(when both are set, ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES wins)"
+    ]
+
+
+def test_new_min_default_model_nodes_sets_floor_without_warning(
+    monkeypatch, caplog, captured_floor
+):
+    monkeypatch.delenv("ORCHESTRATOR_MIN_CURATION_NODES", raising=False)
+    monkeypatch.setenv("ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES", "2")
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.main"):
+        create_default_app()
+
+    assert captured_floor["min_default_model_nodes"] == 2
+    assert not [record for record in caplog.records if record.levelname == "WARNING"]
+
+
+@pytest.mark.parametrize(("new", "legacy", "expected"), [("2", "0", 2), ("0", "3", 0)])
+def test_new_name_wins_when_both_are_set(
+    monkeypatch, caplog, captured_floor, new, legacy, expected
+):
+    monkeypatch.setenv("ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES", new)
+    monkeypatch.setenv("ORCHESTRATOR_MIN_CURATION_NODES", legacy)
+
+    with caplog.at_level("WARNING", logger="llm_home_lab.main"):
+        create_default_app()
+
+    assert captured_floor["min_default_model_nodes"] == expected
+    assert any(
+        "ORCHESTRATOR_MIN_CURATION_NODES is deprecated" in r.getMessage() for r in caplog.records
+    )

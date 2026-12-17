@@ -514,7 +514,7 @@ def create_app(
     node_token: str | None = None,
     min_model_dwell_s: float = 30.0,
     model_idle_timeout_s: float = 60.0,
-    min_curation_nodes: int = 0,
+    min_default_model_nodes: int = 0,
     max_nodes_per_model: int | None = None,
     route_clock: Callable[[], float] | None = None,
     silence_clock: Callable[[], float] | None = None,
@@ -749,7 +749,7 @@ def create_app(
             or (status.active_engine == entry.engine and entry.engine != "llama-cpp")
         ):
             return False
-        if not min_curation_nodes or not _at_client_default(state):
+        if not min_default_model_nodes or not _at_client_default(state):
             return True
         remaining_defaults = sum(
             1
@@ -765,7 +765,7 @@ def create_app(
             and health_monitor.is_healthy(other.host_id, _health_now())
             and not lease_book.is_held(other.host_id, at)
         )
-        return remaining_defaults >= min_curation_nodes
+        return remaining_defaults >= min_default_model_nodes
 
     async def _run_client_switch(
         host: HostInfo,
