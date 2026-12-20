@@ -8,10 +8,12 @@ active
 
 Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enabled for Qwen. The [ready-to-use provider file](../../config/opencode/llm-home-lab.json) points to `http://127.0.0.1:8080/v1`.
 
-The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
+The token-free provider requires a gateway configured with `ORCHESTRATOR_AUTH_ENABLED=false`. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled, so OpenCode needs an API key there. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 
-For the home-network setup, `just start` starts the gateway on all interfaces (`0.0.0.0`) with
-auth disabled by default, so the Minis can connect over the LAN.
+`just start` starts the gateway with auth disabled by default and listens on `127.0.0.1`.
+For the Minis to connect over the LAN, set `ORCHESTRATOR_HOST` to `0.0.0.0` or the machine's LAN
+address. With `LLM_HOME_LAB_NODE_TOKEN` set, the gateway then refuses to start unless auth is
+enabled; see the [start-up check](../security-baseline.md#bind-address-and-start-up-check).
 Run `just tui` in a separate terminal to open the dashboard. It uses
 `ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
 Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.

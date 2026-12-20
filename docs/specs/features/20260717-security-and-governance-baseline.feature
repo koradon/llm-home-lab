@@ -81,3 +81,23 @@ Feature: Security and governance baseline
     Given a terminal or filesystem invocation is recorded with a client_id
     When that invocation is recorded
     Then an audit entry is written including that client_id, the session_id, and the tool_id
+
+  Scenario: The gateway listens on loopback unless ORCHESTRATOR_HOST is set
+    Given ORCHESTRATOR_HOST is unset
+    When the gateway is started with llm-home-lab
+    Then it listens on 127.0.0.1
+
+  Scenario: The gateway refuses to start with auth disabled on a non-loopback address while a node token is set
+    Given ORCHESTRATOR_AUTH_ENABLED is false
+    And ORCHESTRATOR_HOST is not a loopback address
+    And LLM_HOME_LAB_NODE_TOKEN is set
+    When the gateway is started with llm-home-lab
+    Then it exits before listening
+    And its error names ORCHESTRATOR_AUTH_ENABLED, ORCHESTRATOR_HOST and LLM_HOME_LAB_NODE_TOKEN
+
+  Scenario: The gateway starts with auth disabled on a loopback address while a node token is set
+    Given ORCHESTRATOR_AUTH_ENABLED is false
+    And ORCHESTRATOR_HOST is 127.0.0.1
+    And LLM_HOME_LAB_NODE_TOKEN is set
+    When the gateway is started with llm-home-lab
+    Then it listens on 127.0.0.1

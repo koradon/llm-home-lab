@@ -445,3 +445,80 @@ def test_new_name_wins_when_both_are_set(
     assert any(
         "ORCHESTRATOR_MIN_CURATION_NODES is deprecated" in r.getMessage() for r in caplog.records
     )
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The keyword arguments run() passes to uvicorn.run, recorded instead of serving."""
+    import uvicorn
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+    return calls
+
+
+def _start_settings(monkeypatch, *, auth: str, host: str | None, node_token: str | None) -> None:
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", auth)
+    if host is None:
+        monkeypatch.delenv("ORCHESTRATOR_HOST", raising=False)
+    else:
+        monkeypatch.setenv("ORCHESTRATOR_HOST", host)
+    if node_token is None:
+        monkeypatch.delenv("LLM_HOME_LAB_NODE_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("LLM_HOME_LAB_NODE_TOKEN", node_token)
+
+
+def test_gateway_listens_on_loopback_when_orchestrator_host_is_unset(monkeypatch, served):
+    # The gateway's default bind address is 127.0.0.1 (LLHL-82).
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth="false", host=None, node_token="node-token")
+
+    run()
+
+    assert [call["host"] for call in served] == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::", "gateway.home"])
+def test_gateway_refuses_to_start_with_auth_off_a_non_loopback_host_and_a_node_token(
+    monkeypatch, served, host
+):
+    # With auth off, a non-loopback bind address and LLM_HOME_LAB_NODE_TOKEN set, the
+    # gateway refuses to start and the error names the three settings (LLHL-82).
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth="false", host=host, node_token="node-token")
+
+    with pytest.raises(SystemExit) as refused:
+        run()
+
+    message = str(refused.value.code)
+    assert "ORCHESTRATOR_AUTH_ENABLED" in message
+    assert f"ORCHESTRATOR_HOST={host}" in message
+    assert "LLM_HOME_LAB_NODE_TOKEN" in message
+    assert served == []
+
+
+@pytest.mark.parametrize(
+    ("auth", "host", "node_token"),
+    [
+        ("false", "127.0.0.1", "node-token"),
+        ("false", "localhost", "node-token"),
+        ("false", "::1", "node-token"),
+        ("true", "0.0.0.0", "node-token"),
+        ("false", "0.0.0.0", None),
+    ],
+)
+def test_gateway_starts_on_orchestrator_host_unless_all_three_settings_are_unsafe(
+    monkeypatch, served, auth, host, node_token
+):
+    # ORCHESTRATOR_HOST still sets the bind address, and the gateway refuses to start
+    # only when auth is off, the address is not loopback and a node token is set (LLHL-82).
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth=auth, host=host, node_token=node_token)
+
+    run()
+
+    assert [call["host"] for call in served] == [host]

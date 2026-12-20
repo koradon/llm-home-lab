@@ -121,12 +121,31 @@ With `ORCHESTRATOR_AUTH_ENABLED=false`, `/metrics` is open like every other path
 `GET /health/ready` stays exempt. While the background health poller runs it answers from the
 poller's latest round and calls no node, so readiness checks add no traffic to the nodes.
 
+## Bind address and start-up check
+
+`llm-home-lab` listens on `127.0.0.1` unless `ORCHESTRATOR_HOST` names another address. Set
+`ORCHESTRATOR_HOST=0.0.0.0` (or the machine's LAN address) only when other hosts, such as client
+nodes that announce themselves, must reach the gateway. The Docker image sets
+`ORCHESTRATOR_HOST=0.0.0.0` so its published port reaches the gateway inside the container.
+
+The gateway refuses to start when all three of these hold:
+
+- `ORCHESTRATOR_AUTH_ENABLED` is `false`;
+- `ORCHESTRATOR_HOST` is not a loopback address (`127.0.0.0/8`, `::1` or `localhost`; any other
+  host name counts as non-loopback);
+- `LLM_HOME_LAB_NODE_TOKEN` is set.
+
+It exits with an error naming those three settings before it opens a socket. Fix it by enabling
+auth, binding to a loopback address, or unsetting `LLM_HOME_LAB_NODE_TOKEN`.
+
 ## Disabling auth (local testing only)
 
 Set `ORCHESTRATOR_AUTH_ENABLED=false` to turn authentication off entirely — every request is
 admitted with no key required, and no `config/api_keys.json` needed. Useful for quickly testing
 the orchestrator locally. The orchestrator logs a warning on startup whenever this is set. Do not
-use this on anything reachable beyond your own machine.
+use this on anything reachable beyond your own machine. With the default bind address the
+gateway is reachable only from this machine; see the start-up check above for a non-loopback
+`ORCHESTRATOR_HOST`.
 
 ## Rotating a key
 

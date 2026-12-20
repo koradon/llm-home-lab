@@ -46,12 +46,16 @@ outside your own machine.
 
 ### 3. Start the orchestrator
 
-For a trusted home-network setup, `just start` starts the gateway listening on all interfaces
-(`0.0.0.0`) with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set, so hosts on the LAN
-can connect. It disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is
-exported. Run `just tui` in another terminal for the dashboard. It defaults to
-`http://127.0.0.1:8080` and uses `ORCHESTRATOR_BASE_URL`; export `ORCHESTRATOR_API_KEY` when
-gateway auth is enabled.
+`just start` starts the gateway with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set.
+It listens on `127.0.0.1`, the gateway default, so only this machine can connect. To accept
+connections from other hosts on the LAN, such as client nodes that announce themselves, set
+`ORCHESTRATOR_HOST` to `0.0.0.0` or the machine's LAN address. The gateway refuses to start when
+auth is disabled, `ORCHESTRATOR_HOST` is not a loopback address and `LLM_HOME_LAB_NODE_TOKEN` is
+set; keep auth enabled (step 2) for that setup. See the
+[start-up check](docs/security-baseline.md#bind-address-and-start-up-check).
+The recipe disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported.
+Run `just tui` in another terminal for the dashboard. It defaults to `http://127.0.0.1:8080`
+and uses `ORCHESTRATOR_BASE_URL`; export `ORCHESTRATOR_API_KEY` when gateway auth is enabled.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
@@ -75,7 +79,9 @@ docker compose up --build
 Studio runs on your host machine, not inside the container. Adjust it if LM Studio runs
 elsewhere on your network.
 
-Either way, the orchestrator listens on `:8080` (override with `ORCHESTRATOR_PORT`).
+Option A listens on `127.0.0.1:8080`. The Docker image sets `ORCHESTRATOR_HOST=0.0.0.0`, so
+the gateway listens on every container interface and the published port reaches it. Override
+the address with `ORCHESTRATOR_HOST` and the port with `ORCHESTRATOR_PORT`.
 
 ### 4. Send a request
 
@@ -374,12 +380,13 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 
 | Var | Default | Purpose |
 | --- | --- | --- |
-| `ORCHESTRATOR_HOST` | `0.0.0.0` | Gateway bind address |
+| `ORCHESTRATOR_HOST` | `127.0.0.1` | Gateway bind address; set `0.0.0.0` or a LAN address to accept connections from other hosts |
 | `ORCHESTRATOR_PORT` | `8080` | Gateway port |
 | `ORCHESTRATOR_API_KEYS_FILE` | `./config/api_keys.json` | Client/key/authorization config |
 | `ORCHESTRATOR_AUTH_ENABLED` | `true` | Set `false` to disable auth entirely (local testing only) |
 | `ORCHESTRATOR_METRICS_TOKEN` | unset | Bearer token that reads `GET /metrics` and nothing else, for a Prometheus scraper. With auth on, `/metrics` otherwise needs a client key scoped to `/metrics` |
 | `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S` | `5` | Seconds between background health rounds. `GET /health/ready` answers from the latest round |
+| `LLM_HOME_LAB_NODE_TOKEN` | unset | Bearer token the gateway sends to client nodes and accepts on `/v1/nodes/announce`. With it set, the gateway refuses to start with auth disabled on a non-loopback `ORCHESTRATOR_HOST` |
 | `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` | `./data/sticky_sessions.db` | SQLite database persisting sticky session-to-backend assignments across gateway restarts |
 | `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` | `true` | Send sessionless requests that share a model and system prompt to the same node, so its prefix cache stays warm |
 | `ORCHESTRATOR_PREFIX_AFFINITY_SLACK` | `250` | How much worse (in policy score; milliseconds for the default latency policy) the warm node may score than the best node before affinity is dropped |

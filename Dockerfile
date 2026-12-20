@@ -14,6 +14,8 @@ RUN uv sync --frozen --no-dev
 FROM base
 COPY --from=builder /app /app
 ENV PATH="/app/.venv/bin:$PATH"
+# The gateway defaults to 127.0.0.1, which a published port cannot reach inside a container.
+ENV ORCHESTRATOR_HOST=0.0.0.0
 WORKDIR /app
 
 # Optional: install LM Studio's `lms` CLI for external node load visibility

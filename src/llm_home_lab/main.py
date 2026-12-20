@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -31,6 +32,7 @@ DEFAULT_API_KEYS_FILE = "./config/api_keys.json"
 DEFAULT_ALERT_RULES_FILE = "./config/alert_rules.json"
 DEFAULT_HOST_REGISTRY_DB_PATH = "./data/host_registry.db"
 DEFAULT_STICKY_SESSIONS_DB_PATH = "./data/sticky_sessions.db"
+DEFAULT_BIND_HOST = "127.0.0.1"
 MIN_DEFAULT_MODEL_NODES_ENV = "ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES"
 LEGACY_MIN_CURATION_NODES_ENV = "ORCHESTRATOR_MIN_CURATION_NODES"
 
@@ -257,8 +259,34 @@ def create_default_app() -> FastAPI:
 app = create_default_app()
 
 
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # Host names other than localhost are not resolved here, so they count as
+        # non-loopback: the start-up check errs towards refusing.
+        return False
+
+
+def _check_start_settings(host: str) -> None:
+    node_token_set = bool(os.environ.get("LLM_HOME_LAB_NODE_TOKEN"))
+    if not _auth_enabled() and not _is_loopback_host(host) and node_token_set:
+        raise SystemExit(
+            "Refusing to start: ORCHESTRATOR_AUTH_ENABLED is false, "
+            f"ORCHESTRATOR_HOST={host} is not a loopback address, and "
+            "LLM_HOME_LAB_NODE_TOKEN is set. Enable authentication, set ORCHESTRATOR_HOST "
+            f"to a loopback address such as {DEFAULT_BIND_HOST}, or unset "
+            "LLM_HOME_LAB_NODE_TOKEN."
+        )
+
+
 def run() -> None:
     import uvicorn
+
+    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
+    _check_start_settings(host)
 
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
     log_config["loggers"]["llm_home_lab.api"] = {
@@ -268,7 +296,7 @@ def run() -> None:
     }
     uvicorn.run(
         app,
-        host=os.environ.get("ORCHESTRATOR_HOST", "0.0.0.0"),
+        host=host,
         port=int(os.environ.get("ORCHESTRATOR_PORT", "8080")),
         log_config=log_config,
     )
