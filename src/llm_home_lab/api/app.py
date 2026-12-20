@@ -84,6 +84,7 @@ from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
+    HOLDER_MAX_LENGTH,
     LEASE_HEADER,
     REFUSAL_SWITCHING,
     LeaseEndedError,
@@ -325,7 +326,7 @@ class NodeRegistrationRequest(BaseModel):
 
 
 class NodeLeaseCreateRequest(BaseModel):
-    holder: str
+    holder: str = Field(max_length=HOLDER_MAX_LENGTH)
     host_id: str | None = None
     model: str | None = None
     ceiling_s: int | None = None
