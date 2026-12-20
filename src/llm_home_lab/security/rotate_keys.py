@@ -1,9 +1,11 @@
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
 import secrets
 import sys
+import tempfile
 from datetime import UTC, datetime, timedelta
 
 from llm_home_lab.security.models import (
@@ -28,9 +30,24 @@ def load_clients(path: str) -> list[ClientConfig]:
 
 def save_clients(path: str, clients: list[ClientConfig]) -> None:
     data = {"clients": [client_config_to_dict(client) for client in clients]}
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
+    # os.replace on a symlink would swap the link itself for a plain file, so the temporary file
+    # goes beside the file the link points to, and that file is the one replaced.
+    target = os.path.realpath(path)
+    fd, temp_path = tempfile.mkstemp(
+        dir=os.path.dirname(target), prefix=".api_keys-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(data, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise
 
 
 def rotate_client_key(
@@ -48,11 +65,13 @@ def rotate_client_key(
             continue
         found = True
         expiring_keys = [
-            ApiKey(key=k.key, expires_at=now + grace_period) if k.expires_at is None else k
+            dataclasses.replace(k, expires_at=now + grace_period) if k.expires_at is None else k
             for k in client.keys
         ]
         updated.append(
-            dataclasses.replace(client, keys=[*expiring_keys, ApiKey(key=new_key, expires_at=None)])
+            dataclasses.replace(
+                client, keys=[*expiring_keys, ApiKey.hashed(new_key, expires_at=None)]
+            )
         )
     if not found:
         raise ClientNotFoundError(client_id)

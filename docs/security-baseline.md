@@ -29,18 +29,36 @@ Edit (or create) the keys file:
       "client_id": "agents",
       "role": "chat",
       "allowed_path_prefixes": ["/v1/"],
-      "keys": [{"key": "sk-...", "expires_at": null}]
+      "keys": [{"key_sha256": "<64 hex characters>", "expires_at": null}]
     },
     {
       "client_id": "operator",
       "role": "operator",
       "allowed_path_prefixes": ["/"],
-      "keys": [{"key": "sk-...", "expires_at": null}]
+      "keys": [{"key_sha256": "<64 hex characters>", "expires_at": null}]
     }
   ]
 }
 ```
 
+- Each key entry holds either `key_sha256`, the SHA-256 digest of the key as 64 hex characters,
+  or `key`, the key itself. Prefer `key_sha256`: the file then never holds a usable key. An entry
+  with a plain `key` still works, but the orchestrator logs a warning at startup naming every
+  client that still has one (never the key). An entry with both fields, neither, or a
+  `key_sha256` that is not 64 hex characters stops the orchestrator at startup with an error
+  that names the client.
+- Generate a key and its digest yourself when adding a brand-new client by hand:
+
+  ```
+  python -c "import hashlib, secrets; k = secrets.token_urlsafe(32); print(k); print(hashlib.sha256(k.encode()).hexdigest())"
+  ```
+
+  The first line is the key to give the client; the second goes into `key_sha256`. To hash a key
+  you already have without leaving it in your shell history, run
+  `python -c "import getpass, hashlib; print(hashlib.sha256(getpass.getpass('key: ').encode()).hexdigest())"`
+  and paste the key at the prompt.
+  For an *existing* client, prefer the rotation script below over hand-editing — it never wipes
+  an old key out from under an in-flight client.
 - `allowed_path_prefixes` is a list of path prefixes this client may reach, matched with a plain
   `path.startswith(prefix)`.
 - `role` is optional: `"chat"` or `"operator"`. A request must pass both the client's prefixes
@@ -50,9 +68,13 @@ Edit (or create) the keys file:
   list).
 - `expires_at` is `null` for a key with no planned expiry, or an ISO-8601 timestamp string. A key
   past its `expires_at` is treated exactly like an unrecognized key: `401`.
-- Generate a key value yourself (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`)
-  when adding a brand-new client by hand. For an *existing* client, prefer the rotation script
-  below over hand-editing — it never wipes an old key out from under an in-flight client.
+
+The orchestrator hashes each presented key with SHA-256 and compares that digest with each
+configured key's digest using `hmac.compare_digest` (a plain `key` is hashed when the file
+loads), so the comparison takes the same time however much of a key matches.
+
+Keep the file readable by its owner only (`chmod 600`). The orchestrator logs a warning at
+startup when the file's mode gives its group or other users any access.
 
 Restart the orchestrator after editing the file.
 
@@ -179,12 +201,19 @@ Docker option shows; the image holds no keys file.
 llm-home-lab-rotate-key <client_id> [--grace-period-hours 24] [--keys-file PATH]
 ```
 
-This generates a new key for `client_id`, appends it (never shown again after this run — copy it
+This generates a new key for `client_id`, appends its SHA-256 digest as a `key_sha256` entry
+(the key itself is never written to the file and never shown again after this run — copy it
 now), and stamps that client's other non-expiring keys with `expires_at = now + grace period`
 (default 24h) so they keep working until you've redistributed the new key and restarted every
-consumer. Keys that were already set to expire are left alone. The client's `role` and
-`allowed_path_prefixes` stay as they were. Exits non-zero with a message on
-stderr if `client_id` isn't in the file.
+consumer. Keys that were already set to expire are left alone, and every other entry keeps its
+form (`key` or `key_sha256`). The client's `role` and `allowed_path_prefixes` stay as they were.
+Exits non-zero with a message on stderr if `client_id` isn't in the file.
+
+The script writes the whole file to a temporary file in the same directory, with mode `0600`, and
+then moves it over the old file with `os.replace`, so a reader never sees a half-written file and
+the result is readable by its owner only, whatever the old file's mode was. The new file belongs
+to the user who ran the script: run it as the user the orchestrator runs as. A keys-file path
+that is a symlink stays a symlink; the file it points to is the one replaced.
 
 The new key is printed to **stdout only** — it is never written to a log file, including the
 audit log described below.
@@ -217,8 +246,10 @@ config) — nothing audit-specific to set up beyond that.
 - Never commit `config/api_keys.json` (or wherever `ORCHESTRATOR_API_KEYS_FILE` points) — it's in
   `.gitignore`. If you think a key leaked into git history, rotate it immediately and scrub the
   history.
-- Filesystem permissions on the keys file are your responsibility — this codebase does not
-  encrypt the file at rest. Restrict it to the user the orchestrator runs as (e.g. `chmod 600`).
+- Store keys as `key_sha256` digests, so a copy of the keys file grants no access. Filesystem
+  permissions on the file are still your responsibility: restrict it to the user the
+  orchestrator runs as (`chmod 600`). The orchestrator warns at startup when it is not, and the
+  rotation script always leaves it that way.
 - Don't log a raw key anywhere. The rotation script prints a new key to stdout exactly once by
   design; don't pipe that output somewhere it gets persisted in plaintext (shell history,
   unencrypted notes, chat logs).

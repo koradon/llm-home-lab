@@ -29,6 +29,8 @@ Related), not by a different auth scheme.
   reported it, so that tool-state history is traceable to a caller, not anonymous.
 - As an operator, I want to rotate a client's key without an access gap, so that redistributing a
   new key doesn't require perfectly synchronized timing with a restart.
+- As an operator, I want the key file to hold digests of the keys rather than the keys, so that a
+  copy of the file does not let anyone call the orchestrator.
 - As a contributor, I want a single baseline document describing how auth/authorization/secrets
   work here, so that I don't have to reverse-engineer the convention from code.
 
@@ -39,11 +41,18 @@ Related), not by a different auth scheme.
   read-env-var-at-startup convention — see `main.py`). No hot-reload: a rotated key file requires
   a restart to take effect, exactly like every other config value in this codebase
   (`LMSTUDIO_BASE_URL`, etc.).
-- File schema: a list of clients, each with a `client_id`, one or more `keys` (each an opaque
-  string plus an optional `expires_at` timestamp), `allowed_path_prefixes` (a list of path
-  prefixes this client's requests may reach), and an optional `role` (`"chat"` or
-  `"operator"`). An entry without `role` keeps prefix-only authorization. Any other `role` value
-  makes loading the file fail with a `ValueError` naming the client.
+- File schema: a list of clients, each with a `client_id`, one or more `keys`,
+  `allowed_path_prefixes` (a list of path prefixes this client's requests may reach), and an
+  optional `role` (`"chat"` or `"operator"`). An entry without `role` keeps prefix-only
+  authorization. Any other `role` value makes loading the file fail with a `ValueError` naming
+  the client.
+- Each key entry has an optional `expires_at` timestamp and exactly one of `key_sha256` (the
+  SHA-256 digest of the key, 64 hex characters) or `key` (the key itself, an opaque string). An
+  entry with both, neither, or a `key_sha256` that is not 64 hex characters makes loading the
+  file fail with a `ValueError` naming the client and quoting neither value.
+- `ApiKeyStore.from_file` logs one warning on the `llm_home_lab.security.key_store` logger naming
+  the clients that have a plain `key` entry (never the key), and one warning naming the file and
+  its mode when the mode gives its group or other users any access (`mode & 0o077`).
 - The `chat` role allows exactly the (method, path) pairs in `CHAT_ROUTES`
   (`security/roles.py`): `POST /v1/chat/completions`, `GET /v1/capacity`, `GET /v1/nodes`,
   `GET /v1/alerts`, `GET /v1/activity`, `POST /v1/node-leases`,
@@ -52,7 +61,12 @@ Related), not by a different auth scheme.
 - `ApiKeyStore.authenticate(bearer_token, at) -> ClientIdentity | None` — resolves a presented
   token to the `ClientIdentity` (`client_id`, `allowed_path_prefixes`, `role`) owning it, or `None` if no
   non-expired key matches. `at` is caller-supplied (no internal wall-clock read), matching
-  `HealthMonitor`'s determinism convention, so expiry behavior is deterministic in tests.
+  `HealthMonitor`'s determinism convention, so expiry behavior is deterministic in tests. The
+  token's SHA-256 digest is compared with each key's digest by `hmac.compare_digest`; a plain
+  `key` is hashed when the store is built.
+- The rotation script (`llm-home-lab-rotate-key`) appends the new key as a `key_sha256` entry and
+  writes the file through a temporary file in the same directory with mode `0600`, then
+  `os.replace`; a symlinked keys-file path keeps its link and the file it points to is replaced.
 - `ApiKeyStore.authorize(identity, method, path) -> Authorization` — `PATH_NOT_ALLOWED` if
   `path` starts with none of the identity's `allowed_path_prefixes`, else `ROLE_NOT_ALLOWED` if
   the identity has a role that does not allow `(method, path)`, else `ALLOWED`. Each value's
@@ -141,6 +155,12 @@ gateway starts on a loopback address whatever `LLM_HOME_LAB_NODE_TOKEN` holds, a
 address only while `LLM_HOME_LAB_NODE_TOKEN` is unset. Otherwise it exits with an error naming
 `ORCHESTRATOR_AUTH_ENABLED`, `ORCHESTRATOR_HOST` and `LLM_HOME_LAB_NODE_TOKEN`.
 
+**A digest entry accepts its key, not the digest**: a `key_sha256` entry authenticates the key
+whose SHA-256 digest it holds. Presenting the digest itself is an unrecognized token: `401`.
+
+**A plain key still works, with a startup warning**: a `key` entry authenticates exactly as
+before; the warning names its client so the operator can replace it with `key_sha256`.
+
 **Two valid keys for one client during a rotation window both authenticate successfully**: while
 an old key's `expires_at` is still in the future (the rotation grace period), both it and the
 newly issued key resolve to the same `ClientIdentity` — rotation does not require synchronized
@@ -169,6 +189,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
 - Issue: `.plan/milestones/m4-production-hardening/issues/issue-003-security-and-governance-baseline.md`
   (#11)
 - Issue: #163 — chat and operator roles for API keys.
+- Issue: #171 — hashed API keys and constant-time comparison.
 - ADR: [0031-chat-and-operator-roles-for-api-keys](../adr/0031-chat-and-operator-roles-for-api-keys.md)
 - Acceptance: `docs/specs/features/20260717-security-and-governance-baseline.feature`
 
@@ -179,9 +200,9 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
   [ADR 0032](../adr/0031-chat-and-operator-roles-for-api-keys.md).
 - The `chat` role checks method and path only, not the body: a chat key can still reserve a node
   with `vacate` or `allow_empty_routing`.
-- Whether the key file needs encryption at rest (vs. relying on filesystem permissions) is
-  deferred — flagged in the baseline doc as an operator responsibility for now, not solved in
-  code.
+- Whether the key file needs encryption at rest is deferred: `key_sha256` entries keep keys out
+  of the file, and filesystem permissions remain the operator's responsibility (warned about at
+  startup, `0600` after rotation).
 - Hot-reloading the key file (avoiding a restart on rotation) is deferred; the grace-period design
   already absorbs the "have I redistributed and restarted yet" gap, so a restart-free reload is a
   nice-to-have, not required by this issue's acceptance criteria.
