@@ -34,11 +34,16 @@ Each provisioned `node_id` has two distinct bearer credentials, neither reused f
 
 ## Behavior
 
-Keep `Authorization: Bearer` in both directions. Keep the announce payload and the `202` success
-response unchanged. A well-formed announce with missing, invalid, wrong-purpose, or wrong-node
-credentials returns `403` (`invalid_bearer`), with no registry change or outbound probe. A node
-refusing authentication is distinct from an unreachable node: an auth refusal alone does not
-trigger a route switch or retry with another credential. Credential values never appear in
+Keep `Authorization: Bearer` in both directions and keep the announce request and success response
+payloads unchanged. An accepted announce creates or refreshes a client-discovered entry and returns
+`202 Accepted`.
+A well-formed announce with missing, invalid, wrong-purpose, or wrong-node credentials returns
+`403` (`invalid_bearer`). With a valid credential, announcing a `node_id` registered as static
+returns `409` (`node_not_client_discovered`), as it does today. Neither refusal changes the
+registry or triggers an outbound probe.
+
+A node refusing authentication is distinct from an unreachable node: an auth refusal alone does
+not trigger a route switch or retry with another credential. Credential values never appear in
 registry records, announce payloads, logs, or diagnostics.
 
 Before cutover, provision a credential pair at the gateway for each enrolled `node_id`. Configure
@@ -50,10 +55,8 @@ shared token. Rotating or revoking a credential affects only its node and its pu
 
 ## Acceptance scenarios
 
-Implementation must cover a successful announce and node request for each of two distinct node IDs,
-refusal across node IDs and credential purposes, unchanged registry on a refused announce, and
-independent rotation. It must also show that a route change retains the correct node token and that
-an unverified node does not use a shared-token fallback.
+See [per-node credential scenarios](features/20261220-per-node-credentials.feature) for acceptance
+criteria for the future gateway and node-client implementations.
 
 ## Related
 

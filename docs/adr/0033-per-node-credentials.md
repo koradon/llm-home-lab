@@ -23,12 +23,18 @@ and give announcing a node its own authorization scope.
 
 Propose the third option. Each pair authorizes one node in two distinct directions. Node identity
 is independent of route selection: LAN and Tailscale may reach the same node, but neither an address
-nor an announce provisions its identity. Credential scoping does not replace transport protection.
+nor an announce provisions its identity. Keep the existing `409` (`node_not_client_discovered`)
+for a valid announce targeting a static registration, so `202` always means a client-discovered
+entry was created or refreshed.
 
 ### Consequences
 
 - The gateway and each client-managed node require coordinated configuration and cutover. Nodes that
   have not migrated cannot keep using the shared token under the new contract.
+- Both the gateway and the node need authenticated, encrypted transport before sending a bearer
+  credential to a remote peer. Plain HTTP on LAN is not sufficient. To keep LAN eligible, operators
+  must provision and maintain HTTPS with peer verification or another authenticated, encrypted
+  transport; otherwise that path cannot carry credentialed traffic.
 - The OpenAI-compatible API and static backends keep their existing authentication behavior.
 - Gateway and node-client implementation are separate changes after this decision is accepted.
   This ADR does not change the running system.
