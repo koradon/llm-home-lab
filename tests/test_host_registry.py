@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -107,6 +108,57 @@ def test_heartbeat_updates_last_seen(tmp_path):
     registry.heartbeat("host-a", at=T0 + timedelta(seconds=5))
 
     assert registry.hosts()[0].last_seen == T0 + timedelta(seconds=5)
+
+
+# Issue #179: heartbeats arrive every few seconds, so last_seen reaches the database at most
+# once a minute after the value stored last, while the registry in memory always holds the
+# newest one.
+@pytest.mark.parametrize(
+    ("heartbeats_after", "stored_after"),
+    [
+        ([timedelta(seconds=59)], timedelta(0)),
+        ([timedelta(seconds=60)], timedelta(seconds=60)),
+        ([timedelta(seconds=40), timedelta(seconds=70)], timedelta(seconds=70)),
+    ],
+)
+def test_a_heartbeat_stores_last_seen_at_most_once_a_minute(
+    tmp_path, heartbeats_after, stored_after
+):
+    db_path = str(tmp_path / "registry.db")
+    registry = HostRegistry(db_path)
+    registry.register("host-a", _capabilities(), _capacity(), at=T0)
+
+    for after in heartbeats_after:
+        registry.heartbeat("host-a", at=T0 + after)
+
+    assert registry.get("host-a").last_seen == T0 + heartbeats_after[-1]
+    assert HostRegistry(db_path).get("host-a").last_seen == T0 + stored_after
+
+
+# Issue #179: a registry keeps one database connection for all its writes, and that
+# connection commits without waiting for an fsync (synchronous=NORMAL).
+def test_a_registry_writes_through_one_connection_in_normal_sync_mode(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "registry.db")
+    opened: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def recording_connect(database, *args, **kwargs):
+        connection = connect(database, *args, **kwargs)
+        if database == db_path:
+            opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    registry = HostRegistry(db_path)
+
+    registry.register("host-a", _capabilities(), _capacity(), at=T0)
+    for minute in range(1, 4):
+        registry.heartbeat("host-a", at=T0 + timedelta(minutes=minute))
+    registry.deregister("host-a")
+
+    assert len(opened) == 1
+    # SQLite reports synchronous=NORMAL as 1.
+    assert opened[0].execute("PRAGMA synchronous").fetchone() == (1,)
 
 
 def test_heartbeat_on_an_unregistered_host_raises(tmp_path):

@@ -463,7 +463,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_THROUGHPUT_WINDOW_S` | `3600` | Rolling window (seconds) behind the `tasks/h` and `tasks/h/slot` columns; kept in memory; after an orchestrator restart the rate is computed over the time observed so far (at least 60 s, at most the window), so it is usable from the first completions |
 | `ORCHESTRATOR_ACTIVITY_BUFFER_SIZE` | `500` | Capacity of the in-memory ring buffer behind `GET /v1/activity`; lost on restart |
 | `ORCHESTRATOR_LMS_BINARY_PATH` | `lms` | Path to the optional `lms` CLI for external node load visibility — see below |
-| `ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S` | `2` | Cache TTL (seconds) for external load probes; raise it if the `lms` subprocess overhead matters more than freshness for your setup |
+| `ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S` | unset | Cache TTL (seconds) for external load probes. Unset, the `lms` probe keeps a result for two `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S` intervals, so `lms ps` runs every other poll round, and the `llama-server` probe keeps one for 2 seconds. Set, it is the TTL of both |
 | `ORCHESTRATOR_LEASE_TTL_S` | `180` | Short node-lease length. A heartbeat renews it; a dead holder loses the node when it expires |
 | `ORCHESTRATOR_LEASE_CEILING_S` | `10800` | Default hard ceiling (3 hours) on a reservation that does not set its own |
 | `ORCHESTRATOR_LEASE_MAX_CEILING_S` | `10800` | Longest ceiling a reservation may request. Must be at least `ORCHESTRATOR_LEASE_CEILING_S` |

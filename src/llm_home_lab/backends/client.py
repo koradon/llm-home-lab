@@ -185,7 +185,6 @@ class NodeClientBackend:
         self.connect_timeout = connect_timeout
         self.health_timeout = health_timeout
         self._bearer_token = bearer_token
-        self._transport = transport
         headers: dict[str, str] = {}
         if bearer_token:
             headers["Authorization"] = f"Bearer {bearer_token}"
@@ -197,6 +196,9 @@ class NodeClientBackend:
             ),
             transport=transport,
         )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
 
     async def check_health(self) -> BackendHealth:
         try:
@@ -440,36 +442,27 @@ class NodeClientBackend:
         raise BackendUnreachableError(str(last_error)) from last_error
 
     def _router_helper(self) -> LlamaCPPServerBackend:
-        helper = LlamaCPPServerBackend(
+        # The node proxies llama-server's router endpoints, so the router calls run over this
+        # backend's own client, with its connections and Authorization header.
+        return LlamaCPPServerBackend(
             self.base_url,
             timeout=self.timeout,
             max_retries=self._max_retries,
             connect_timeout=self.connect_timeout,
             health_timeout=self.health_timeout,
-            transport=self._transport,
             swap_mode="router",
+            client=self._client,
         )
-        if self._bearer_token:
-            helper._client.headers["Authorization"] = f"Bearer {self._bearer_token}"
-        return helper
 
     async def attest_router(
         self, aliases: set[str], check_lease: Callable[[], None]
     ) -> RouterAttestation:
-        helper = self._router_helper()
-        try:
-            return await helper.attest_router(aliases, check_lease)
-        finally:
-            await helper._client.aclose()
+        return await self._router_helper().attest_router(aliases, check_lease)
 
     async def count_input_tokens(
         self, request: ChatCompletionRequest, check_lease: Callable[[], None]
     ) -> int:
-        helper = self._router_helper()
-        try:
-            return await helper.count_input_tokens(request, check_lease)
-        finally:
-            await helper._client.aclose()
+        return await self._router_helper().count_input_tokens(request, check_lease)
 
     async def attest_splash(self, check_lease: Callable[[], None]) -> SplashAttestation:
         try:

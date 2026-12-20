@@ -550,6 +550,26 @@ def test_lease_runtime_runtime_and_input_tokens_work_on_leased_client_node_runni
     assert count_res.json()["input_tokens"] == 4
 
 
+# Issue #179: router reads and token counts on a client node run over the node backend's own
+# HTTP client, so they open no client of their own.
+def test_runtime_and_token_count_on_a_client_node_open_no_new_http_client(monkeypatch):
+    client, _fake, token = _build_client_lease_gateway(active_engine="llama-cpp")
+    created: list[httpx.AsyncClient] = []
+    init = httpx.AsyncClient.__init__
+
+    def recording_init(self, *args, **kwargs):
+        created.append(self)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", recording_init)
+
+    runtime_res = client.get(f"/lease/{token}{RUNTIME}")
+    count_res = client.post(f"/lease/{token}{COUNT}", json=PAYLOAD)
+
+    assert (runtime_res.status_code, count_res.status_code) == (200, 200)
+    assert created == []
+
+
 def test_lease_runtime_runtime_refuses_leased_client_node_when_active_engine_is_not_supported():
     client, _fake, token = _build_client_lease_gateway(active_engine="ollama")
 

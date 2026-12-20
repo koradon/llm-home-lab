@@ -77,7 +77,10 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   most `sticky_session_max_entries` (`ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES`, default 10,000)
   bindings are kept; past that the least recently used go first, also after a restart. Expired
   and surplus bindings are deleted when the engine loads the store and on every write, in the
-  same transaction as that write; memory changes only once the transaction has committed.
+  same transaction as that write. On the event loop that transaction is queued to the store's
+  writer thread and memory changes at once, so dispatch never waits for the disk; anywhere else
+  memory changes only once the transaction has committed. `flush()` waits for queued writes, and
+  the gateway awaits it when it stops.
 - Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
   with no session identity, `RoutingEngine` hashes the model name plus the concatenated `system`
   message text (SHA-256) and prefers the node that last served that hash, so the node's local

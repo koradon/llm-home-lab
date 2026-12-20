@@ -265,12 +265,15 @@ def test_default_app_respects_lms_binary_path_env_override(monkeypatch):
     assert app.state.external_load_probe.probe_for("lmstudio").lms_binary == "/opt/lms/lms"
 
 
-def test_default_app_uses_a_2_second_external_load_probe_interval_by_default(monkeypatch):
+# Issue #179: a poll round starts more than one interval after the last, so the `lms ps` result
+# must be kept longer than that interval for the next round to reuse it.
+def test_default_app_keeps_the_lms_load_for_two_health_poll_intervals(monkeypatch):
     monkeypatch.delenv("ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S", raising=False)
+    monkeypatch.setenv("ORCHESTRATOR_HEALTH_POLL_INTERVAL_S", "7")
 
     app = create_default_app()
 
-    assert app.state.external_load_probe.probe_for("lmstudio").cache_ttl.total_seconds() == 2.0
+    assert app.state.external_load_probe.probe_for("lmstudio").cache_ttl.total_seconds() == 14.0
     assert app.state.external_load_probe.probe_for("llamaserver").cache_ttl.total_seconds() == 2.0
 
 

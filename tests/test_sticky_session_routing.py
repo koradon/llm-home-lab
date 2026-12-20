@@ -1,3 +1,5 @@
+import sqlite3
+import threading
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
@@ -184,9 +186,11 @@ def test_sticky_assignment_survives_gateway_restart(tmp_path):
         preferred=preferred,
         sticky_db_path=sticky_db_path,
     )
-    first = TestClient(app_before, headers=AUTH_HEADERS).post(
-        "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "restart-sess"}
-    )
+    # Leaving the block stops the first gateway, which writes its queued bindings to disk.
+    with TestClient(app_before, headers=AUTH_HEADERS) as client_before:
+        first = client_before.post(
+            "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "restart-sess"}
+        )
     assert first.headers["X-Backend-Id"] == "node-a"
 
     preferred[0] = "node-b"
@@ -203,6 +207,61 @@ def test_sticky_assignment_survives_gateway_restart(tmp_path):
 
     assert second.status_code == 200
     assert second.headers["X-Backend-Id"] == "node-a"
+
+
+# Issue #179: dispatch never waits for the sticky-session database on the event loop, so a
+# chat with a session is answered while another connection holds that database's write lock.
+def test_a_session_chat_is_answered_while_the_sticky_database_is_locked(tmp_path):
+    sticky_db_path = str(tmp_path / "sticky_sessions.db")
+    app = _build_gateway(
+        FakeBackend("node-a"),
+        FakeBackend("node-b"),
+        preferred=["node-a"],
+        sticky_db_path=sticky_db_path,
+    )
+    lock_holder = sqlite3.connect(sticky_db_path, isolation_level=None)
+    lock_holder.execute("BEGIN IMMEDIATE")
+
+    try:
+        response = TestClient(app, headers=AUTH_HEADERS).post(
+            "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "locked-sess"}
+        )
+    finally:
+        lock_holder.execute("ROLLBACK")
+        lock_holder.close()
+
+    assert response.status_code == 200
+    assert response.headers["X-Backend-Id"] == "node-a"
+
+
+# Issue #179: session bindings are written after the reply, so a stopping gateway waits for
+# the ones still queued; here the write waits for a lock released only after stopping began.
+def test_a_stopping_gateway_waits_for_its_queued_session_writes(tmp_path):
+    sticky_db_path = str(tmp_path / "sticky_sessions.db")
+    app = _build_gateway(
+        FakeBackend("node-a"),
+        FakeBackend("node-b"),
+        preferred=["node-a"],
+        sticky_db_path=sticky_db_path,
+    )
+    lock_holder = sqlite3.connect(sticky_db_path, isolation_level=None, check_same_thread=False)
+    lock_holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.3, lock_holder.execute, args=("ROLLBACK",))
+
+    try:
+        with TestClient(app, headers=AUTH_HEADERS) as client:
+            response = client.post(
+                "/v1/chat/completions", json=BASE_PAYLOAD, headers={"X-Session-Id": "stop-sess"}
+            )
+            release.start()
+        with sqlite3.connect(sticky_db_path) as conn:
+            rows = conn.execute("SELECT session_id, backend_id FROM sticky_sessions").fetchall()
+    finally:
+        release.join()
+        lock_holder.close()
+
+    assert response.status_code == 200
+    assert rows == [("stop-sess", "node-a")]
 
 
 def test_unhealthy_sticky_node_falls_back_and_recovers_per_failover_spec(tmp_path):

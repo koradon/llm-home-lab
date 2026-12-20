@@ -1350,6 +1350,100 @@ def test_one_request_switches_a_single_node(tmp_path: Path) -> None:
         )
 
 
+def _recording_factory(
+    servers: Mapping[str, FakeNodeClientServer], built: list[NodeClientBackend]
+) -> Callable[[HostCapabilities], NodeClientBackend]:
+    def build(caps: HostCapabilities) -> NodeClientBackend:
+        backend = NodeClientBackend(
+            base_url=caps.base_url,
+            timeout=10.0,
+            bearer_token=NODE_TOKEN,
+            transport=servers[caps.base_url].transport(),
+        )
+        built.append(backend)
+        return backend
+
+    return build
+
+
+# Issue #179: a model switch changes the node's context window, and the gateway keeps the
+# backend it built for the node, with its open connections, instead of building another.
+def test_a_model_switch_keeps_the_nodes_backend(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a")
+    built: list[NodeClientBackend] = []
+    client, registry = _make_gateway(
+        tmp_path,
+        servers,
+        client_backend_factory=_recording_factory(servers, built),
+        dispatch_poll_interval=0.01,
+        min_model_dwell_s=0,
+    )
+
+    with client:
+        _announce_all(client, servers)
+        window_before = registry.get("node-a").capabilities.context_window
+        backend_before = built[-1]
+
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        switched_to = servers["http://node-a.example:8081"].active_model
+        window_after = registry.get("node-a").capabilities.context_window
+
+    assert response.status_code == 200
+    assert switched_to == "qwen4-35b-a3b"
+    assert (window_before, window_after) == (1048576, 131072)
+    assert built[-1] is backend_before
+
+
+# Issue #179: removing a node closes the HTTP client of its backend.
+def test_removing_a_node_closes_its_backend(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a")
+    built: list[NodeClientBackend] = []
+    client, _ = _make_gateway(
+        tmp_path, servers, client_backend_factory=_recording_factory(servers, built)
+    )
+
+    with client:
+        _announce_all(client, servers)
+        answered = client.post("/v1/chat/completions", json=_chat("gemma-4-e4b"))
+
+        removed = client.delete("/v1/nodes/node-a")
+
+    assert answered.status_code == 200
+    assert removed.status_code == 200
+    assert built[-1]._client.is_closed is True
+
+
+# Issue #179: closing a client also closes its in-flight connections, so a node removed while
+# a chat runs on it keeps its backend open until that chat has ended.
+def test_a_node_removed_during_a_chat_closes_its_backend_after_the_chat(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", hold_user_chats=True)
+    node = servers["http://node-a.example:8081"]
+    built: list[NodeClientBackend] = []
+    client, _ = _make_gateway(
+        tmp_path, servers, client_backend_factory=_recording_factory(servers, built)
+    )
+
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        _announce_all(client, servers)
+        running = pool.submit(client.post, "/v1/chat/completions", json=_chat("gemma-4-e4b"))
+        try:
+            _wait_until(lambda: bool(node.user_chats_started))
+
+            removed = client.delete("/v1/nodes/node-a")
+
+            listed = client.get("/v1/nodes")
+            closed_during_chat = built[-1]._client.is_closed
+        finally:
+            node.release_chats.set()
+        answered = running.result(timeout=8)
+
+    assert (removed.status_code, listed.status_code) == (200, 200)
+    assert closed_during_chat is False
+    assert answered.status_code == 200
+    assert built[-1]._client.is_closed is True
+
+
 def test_scale_out_stops_at_the_configured_maximum(tmp_path: Path) -> None:
     servers = _client_nodes("node-a", "node-b", "node-c", hold_user_chats=True)
     nodes = list(servers.values())

@@ -45,6 +45,19 @@ class StickySessionStore(SqliteStore):
     ) -> None:
         """Write one binding and delete the ``dropping`` sessions, in one transaction."""
         timestamp = (updated_at or datetime.now(UTC)).isoformat()
+        self._write(self._save_rows, session_id, backend_id, timestamp, tuple(dropping))
+
+    def delete(self, session_id: str) -> None:
+        self._write(self._delete_rows, (session_id,))
+
+    def delete_many(self, session_ids: Collection[str]) -> None:
+        if not session_ids:
+            return
+        self._write(self._delete_rows, tuple(session_ids))
+
+    def _save_rows(
+        self, session_id: str, backend_id: str, timestamp: str, dropping: tuple[str, ...]
+    ) -> None:
         with self._connection() as conn:
             conn.execute(
                 "INSERT INTO sticky_sessions (session_id, backend_id, updated_at) "
@@ -59,13 +72,7 @@ class StickySessionStore(SqliteStore):
                 [(dropped,) for dropped in dropping],
             )
 
-    def delete(self, session_id: str) -> None:
-        with self._connection() as conn:
-            conn.execute("DELETE FROM sticky_sessions WHERE session_id = ?", (session_id,))
-
-    def delete_many(self, session_ids: Collection[str]) -> None:
-        if not session_ids:
-            return
+    def _delete_rows(self, session_ids: tuple[str, ...]) -> None:
         with self._connection() as conn:
             conn.executemany(
                 "DELETE FROM sticky_sessions WHERE session_id = ?",
