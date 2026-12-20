@@ -68,7 +68,14 @@ Related), not by a different auth scheme.
   unrecognized `Authorization: Bearer <token>` → `401`; a recognized token whose identity's
   `allowed_path_prefixes` doesn't cover the request path → `403` `path_not_allowed`; a
   recognized token within its prefixes whose role does not allow the method and path → `403`
-  `role_not_allowed`.
+  `role_not_allowed`. `GET /metrics` is not exempt: it names every node and model, so it takes a
+  client key whose prefixes cover `/metrics` and whose role allows it (`operator`, or no role;
+  it is not a `chat` route), or the separate scrape token below
+  ([ADR 0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)).
+- `create_app` takes an optional `metrics_token: str | None` (`ORCHESTRATOR_METRICS_TOKEN` in
+  `main.py`). When set and auth is on, `Authorization: Bearer <metrics_token>` admits
+  `GET /metrics` and nothing else, compared in constant time, audited as
+  `client_id="metrics-scraper"`. Any other path presented with it is an unrecognized token (`401`).
 - Every authorization decision on a non-exempt path — allowed or blocked — is logged via a
   dedicated `llm_home_lab.audit` logger, `%s`-formatted single-line `key=value` entries mirroring
   `access_logger` (`api/app.py`) and `health_logger` (`health/monitor.py`): `client_id=%s
@@ -107,6 +114,10 @@ line with `reason="ok"`.
 **Health probes are never authenticated**: `/health/live` and `/health/ready` remain reachable
 without a token and are not audited by this mechanism (they still emit their existing
 `access_logger` line from the request-logging middleware).
+
+**Metrics need a key or the scrape token**: with auth on, `GET /metrics` without a token, or with
+one that matches neither a key nor the scrape token, is `401`; a key whose prefixes don't cover
+`/metrics` is `403`. With auth off, `/metrics` is open like every other path.
 
 **A `ToolStateManager` call without a resolvable identity is a caller bug, not a runtime
 fallback**: `client_id` is a required parameter with no default — there is no "unknown" case for
@@ -153,7 +164,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
 
 - Method-specific rules per prefix were not added: the `chat` and `operator` roles cover the
   need for a client that may `GET /v1/nodes` but not `DELETE /v1/nodes/{id}`. See
-  [ADR 0031](../adr/0031-chat-and-operator-roles-for-api-keys.md).
+  [ADR 0032](../adr/0031-chat-and-operator-roles-for-api-keys.md).
 - The `chat` role checks method and path only, not the body: a chat key can still reserve a node
   with `vacate` or `allow_empty_routing`.
 - Whether the key file needs encryption at rest (vs. relying on filesystem permissions) is

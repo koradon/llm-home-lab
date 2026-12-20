@@ -133,7 +133,9 @@ api_logger = logging.getLogger("llm_home_lab.api")
 # configuration or catalog failures and keep today's 503 mapping.
 _REQUEST_REJECTION_STATUSES = frozenset({400, 413, 422})
 
-AUTH_EXEMPT_PATHS = {"/health/live", "/health/ready", "/metrics"}
+AUTH_EXEMPT_PATHS = {"/health/live", "/health/ready"}
+
+METRICS_PATH = "/metrics"
 
 
 DEFAULT_MODEL_LOADING_RETRY_AFTER_S = 5
@@ -579,6 +581,7 @@ def create_app(
     lease_clock: Callable[[], datetime] | None = None,
     health_clock: Callable[[], datetime] | None = None,
     node_token: str | None = None,
+    metrics_token: str | None = None,
     min_model_dwell_s: float = 30.0,
     model_idle_timeout_s: float = 60.0,
     min_default_model_nodes: int = 0,
@@ -2033,9 +2036,11 @@ def create_app(
 
     async def _probe_all_hosts() -> list[dict[str, object]]:
         """Probe every registered host once, recording results into health_monitor and
-        external_load_probe. Shared by /health/ready (on-demand) and the background poll
-        loop below (continuous) so health state never depends on which of the two — or
-        whether either — happens to run (see docs/adr/0006-background-health-poller.md).
+        external_load_probe. Shared by the background poll loop below (continuous) and
+        /health/ready (on demand, only while the poller has no complete round to serve) so
+        health state never depends on which of the two — or whether either — happens to run
+        (see docs/adr/0006-background-health-poller.md and
+        docs/adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md).
 
         Hosts are probed concurrently, not sequentially: each backend's check_health() is
         already individually bounded (see health_timeout in llamaserver.py/lmstudio.py), but
@@ -2051,15 +2056,26 @@ def create_app(
         )
         return reports
 
+    # The background poller's newest complete round, served by /health/ready so a
+    # readiness check sends no traffic to the backends (ADR 0032). None until the first
+    # round finishes, after a round fails, and whenever the poller is not running:
+    # /health/ready then probes on demand.
+    latest_poll_reports: list[dict[str, object]] | None = None
+
     async def _health_poll_loop(interval: float) -> None:
-        while True:
-            try:
-                await _probe_all_hosts()
-            except Exception:
-                # One bad tick (a host timing out, an unexpected error) must not kill the
-                # loop — that would silently reintroduce the exact bug this poller fixes.
-                health_logger.exception("background health poll tick failed; retrying")
-            await asyncio.sleep(interval)
+        nonlocal latest_poll_reports
+        try:
+            while True:
+                try:
+                    latest_poll_reports = await _probe_all_hosts()
+                except Exception:
+                    # One bad tick (a host timing out, an unexpected error) must not kill the
+                    # loop — that would silently reintroduce the exact bug this poller fixes.
+                    latest_poll_reports = None
+                    health_logger.exception("background health poll tick failed; retrying")
+                await asyncio.sleep(interval)
+        finally:
+            latest_poll_reports = None
 
     @contextlib.asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -2185,6 +2201,23 @@ def create_app(
 
         auth_header = request.headers.get("authorization", "")
         token = auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else None
+
+        if (
+            path == METRICS_PATH
+            and metrics_token is not None
+            and token is not None
+            and hmac.compare_digest(token.encode(), metrics_token.encode())
+        ):
+            audit_logger.info(
+                "client_id=%s method=%s path=%s outcome=%s reason=%s",
+                "metrics-scraper",
+                request.method,
+                path,
+                "allowed",
+                "ok",
+            )
+            return await call_next(request)
+
         identity = key_store.authenticate(token, datetime.now(UTC)) if token else None
 
         if identity is None:
@@ -3069,7 +3102,7 @@ def create_app(
             "buffer_max": activity_log.max_entries,
         }
 
-    @app.get("/metrics")
+    @app.get(METRICS_PATH)
     async def metrics() -> Response:
         body = metrics_registry.render_prometheus(datetime.now(UTC), registry, scheduling_queue)
         return Response(content=body, media_type="text/plain; version=0.0.4")
@@ -3080,7 +3113,9 @@ def create_app(
 
     @app.get("/health/ready")
     async def health_ready() -> JSONResponse:
-        reports = await _probe_all_hosts()
+        reports = latest_poll_reports
+        if reports is None:
+            reports = await _probe_all_hosts()
         all_healthy = all(report["healthy"] for report in reports)
         return JSONResponse(
             status_code=200 if all_healthy else 503,

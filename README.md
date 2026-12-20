@@ -378,6 +378,8 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_PORT` | `8080` | Gateway port |
 | `ORCHESTRATOR_API_KEYS_FILE` | `./config/api_keys.json` | Client/key/authorization config |
 | `ORCHESTRATOR_AUTH_ENABLED` | `true` | Set `false` to disable auth entirely (local testing only) |
+| `ORCHESTRATOR_METRICS_TOKEN` | unset | Bearer token that reads `GET /metrics` and nothing else, for a Prometheus scraper. With auth on, `/metrics` otherwise needs a client key scoped to `/metrics` |
+| `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S` | `5` | Seconds between background health rounds. `GET /health/ready` answers from the latest round |
 | `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` | `./data/sticky_sessions.db` | SQLite database persisting sticky session-to-backend assignments across gateway restarts |
 | `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` | `true` | Send sessionless requests that share a model and system prompt to the same node, so its prefix cache stays warm |
 | `ORCHESTRATOR_PREFIX_AFFINITY_SLACK` | `250` | How much worse (in policy score; milliseconds for the default latency policy) the warm node may score than the best node before affinity is dropped |
@@ -478,7 +480,15 @@ it runs; register more hosts if you need to run many long generations at once.
 - `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` — read-only runtime attestation and rendered
   prompt token counts on a leased `llama-server` router. See
   [the node test lease spec](docs/specs/20261025-node-test-lease.md#lease-runtime-attestation-and-input-token-counts).
-- `GET /health/live`, `GET /health/ready` — liveness/readiness (no auth required).
+- `GET /metrics` — Prometheus text. With auth on it needs a client key whose
+  `allowed_path_prefixes` include `/metrics` and whose role allows it (`operator`, or no role), or
+  the `ORCHESTRATOR_METRICS_TOKEN` scrape token; otherwise `401` (no or unknown token) or `403`
+  (key not scoped to `/metrics`, or a `chat` key). See
+  [docs/security-baseline.md](docs/security-baseline.md#metrics-scraping).
+- `GET /health/live`, `GET /health/ready` — liveness/readiness (no auth required). Once the
+  background health poller has finished a round, `/health/ready` answers from that round and
+  calls no node; until the first round finishes, or after a round fails, it checks every node on
+  demand ([ADR 0032](docs/adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)).
 
 ## Reserving a node for a real-LLM check
 
@@ -636,19 +646,22 @@ uv sync
 uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key sk-dev-changeme
 ```
 
-Add a client entry to `config/api_keys.json` scoped to what the dashboard reads:
+Add a client entry to `config/api_keys.json` scoped to what the dashboard reads. It needs
+`/metrics` as well as `/v1/nodes`: with auth on, a key without it gets `403` from `/metrics` and
+the dashboard shows an unauthorized banner instead of refreshing.
 
 ```json
 {
   "client_id": "tui-dashboard",
-  "allowed_path_prefixes": ["/v1/nodes"],
+  "allowed_path_prefixes": ["/v1/nodes", "/metrics"],
   "keys": [{"key": "sk-dev-changeme", "expires_at": null}]
 }
 ```
 
 An entry without a `role` is authorized by path prefix alone, for every HTTP method, so the same
 `/v1/nodes` scope above already permits the dashboard's register/edit/deregister requests. With
-a role, the dashboard needs `"role": "operator"`; a `chat` key can only read
+a role, the dashboard needs `"role": "operator"`: `/metrics` is not a `chat` route, so a `chat`
+key gets `403` there and the dashboard cannot refresh
 ([roles](docs/security-baseline.md#roles)).
 
 `--base-url`/`ORCHESTRATOR_BASE_URL` and `--api-key`/`ORCHESTRATOR_API_KEY` are interchangeable

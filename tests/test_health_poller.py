@@ -1,6 +1,8 @@
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
@@ -138,3 +140,60 @@ def test_poller_stops_after_lifespan_shutdown():
     time.sleep(0.1)
 
     assert backend.probe_count == count_at_shutdown  # no more ticks after the context exits
+
+
+class HeldRoundBackend:
+    """Counts health checks; the check numbered `held_call` waits until `release` is set,
+    so a test can hold the poller inside a round and see who else probes."""
+
+    backend_id = "held"
+
+    def __init__(self, held_call: int, first_round_healthy: bool = True):
+        self.held_call = held_call
+        self.first_round_healthy = first_round_healthy
+        self.probe_count = 0
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def check_health(self):
+        self.probe_count += 1
+        if self.probe_count == self.held_call:
+            self.held.set()
+            await self.release.wait()
+        if self.probe_count == 1 and not self.first_round_healthy:
+            return BackendHealth(healthy=False, detail="down")
+        return BackendHealth(healthy=True, detail="ok")
+
+
+async def _ready_while_poller_runs(backend):
+    app = _app_for(backend, HealthMonitor(), health_poll_interval=0.01)
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(backend.held.wait(), timeout=5)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await asyncio.wait_for(client.get("/health/ready"), timeout=5)
+        backend.release.set()
+    return response
+
+
+async def test_readiness_answers_from_the_pollers_last_round_without_probing():
+    # docs/adr/0032: /health/ready answers from the poller's latest round, calling no backend.
+    # The poller finished round 1 (unhealthy) and is held inside round 2.
+    backend = HeldRoundBackend(held_call=2, first_round_healthy=False)
+
+    response = await _ready_while_poller_runs(backend)
+
+    assert backend.probe_count == 2
+    assert response.status_code == 503
+    assert response.json()["backends"] == [{"id": "held", "healthy": False, "detail": "down"}]
+
+
+async def test_readiness_probes_itself_until_the_poller_finishes_a_round():
+    # The poller is held inside its first round, so there is no result to answer from yet.
+    backend = HeldRoundBackend(held_call=1)
+
+    response = await _ready_while_poller_runs(backend)
+
+    assert backend.probe_count == 2
+    assert response.status_code == 200

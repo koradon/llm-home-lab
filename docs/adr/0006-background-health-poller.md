@@ -2,7 +2,9 @@
 
 ## Status
 
-accepted
+accepted. Its on-demand `/health/ready` round is superseded by
+[ADR 0032](0032-guard-metrics-and-serve-readiness-from-the-poller.md) while the poller runs:
+readiness then answers from the poller's latest round. The poller itself stands.
 
 ## Context and Problem Statement
 

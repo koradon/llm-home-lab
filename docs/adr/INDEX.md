@@ -7,7 +7,7 @@
 | `0003-lmstudio-backend-always-streams-internally.md` | LM Studio backend always streams internally; raise default timeouts | accepted |
 | `0004-persist-node-registry-no-auto-deregistration.md` | Persist the node registry; stop auto-deregistering unreachable hosts | accepted |
 | `0005-lms-cli-for-external-node-load-visibility.md` | Use the `lms` CLI as an optional external-load prober | accepted |
-| `0006-background-health-poller.md` | Background health poller, independent of any client | accepted |
+| `0006-background-health-poller.md` | Background health poller, independent of any client | superseded in part by 0032 |
 | `0007-llamaserver-backend-shape.md` | Prefer a new backend's native capabilities over replicating another backend's workarounds | accepted |
 | `0008-dedicated-capacity-summary-endpoint.md` | Expose a dedicated `GET /v1/capacity` endpoint instead of client-side aggregation | accepted |
 | `0009-per-node-throughput-and-token-metrics-design.md` | Cumulative per-host counters, healthy-only inclusion, backend-call latency, and Nodes-table placement for per-node metrics | accepted |
@@ -33,3 +33,4 @@
 | [0029-send-a-lost-chat-once-more-to-another-node-first.md](0029-send-a-lost-chat-once-more-to-another-node-first.md) | Send a lost chat once more, to another node first | accepted |
 | [0030-lend-a-client-node-with-its-engine-stopped.md](0030-lend-a-client-node-with-its-engine-stopped.md) | Lend a client node with its engine stopped | accepted |
 | [0031-chat-and-operator-roles-for-api-keys.md](0031-chat-and-operator-roles-for-api-keys.md) | Chat and operator roles for API keys | accepted |
+| [0032-guard-metrics-and-serve-readiness-from-the-poller.md](0032-guard-metrics-and-serve-readiness-from-the-poller.md) | Guard /metrics with a key and serve readiness from the health poller | accepted |

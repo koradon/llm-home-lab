@@ -94,12 +94,16 @@ persists data for.
 - `SchedulingQueue` gains a `depth() -> int` accessor (total entries queued across every tier and
   session) — today nothing outside the queue can read its size, which the queue-depth SLI needs.
 - New endpoint `GET /metrics`: returns `MetricsRegistry.render_prometheus(...)`, `text/plain;
-  version=0.0.4`. Exempt from auth like `/health/live`/`/health/ready` (a scrape target, not a
-  client-data endpoint) — added to `AUTH_EXEMPT_PATHS`.
+  version=0.0.4`. Authenticated: it takes a client key whose prefixes cover `/metrics`, or the
+  separate scrape token `ORCHESTRATOR_METRICS_TOKEN`, because its series name every node and
+  model ([ADR-0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md); it was
+  first exempt from auth like `/health/live`/`/health/ready`).
 - `AlertEvaluator.evaluate` runs after each completed shared health sweep, both in the
-  background poller ([ADR-0006](../adr/0006-background-health-poller.md)) and in on-demand
-  `/health/ready` calls. `GET /v1/alerts` and `GET /metrics` only read current state; neither
-  triggers evaluation. With the poller disabled, alert transitions require readiness calls.
+  background poller ([ADR-0006](../adr/0006-background-health-poller.md)) and in `/health/ready`
+  calls that probe on demand (only while the poller has no complete round to answer from,
+  [ADR-0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)). `GET /v1/alerts`
+  and `GET /metrics` only read current state; neither triggers evaluation. With the poller
+  disabled, alert transitions require readiness calls.
 - New endpoint `GET /v1/alerts`: JSON diagnostic listing of currently-firing alerts (mirrors the
   `/v1/nodes` diagnostic style) — `{"alerts": [{"rule": ..., "severity": ..., "state": "firing",
   "value": ..., "threshold": ..., "runbook_url": ...}, ...]}`. Authenticated like `/v1/nodes`
@@ -170,14 +174,13 @@ Keep scenarios in a sibling Gherkin file:
   `AlertEvaluator` both follow.
 - Module: [`api/app.py`](../../src/llm_home_lab/api/app.py) — `log_requests` middleware
   (`record_request` hooks in here), `chat_completions` (`record_failover_outcome`/
-  `record_token_usage` hook in here), `AUTH_EXEMPT_PATHS` (`/metrics` joins `/health/live`/
-  `/health/ready`).
+  `record_token_usage` hook in here), `enforce_auth` (`/metrics` needs a key or the scrape
+  token).
 - Module: [`scheduling/queue.py`](../../src/llm_home_lab/scheduling/queue.py) — gains `depth()`.
 - Spec: [multi-node-registry-and-scheduler](20260717-multi-node-registry-and-scheduler.md) —
   `HostRegistry`/`SchedulingQueue` this spec reads saturation and queue depth from.
 - Spec: [security-and-governance-baseline](20260717-security-and-governance-baseline.md) —
-  `AUTH_EXEMPT_PATHS` convention `/metrics` follows; `/v1/alerts` stays authenticated like
-  `/v1/nodes`.
+  key scoping `/metrics` and `/v1/alerts` both follow, plus the `/metrics` scrape token.
 - Plan: (to be written) `docs/plans/20260719-monitoring-slos-and-alerting.md`
 - Issue: [#12](https://github.com/koradon/llm-home-lab/issues/12) — Add monitoring, SLOs, and
   alerting (milestone M4)

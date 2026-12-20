@@ -20,6 +20,17 @@ Feature: Health endpoints and telemetry baseline
     Then the response has HTTP status 503
     And the response body lists the backend as unhealthy with a detail message
 
+  Scenario: Readiness answers from the background poller's latest round
+    Given the background health poller has finished a round
+    When a client calls GET /health/ready
+    Then the response reports that round's per-backend health
+    And no backend health check is called for the request
+
+  Scenario: Readiness probes on demand until the poller has a round
+    Given the background health poller has not finished a round
+    When a client calls GET /health/ready
+    Then the backend health checks are called for the request
+
   Scenario: Every request produces one structured log line
     When a client calls any endpoint
     Then exactly one structured log line is emitted for that request

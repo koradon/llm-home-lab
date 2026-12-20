@@ -7,11 +7,12 @@ is the practical how-to for operators and contributors.
 ## Authentication
 
 Every HTTP request except `GET /health/live` and `GET /health/ready` must carry
-`Authorization: Bearer <key>`. The orchestrator loads clients and their keys once at startup from
-a JSON file (`ApiKeyStore.from_file`, `src/llm_home_lab/security/key_store.py`), whose path comes
-from the `ORCHESTRATOR_API_KEYS_FILE` env var (default `./config/api_keys.json`). If that file
-doesn't exist, the orchestrator starts anyway with zero configured clients — every non-exempt
-request is `401` until you create the file.
+`Authorization: Bearer <key>`, `GET /metrics` included (see [Metrics scraping](#metrics-scraping)).
+The orchestrator loads clients and their keys once at startup from a JSON file
+(`ApiKeyStore.from_file`, `src/llm_home_lab/security/key_store.py`), whose path comes from the
+`ORCHESTRATOR_API_KEYS_FILE` env var (default `./config/api_keys.json`). If that file doesn't
+exist, the orchestrator starts anyway with zero configured clients — every non-exempt request is
+`401` until you create the file.
 
 **This file is never picked up without a restart.** Editing it (by hand or via the rotation
 script below) has no effect until the orchestrator process restarts, exactly like every other
@@ -98,6 +99,27 @@ The role checks the method and the path, not the request body: a chat key may st
 Give each agent or app its own `chat` client entry, so the audit log names who sent a request and
 one key can be rotated without touching the others. `llm-home-lab-client` nodes announce
 themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`), not with a key file entry.
+
+## Metrics scraping
+
+`GET /metrics` lists every registered node and model with its load and failure counts, so it is
+not exempt. With auth on it admits either of:
+
+- a client key whose `allowed_path_prefixes` include `/metrics` and whose role allows it: an
+  `operator` key, or an entry without a role. `/metrics` is not a `chat` route, so a `chat` key
+  gets `403` `role_not_allowed`. The terminal dashboard's `operator` key with `["/"]` covers it;
+  an entry without a role needs `["/v1/nodes", "/metrics"]`;
+- the scrape token from the `ORCHESTRATOR_METRICS_TOKEN` env var, sent as
+  `Authorization: Bearer <token>`. It opens `GET /metrics` only; on any other path it is an
+  unrecognized token (`401`). Audit lines for it carry `client_id=metrics-scraper`.
+
+No token, or one that matches neither, is `401`; a key not scoped to `/metrics` is `403`
+`path_not_allowed`. A Prometheus scrape job sets the token with
+`authorization: {credentials_file: ...}`. Like the keys file, the token is read once at startup.
+With `ORCHESTRATOR_AUTH_ENABLED=false`, `/metrics` is open like every other path.
+
+`GET /health/ready` stays exempt. While the background health poller runs it answers from the
+poller's latest round and calls no node, so readiness checks add no traffic to the nodes.
 
 ## Disabling auth (local testing only)
 
