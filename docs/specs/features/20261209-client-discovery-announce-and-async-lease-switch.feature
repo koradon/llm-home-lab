@@ -13,6 +13,20 @@ Feature: Client-backed node discovery, announce, and async lease switch
     And GET /v1/nodes reports discovery "client", 8 max_concurrent_requests, and memory_pressure "critical"
     And chat completions still route to the node without blocking on memory_pressure
 
+  Scenario: An announce leaves a node an operator registered as static unchanged
+    Given a gateway configured with a shared node bearer token
+    And a llamaserver node "mini-1" registered by an operator with discovery "static"
+    When a node posts a valid contract v1 announce for node_id "mini-1" with another base_url
+    Then the gateway responds 409 with code node_not_client_discovered
+    And GET /v1/nodes and SQLite still show "mini-1" as a static llamaserver node at its old base_url
+    And the audit log has one blocked line with reason not_client_discovered for "mini-1"
+
+  Scenario: An announce with a missing or wrong bearer token is refused and audited
+    Given a gateway configured with a shared node bearer token
+    When a node posts an announce without a token, or with a wrong one
+    Then the gateway responds 403 with code invalid_bearer
+    And the audit log has one blocked line with reason missing_token or invalid_token
+
   Scenario: Offline client node stays persisted with catalog_stale true
     Given an announced client-backed node becomes unreachable
     When the health poller runs

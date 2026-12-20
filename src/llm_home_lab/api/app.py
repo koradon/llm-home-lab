@@ -6,16 +6,32 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    create_model,
+    field_validator,
+)
 from starlette.types import Receive
 
 from llm_home_lab.api.lease_runtime import (
@@ -156,7 +172,7 @@ _BRACKETED_NETLOC_RE = re.compile(r"\[[0-9A-Fa-f:]+\](?::[0-9]+)?\Z")
 
 
 def _validate_node_address_url(value: str) -> str:
-    """Validate a typed node address as a plain http(s) endpoint URL.
+    """Validate a node's ``base_url`` or typed address as a plain http(s) endpoint URL.
 
     The registry stores addresses verbatim and returns them to every reader of
     ``GET /v1/nodes``, so userinfo, query strings, and fragments are rejected
@@ -258,6 +274,11 @@ class NodeRegistrationRequest(BaseModel):
     addresses: list[AddressPayload] | None = None
     enabled: bool = True
 
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        return _validate_node_address_url(value)
+
 
 class NodeLeaseCreateRequest(BaseModel):
     holder: str
@@ -287,6 +308,49 @@ class NodeUpdateRequest(BaseModel):
     discovery: DiscoveryMode | None = None
     addresses: list[AddressPayload] | None = None
     enabled: bool | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_node_address_url(value)
+
+
+def _refuse_backend_type(value: str) -> str:
+    raise ValueError("this gateway has no backend types")
+
+
+def _node_request_models(
+    backend_types: Collection[str],
+) -> tuple[type[NodeRegistrationRequest], type[NodeUpdateRequest]]:
+    """The node register and update bodies, with ``backend_type`` limited to ``backend_types``.
+
+    The backend types are the app's backend factory names, known only when the app is built,
+    so the ``Literal`` is built here. A node stored with any other type has no backend.
+    """
+    names = tuple(sorted(backend_types))
+    # pydantic cannot build a Literal of no values, so an app without factories refuses every
+    # backend_type through a validator instead.
+    backend_type: Any = (
+        Literal[names] if names else Annotated[str, AfterValidator(_refuse_backend_type)]
+    )
+    registration = create_model(
+        "NodeRegistrationRequest",
+        __base__=NodeRegistrationRequest,
+        backend_type=(backend_type, ...),
+    )
+    update = create_model(
+        "NodeUpdateRequest",
+        __base__=NodeUpdateRequest,
+        backend_type=(backend_type | None, None),
+    )
+    return registration, update
+
+
+if TYPE_CHECKING:
+    # create_app builds the real body models per app, which mypy cannot follow; it checks the
+    # endpoints against these base models, which differ only in accepting any backend_type.
+    NodeRegistrationBody = NodeRegistrationRequest
+    NodeUpdateBody = NodeUpdateRequest
 
 
 _NODE_CAPABILITY_FIELDS = {
@@ -525,6 +589,8 @@ def create_app(
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
+    if not TYPE_CHECKING:
+        NodeRegistrationBody, NodeUpdateBody = _node_request_models(backend_factories.keys())
 
     external_load_probe = external_load_probe or ExternalLoadProbe()
     completion_log = completion_log or CompletionLog()
@@ -2070,7 +2136,9 @@ def create_app(
                     "allowed",
                     "ok",
                 )
+                request.state.audit_client_id = "node-client"
                 return await call_next(request)
+            identity = None
             if key_store is not None and token is not None:
                 identity = key_store.authenticate(token, datetime.now(UTC))
                 if identity is not None and key_store.is_authorized(identity, path):
@@ -2082,7 +2150,22 @@ def create_app(
                         "allowed",
                         "ok",
                     )
+                    request.state.audit_client_id = identity.client_id
                     return await call_next(request)
+            if token is None:
+                reason = "missing_token"
+            elif identity is None:
+                reason = "invalid_token"
+            else:
+                reason = "path_not_allowed"
+            audit_logger.info(
+                "client_id=%s method=%s path=%s outcome=%s reason=%s",
+                identity.client_id if identity is not None else "unknown",
+                request.method,
+                path,
+                "blocked",
+                reason,
+            )
             return _error_response(
                 403,
                 "missing or invalid bearer token",
@@ -2224,7 +2307,7 @@ def create_app(
         return _error_response(404, str(exc), "invalid_request_error", "lease_not_found")
 
     @app.post("/v1/nodes/register")
-    async def register_node(payload: NodeRegistrationRequest) -> dict[str, str]:
+    async def register_node(payload: NodeRegistrationBody) -> dict[str, str]:
         registry.register(
             payload.host_id,
             HostCapabilities(
@@ -2250,13 +2333,35 @@ def create_app(
             router_models_available.discard(payload.host_id)
         return {"status": "registered"}
 
-    @app.post("/v1/nodes/announce", status_code=202)
-    async def announce_node(payload: NodeAnnounceRequest) -> dict[str, str]:
+    @app.post("/v1/nodes/announce", status_code=202, response_model=None)
+    async def announce_node(
+        payload: NodeAnnounceRequest, request: Request
+    ) -> dict[str, str] | JSONResponse:
         now = datetime.now(UTC)
         try:
             existing = registry.get(payload.node_id)
         except HostNotRegisteredError:
             existing = None
+        if existing is not None and existing.capabilities.discovery != "client":
+            # A node the operator registered keeps its backend and address until the operator
+            # changes them; an announce may only create or refresh a client-discovered node.
+            audit_logger.info(
+                "client_id=%s method=%s path=%s outcome=%s reason=%s node_id=%r",
+                getattr(request.state, "audit_client_id", "unknown"),
+                request.method,
+                request.url.path,
+                "blocked",
+                "not_client_discovered",
+                payload.node_id,
+            )
+            return _error_response(
+                409,
+                f"node {payload.node_id!r} is registered with discovery "
+                f'"{existing.capabilities.discovery}"; only a node with discovery "client" '
+                "accepts an announce",
+                "invalid_request_error",
+                "node_not_client_discovered",
+            )
 
         operator_addresses = (
             _addresses_from(existing.capabilities.addresses, "operator")
@@ -2298,7 +2403,7 @@ def create_app(
         }
 
     @app.patch("/v1/nodes/{host_id:path}")
-    async def update_node(host_id: str, payload: NodeUpdateRequest) -> dict[str, str]:
+    async def update_node(host_id: str, payload: NodeUpdateBody) -> dict[str, str]:
         existing = registry.get(host_id)
         fields = payload.model_dump(exclude_unset=True)
         if fields.get("enabled") is None:
