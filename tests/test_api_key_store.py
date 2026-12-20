@@ -1,4 +1,6 @@
 import json
+import logging
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -151,9 +153,10 @@ def test_from_file_parses_an_expires_at_timestamp(tmp_path):
     assert store.authenticate("sk-old", at=T0) is None
 
 
-def _keys_file_with(tmp_path, client: dict[str, object]):
+def _keys_file_with(tmp_path, client: dict[str, object], mode: int = 0o600):
     keys_file = tmp_path / "api_keys.json"
     keys_file.write_text(json.dumps({"clients": [client]}))
+    os.chmod(keys_file, mode)
     return str(keys_file)
 
 
@@ -208,3 +211,101 @@ def test_from_file_refuses_an_unknown_role_instead_of_ignoring_it(tmp_path):
 
     with pytest.raises(ValueError, match="opencode-agent.*'chats'"):
         ApiKeyStore.from_file(keys_file)
+
+
+# Issue #171: a key file entry may hold the SHA-256 digest of a key instead of the key itself.
+# SK_AGENT_SHA256 is the SHA-256 digest of "sk-agent".
+SK_AGENT_SHA256 = "0fd65265be1c298f8f0654d255a872d16466c7fc25a5ec90720e8ff2d0dc747d"
+KEY_STORE_LOGGER = "llm_home_lab.security.key_store"
+
+
+def _digest_client(key_entry: dict[str, object]) -> dict[str, object]:
+    return {
+        "client_id": "opencode-agent",
+        "role": "chat",
+        "allowed_path_prefixes": ["/v1/"],
+        "keys": [key_entry],
+    }
+
+
+def test_from_file_authenticates_a_key_against_its_sha256_entry_without_a_warning(tmp_path, caplog):
+    keys_file = _keys_file_with(
+        tmp_path, _digest_client({"key_sha256": SK_AGENT_SHA256, "expires_at": None})
+    )
+    with caplog.at_level(logging.WARNING, logger=KEY_STORE_LOGGER):
+        store = ApiKeyStore.from_file(keys_file)
+
+    identity = store.authenticate("sk-agent", at=T0)
+
+    assert identity is not None and identity.client_id == "opencode-agent"
+    assert caplog.records == []
+
+
+def test_from_file_refuses_the_digest_itself_and_other_keys_for_a_sha256_entry(tmp_path):
+    keys_file = _keys_file_with(
+        tmp_path, _digest_client({"key_sha256": SK_AGENT_SHA256, "expires_at": None})
+    )
+    store = ApiKeyStore.from_file(keys_file)
+
+    digest_as_key = store.authenticate(SK_AGENT_SHA256, at=T0)
+    other_key = store.authenticate("sk-agent-2", at=T0)
+
+    assert digest_as_key is None
+    assert other_key is None
+
+
+def test_from_file_accepts_a_plain_key_and_warns_naming_its_client_but_not_the_key(
+    tmp_path, caplog
+):
+    keys_file = _keys_file_with(
+        tmp_path, _digest_client({"key": "sk-plain-secret", "expires_at": None})
+    )
+
+    with caplog.at_level(logging.WARNING, logger=KEY_STORE_LOGGER):
+        store = ApiKeyStore.from_file(keys_file)
+
+    assert store.authenticate("sk-plain-secret", at=T0) is not None
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert "'opencode-agent'" in caplog.text
+    assert "sk-plain-secret" not in caplog.text
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604], ids=["group-readable", "others-readable"])
+def test_from_file_warns_when_the_key_file_is_readable_by_group_or_others(tmp_path, caplog, mode):
+    keys_file = _keys_file_with(
+        tmp_path, _digest_client({"key_sha256": SK_AGENT_SHA256, "expires_at": None}), mode=mode
+    )
+
+    with caplog.at_level(logging.WARNING, logger=KEY_STORE_LOGGER):
+        ApiKeyStore.from_file(keys_file)
+
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert keys_file in caplog.text
+    assert f"{mode:04o}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "key_entry",
+    [
+        {"key_sha256": "sk-agent", "expires_at": None},
+        {"key_sha256": SK_AGENT_SHA256[:-2], "expires_at": None},
+        {"key_sha256": 10**63, "expires_at": None},
+        {"key": "sk-agent", "key_sha256": SK_AGENT_SHA256, "expires_at": None},
+        {"key": None, "key_sha256": SK_AGENT_SHA256, "expires_at": None},
+    ],
+    ids=[
+        "plain-key-in-key_sha256",
+        "truncated-digest",
+        "unquoted-number-in-key_sha256",
+        "both-key-and-key_sha256",
+        "null-key-beside-key_sha256",
+    ],
+)
+def test_from_file_refuses_an_entry_that_is_not_one_key_or_one_sha256_digest(tmp_path, key_entry):
+    keys_file = _keys_file_with(tmp_path, _digest_client(key_entry))
+
+    with pytest.raises(ValueError, match="opencode-agent") as error:
+        ApiKeyStore.from_file(keys_file)
+
+    quoted = [value for value in key_entry.values() if value is not None]
+    assert all(str(value) not in str(error.value) for value in quoted)

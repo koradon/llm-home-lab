@@ -55,6 +55,34 @@ Feature: Security and governance baseline
     When the key file is loaded
     Then loading fails with an error naming the client and the role
 
+  Scenario: A key whose SHA-256 digest is in the key file authenticates
+    Given a key file entry whose key_sha256 is the SHA-256 digest of a key
+    When that key is presented
+    Then it resolves to that entry's client identity
+    And presenting the digest itself is rejected as an unrecognized token
+
+  Scenario: A plain key entry keeps working and is warned about at startup
+    Given a key file entry with a plain key
+    When the key file is loaded
+    Then a warning names that entry's client and not the key
+    And presenting that key resolves to that entry's client identity
+
+  Scenario: A key file readable by group or others is warned about at startup
+    Given a key file whose mode gives its group or other users access
+    When the key file is loaded
+    Then a warning names the file and its mode
+
+  Scenario: A key entry that is not one key or one SHA-256 digest stops the key file from loading
+    Given a key file entry with both key and key_sha256, or a key_sha256 that is not 64 hex characters
+    When the key file is loaded
+    Then loading fails with an error naming the client and quoting neither value
+
+  Scenario: Rotation stores the new key as a digest in an owner-only file
+    Given a key file readable by group or others
+    When a client's key is rotated
+    Then the new key is stored only as its SHA-256 digest
+    And the rewritten key file has mode 0600 and no temporary file remains
+
   Scenario: Health probes bypass authentication
     Given no Authorization header is presented
     When a request is made to /health/live or /health/ready

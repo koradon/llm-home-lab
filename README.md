@@ -30,14 +30,22 @@ The orchestrator requires a Bearer token on every request except the health endp
     {
       "client_id": "my-agent",
       "allowed_path_prefixes": ["/v1/chat/completions"],
-      "keys": [{"key": "sk-dev-changeme", "expires_at": null}]
+      "keys": [{"key_sha256": "<64 hex characters>", "expires_at": null}]
     }
   ]
 }
 ```
 
-Pick your own key value (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`).
-See [docs/security-baseline.md](docs/security-baseline.md) for the full format, how to add more
+Make a key and its SHA-256 digest:
+
+```bash
+python -c "import hashlib, secrets; k = secrets.token_urlsafe(32); print(k); print(hashlib.sha256(k.encode()).hexdigest())"
+```
+
+The first line is the key your client sends as `Authorization: Bearer <key>`; put the second in
+`key_sha256`. A plain `"key": "<key>"` entry also works, but the orchestrator warns about it at
+startup, and it warns as well when the file is readable by other users (`chmod 600` it). See
+[docs/security-baseline.md](docs/security-baseline.md) for the full format, how to add more
 clients, and how to rotate a key later. `uv run llm-home-lab` and Docker check these keys by
 default; `just start` turns auth off unless you start it with `ORCHESTRATOR_AUTH_ENABLED=true`.
 
@@ -115,7 +123,7 @@ the gateway reads it by adding this to the `llm-home-lab` service in `docker-com
 
 ```bash
 curl http://localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer sk-dev-changeme" \
+  -H "Authorization: Bearer <key>" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "any-model-name",
@@ -680,9 +688,11 @@ hard ceiling, in a colour that is not the online or offline colour. A reserved n
 also offline keeps both colours. See
 [node-lease-states.svg](docs/specs/assets/node-lease-states.svg).
 
+Set `ORCHESTRATOR_API_KEY` to the dashboard's key, then:
+
 ```bash
 uv sync
-uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key sk-dev-changeme
+uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY"
 ```
 
 Add a client entry to `config/api_keys.json` scoped to what the dashboard reads. It needs
@@ -693,7 +703,7 @@ the dashboard shows an unauthorized banner instead of refreshing.
 {
   "client_id": "tui-dashboard",
   "allowed_path_prefixes": ["/v1/nodes", "/metrics"],
-  "keys": [{"key": "sk-dev-changeme", "expires_at": null}]
+  "keys": [{"key_sha256": "<SHA-256 of the dashboard's key>", "expires_at": null}]
 }
 ```
 
@@ -717,11 +727,12 @@ and timeouts, see the [TUI behavior reference](docs/specs/20260719-tui-operator-
 
 `scripts/demo_workload.py` generates a burst of concurrent chat completion requests against the
 orchestrator, for exercising and observing routing across multiple registered nodes — pair it
-with the TUI dashboard (above) in another terminal to watch live request distribution:
+with the TUI dashboard (above) in another terminal to watch live request distribution. Set
+`ORCHESTRATOR_API_KEY` to a key that may send chat completions, then:
 
 ```bash
 uv run python scripts/demo_workload.py \
-  --base-url http://localhost:8080 --api-key sk-dev-changeme \
+  --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY" \
   --model google/gemma-4-e4b --concurrency 8 --count 40
 ```
 
