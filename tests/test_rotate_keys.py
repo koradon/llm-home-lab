@@ -151,16 +151,19 @@ def test_main_keeps_the_client_role_in_the_rotated_file(tmp_path, capsys):
     assert json.loads(keys_file.read_text())["clients"][0]["role"] == "chat"
 
 
-def test_main_leaves_the_rotated_key_file_readable_by_its_owner_only(tmp_path, capsys):
-    # Issue #171: the rewritten key file is 0600 even when the old one was readable by others,
-    # and the temporary file it was written through does not stay behind.
+def test_main_replaces_the_key_file_with_one_readable_by_its_owner_only(tmp_path, capsys):
+    # Issue #171: rotation moves a new 0600 file over the old one instead of rewriting the old
+    # one in place, even when the old file was readable by others, and the temporary file it
+    # was written through does not stay behind.
     keys_file = tmp_path / "api_keys.json"
     save_clients(str(keys_file), [_client("chat-client")])
     os.chmod(keys_file, 0o644)
+    old_file = os.stat(keys_file)
 
     exit_code = main(["chat-client", "--keys-file", str(keys_file)])
 
     assert exit_code == 0
+    assert not os.path.samestat(old_file, os.stat(keys_file))
     assert stat.S_IMODE(os.stat(keys_file).st_mode) == 0o600
     assert os.listdir(tmp_path) == ["api_keys.json"]
 

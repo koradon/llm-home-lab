@@ -32,8 +32,8 @@ class ApiKeyStore:
 
     @classmethod
     def from_file(cls, path: str) -> "ApiKeyStore":
-        _warn_if_open_to_others(path)
         with open(path) as f:
+            _warn_if_open_to_others(path, os.fstat(f.fileno()).st_mode)
             data = json.load(f)
         clients = [client_config_from_dict(client) for client in data["clients"]]
         _warn_about_plain_keys(path, clients)
@@ -62,12 +62,12 @@ class ApiKeyStore:
         return Authorization.ALLOWED
 
 
-def _warn_if_open_to_others(path: str) -> None:
-    mode = stat.S_IMODE(os.stat(path).st_mode)
+def _warn_if_open_to_others(path: str, st_mode: int) -> None:
+    mode = stat.S_IMODE(st_mode)
     if mode & 0o077:
         logger.warning(
-            "API key file %s has mode %04o, which lets its group or other users open it; "
-            "restrict it to its owner with chmod 600",
+            "API key file %s has mode %04o, which gives its group or other users permissions "
+            "on it; restrict it to its owner with chmod 600",
             path,
             mode,
         )

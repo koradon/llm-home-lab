@@ -684,9 +684,11 @@ hard ceiling, in a colour that is not the online or offline colour. A reserved n
 also offline keeps both colours. See
 [node-lease-states.svg](docs/specs/assets/node-lease-states.svg).
 
+Set `ORCHESTRATOR_API_KEY` to the dashboard's key, then:
+
 ```bash
 uv sync
-uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key <key>
+uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY"
 ```
 
 Add a client entry to `config/api_keys.json` scoped to what the dashboard reads. It needs
@@ -721,11 +723,12 @@ and timeouts, see the [TUI behavior reference](docs/specs/20260719-tui-operator-
 
 `scripts/demo_workload.py` generates a burst of concurrent chat completion requests against the
 orchestrator, for exercising and observing routing across multiple registered nodes — pair it
-with the TUI dashboard (above) in another terminal to watch live request distribution:
+with the TUI dashboard (above) in another terminal to watch live request distribution. Set
+`ORCHESTRATOR_API_KEY` to a key that may send chat completions, then:
 
 ```bash
 uv run python scripts/demo_workload.py \
-  --base-url http://localhost:8080 --api-key <key> \
+  --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY" \
   --model google/gemma-4-e4b --concurrency 8 --count 40
 ```
 

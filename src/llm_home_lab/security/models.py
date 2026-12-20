@@ -7,6 +7,8 @@ from typing import Any
 from llm_home_lab.security.roles import ClientRole, parse_role
 
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+_ONE_OF_KEY_OR_DIGEST = "a key entry needs exactly one of 'key' or 'key_sha256'"
+_NOT_A_SHA256_DIGEST = "'key_sha256' must be a SHA-256 digest in 64 hex characters"
 
 
 def key_digest(key: str) -> bytes:
@@ -29,10 +31,10 @@ class ApiKey:
             self.digest = key_digest(self.key)
         elif self.key is None and self.key_sha256 is not None:
             if not _SHA256_HEX.fullmatch(self.key_sha256):
-                raise ValueError("'key_sha256' must be a SHA-256 digest in 64 hex characters")
+                raise ValueError(_NOT_A_SHA256_DIGEST)
             self.digest = bytes.fromhex(self.key_sha256)
         else:
-            raise ValueError("a key entry needs exactly one of 'key' or 'key_sha256'")
+            raise ValueError(_ONE_OF_KEY_OR_DIGEST)
 
     @classmethod
     def hashed(cls, key: str, expires_at: datetime | None) -> "ApiKey":
@@ -63,13 +65,19 @@ def api_key_to_dict(api_key: ApiKey) -> dict[str, object]:
 
 
 def api_key_from_dict(data: dict[str, Any]) -> ApiKey:
+    # Checked on the raw entry: a null second field still means the entry names both, and an
+    # unquoted number would otherwise turn into digest text.
+    if "key" in data and "key_sha256" in data:
+        raise ValueError(_ONE_OF_KEY_OR_DIGEST)
     key = data.get("key")
     key_sha256 = data.get("key_sha256")
+    if key_sha256 is not None and not isinstance(key_sha256, str):
+        raise ValueError(_NOT_A_SHA256_DIGEST)
     expires_at = data.get("expires_at")
     return ApiKey(
         key=None if key is None else str(key),
         expires_at=datetime.fromisoformat(str(expires_at)) if expires_at else None,
-        key_sha256=None if key_sha256 is None else str(key_sha256),
+        key_sha256=key_sha256,
     )
 
 

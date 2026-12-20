@@ -289,9 +289,17 @@ def test_from_file_warns_when_the_key_file_is_readable_by_group_or_others(tmp_pa
     [
         {"key_sha256": "sk-agent", "expires_at": None},
         {"key_sha256": SK_AGENT_SHA256[:-2], "expires_at": None},
+        {"key_sha256": 10**63, "expires_at": None},
         {"key": "sk-agent", "key_sha256": SK_AGENT_SHA256, "expires_at": None},
+        {"key": None, "key_sha256": SK_AGENT_SHA256, "expires_at": None},
     ],
-    ids=["plain-key-in-key_sha256", "truncated-digest", "both-key-and-key_sha256"],
+    ids=[
+        "plain-key-in-key_sha256",
+        "truncated-digest",
+        "unquoted-number-in-key_sha256",
+        "both-key-and-key_sha256",
+        "null-key-beside-key_sha256",
+    ],
 )
 def test_from_file_refuses_an_entry_that_is_not_one_key_or_one_sha256_digest(tmp_path, key_entry):
     keys_file = _keys_file_with(tmp_path, _digest_client(key_entry))
@@ -299,4 +307,5 @@ def test_from_file_refuses_an_entry_that_is_not_one_key_or_one_sha256_digest(tmp
     with pytest.raises(ValueError, match="opencode-agent") as error:
         ApiKeyStore.from_file(keys_file)
 
-    assert "sk-agent" not in str(error.value)
+    quoted = [value for value in key_entry.values() if value is not None]
+    assert all(str(value) not in str(error.value) for value in quoted)

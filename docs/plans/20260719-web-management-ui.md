@@ -28,11 +28,12 @@ Concrete decisions for this plan (resolving the spec's deferred questions):
 - **Poll interval / retention defaults**: `WEBUI_POLL_INTERVAL_S=15`, `WEBUI_RETENTION_HOURS=24` —
   proposed in the spec, fixed here as the shipped defaults, both overridable via env var (matching
   this codebase's fixed-with-override convention).
-- **Auth model**: static Bearer keys via a new `config/webui_keys.json`, structurally identical to
-  `config/api_keys.json` (`clients: [{client_id, keys: [{key, expires_at}]}]`) but a distinct file
-  and a distinct `WebUiKeyStore` class — no `allowed_path_prefixes` needed (the web UI has no path
-  segmentation to enforce, unlike the orchestrator's multi-client model), just a bearer-token
-  presence/expiry check.
+- **Auth model**: static Bearer keys via a new `config/webui_keys.json`, in the plain-key form of
+  `config/api_keys.json` (`clients: [{client_id, keys: [{key, expires_at}]}]`; the gateway's
+  file also accepts `key_sha256` entries and a `role`, which this sketch does not cover) but a
+  distinct file and a distinct `WebUiKeyStore` class — no `allowed_path_prefixes` needed (the
+  web UI has no path segmentation to enforce, unlike the orchestrator's multi-client model),
+  just a bearer-token presence/expiry check.
 - **Sample schema**: a single `samples` table (`ts INTEGER, metric_name TEXT, host_id TEXT NULL,
   value REAL`), one row per metric per poll — simplest schema that supports
   `GET /api/series?metric=...&since=...` with a plain `WHERE metric_name = ? AND ts >= ?` query;

@@ -42,7 +42,8 @@ Edit (or create) the keys file:
 ```
 
 - Each key entry holds either `key_sha256`, the SHA-256 digest of the key as 64 hex characters,
-  or `key`, the key itself. Prefer `key_sha256`: the file then never holds a usable key. An entry
+  or `key`, the key itself. Prefer `key_sha256`: a digest is not a key, so presenting it gets
+  `401`, and for a randomly generated key (as below) it does not reveal the key. An entry
   with a plain `key` still works, but the orchestrator logs a warning at startup naming every
   client that still has one (never the key). An entry with both fields, neither, or a
   `key_sha256` that is not 64 hex characters stops the orchestrator at startup with an error
@@ -246,7 +247,8 @@ config) — nothing audit-specific to set up beyond that.
 - Never commit `config/api_keys.json` (or wherever `ORCHESTRATOR_API_KEYS_FILE` points) — it's in
   `.gitignore`. If you think a key leaked into git history, rotate it immediately and scrub the
   history.
-- Store keys as `key_sha256` digests, so a copy of the keys file grants no access. Filesystem
+- Store keys as `key_sha256` digests of randomly generated keys: a digest is not itself a key
+  the orchestrator accepts, but a guessable key can be recovered from its digest. Filesystem
   permissions on the file are still your responsibility: restrict it to the user the
   orchestrator runs as (`chmod 600`). The orchestrator warns at startup when it is not, and the
   rotation script always leaves it that way.

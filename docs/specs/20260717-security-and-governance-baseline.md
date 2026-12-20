@@ -29,8 +29,8 @@ Related), not by a different auth scheme.
   reported it, so that tool-state history is traceable to a caller, not anonymous.
 - As an operator, I want to rotate a client's key without an access gap, so that redistributing a
   new key doesn't require perfectly synchronized timing with a restart.
-- As an operator, I want the key file to hold digests of the keys rather than the keys, so that a
-  copy of the file does not let anyone call the orchestrator.
+- As an operator, I want the key file to hold digests of the keys rather than the keys, so that
+  what the file holds is not itself a key the orchestrator accepts.
 - As a contributor, I want a single baseline document describing how auth/authorization/secrets
   work here, so that I don't have to reverse-engineer the convention from code.
 
