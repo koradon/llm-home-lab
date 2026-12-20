@@ -148,7 +148,9 @@ curl -X POST http://localhost:8080/v1/nodes/register \
   }'
 ```
 
-The orchestrator then routes and load-balances across every registered, healthy host. See
+The orchestrator then routes and load-balances across every registered, healthy host.
+`base_url` must be a plain `http(s)` URL: a body with userinfo, a query string or a fragment in
+it is refused with `400` and nothing is stored. See
 `GET /v1/nodes` to list registered hosts, `POST /v1/nodes/{host_id}/heartbeat` to keep one alive,
 and `DELETE /v1/nodes/{host_id}` to remove one.
 
@@ -163,8 +165,12 @@ off completely: a disabled node receives no traffic, probes included. See the
 [registry spec](docs/specs/20260717-multi-node-registry-and-scheduler.md#typed-node-addresses)
 and [ADR 0027](docs/adr/0027-one-route-decision-per-node.md).
 
-**Backend types**: `backend_type` is `"lmstudio"` or `"llamaserver"` (for a llama.cpp
-`llama-server` host, standard default port `8080`). Both implement the same routing, health,
+**Backend types**: `backend_type` is `"lmstudio"`, `"llamaserver"` (for a llama.cpp
+`llama-server` host, standard default port `8080`) or `"client"` (a node run by
+`llm-home-lab-client`); register and `PATCH` refuse any other value with `400`. A node run by
+`llm-home-lab-client` usually adds itself with `POST /v1/nodes/announce`, which updates only nodes
+whose `discovery` is `"client"`: an announce for a node registered with `discovery: "static"`
+gets `409` and leaves that node unchanged. All three implement the same routing, health,
 capacity, and auth contract — see
 [docs/specs/20260804-llamaserver-backend-adapter.md](docs/specs/20260804-llamaserver-backend-adapter.md)
 for what differs under the hood. There's no env var to auto-register a default `llamaserver` host

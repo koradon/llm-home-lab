@@ -80,6 +80,12 @@ Every authentication/authorization decision on a non-exempt path is logged via a
 client_id=<id-or-"unknown"> method=<METHOD> path=<path> outcome=<allowed|blocked> reason=<ok|missing_token|invalid_token|path_not_allowed>
 ```
 
+`POST /v1/nodes/announce` follows the same line format with its own checks: a missing or wrong
+node token is `outcome=blocked` with `reason=missing_token` or `invalid_token`, and an announce
+for a node registered with a `discovery` other than `"client"` is refused with `409` and logged as
+`outcome=blocked reason=not_client_discovered node_id=<quoted id>`, after the `allowed` line for
+its token.
+
 `ToolStateManager.record_terminal_invocation`/`record_filesystem_invocation` calls also log one
 `llm_home_lab.audit` line each (`client_id`, `session_id`, `tool_id`, `action=recorded`) — the
 caller-supplied `client_id` is a required argument on both methods; there is no "unknown" case

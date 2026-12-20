@@ -2,6 +2,7 @@ import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
@@ -85,6 +86,55 @@ def test_registering_a_host_makes_it_appear_in_the_node_list():
     assert response.status_code == 200
     nodes = client.get("/v1/nodes").json()["nodes"]
     assert [n["host_id"] for n in nodes] == ["host-a"]
+
+
+def test_registering_a_backend_type_the_gateway_has_no_factory_for_is_rejected():
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    payload = {**_register_payload(), "backend_type": "ollama"}
+
+    response = client.post("/v1/nodes/register", json=payload)
+
+    assert response.status_code == 400
+    assert "backend_type" in response.json()["error"]["message"]
+    assert client.get("/v1/nodes").json()["nodes"] == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://operator:synthetic-password@localhost:1234",
+        "http://operator@localhost:1234",
+        "http://localhost:1234/v1?api_key=synthetic-key",
+        "ftp://localhost:1234",
+    ],
+)
+def test_registering_a_base_url_that_is_not_a_plain_http_endpoint_is_rejected(base_url):
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    payload = {**_register_payload(), "base_url": base_url}
+
+    response = client.post("/v1/nodes/register", json=payload)
+
+    assert response.status_code == 400
+    assert "base_url" in response.json()["error"]["message"]
+    assert client.get("/v1/nodes").json()["nodes"] == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"backend_type": "ollama"},
+        {"base_url": "http://operator:synthetic-password@localhost:1234"},
+    ],
+)
+def test_patching_a_host_to_an_unknown_backend_type_or_a_credentialed_url_changes_nothing(change):
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    client.post("/v1/nodes/register", json=_register_payload())
+
+    response = client.patch("/v1/nodes/host-a", json=change)
+
+    assert response.status_code == 400
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert (node["backend_type"], node["base_url"]) == ("fake", "http://localhost:1234")
 
 
 def test_registering_a_host_with_allowed_models_threads_them_into_node_metadata():

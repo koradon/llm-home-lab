@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from llm_home_lab.api.app import create_app
@@ -562,6 +564,109 @@ def test_announce_requires_valid_bearer_and_validates_contract_v1(tmp_path: Path
     assert bad_url.status_code == 400
     assert accepted.status_code == 202
     assert accepted.json()["node_id"] == "mini-1"
+
+
+_STATIC_NODE_URL = "http://mini-1.example:8080"
+_ANNOUNCED_NODE_URL = "http://mini-1.example:8081"
+
+
+def _gateway_with_a_static_llamaserver_node(tmp_path: Path) -> tuple[TestClient, HostRegistry]:
+    client, registry = _make_gateway(
+        tmp_path, {_ANNOUNCED_NODE_URL: FakeNodeClientServer(node_id="mini-1")}
+    )
+    registered = client.post(
+        "/v1/nodes/register",
+        json={
+            "host_id": "mini-1",
+            "backend_type": "llamaserver",
+            "context_window": 32768,
+            "base_url": _STATIC_NODE_URL,
+            "max_concurrent_requests": 4,
+        },
+    )
+    assert registered.status_code == 200
+    return client, registry
+
+
+def _announce_mini_1(client: TestClient, headers: dict[str, str]) -> httpx.Response:
+    return client.post(
+        "/v1/nodes/announce",
+        json={
+            "contract_version": "1",
+            "node_id": "mini-1",
+            "base_url": _ANNOUNCED_NODE_URL,
+            "catalog_revision": "rev-0001",
+            "reason": "startup",
+        },
+        headers=headers,
+    )
+
+
+def test_announce_for_an_operator_registered_static_node_is_refused_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    client, _ = _gateway_with_a_static_llamaserver_node(tmp_path)
+
+    response = _announce_mini_1(client, {"Authorization": f"Bearer {NODE_TOKEN}"})
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "node_not_client_discovered"
+    node = client.get("/v1/nodes").json()["nodes"][0]
+    assert (node["backend_type"], node["base_url"], node["discovery"]) == (
+        "llamaserver",
+        _STATIC_NODE_URL,
+        "static",
+    )
+    stored = HostRegistry(str(tmp_path / "registry.db")).get("mini-1").capabilities
+    assert (stored.backend_type, stored.base_url, stored.discovery) == (
+        "llamaserver",
+        _STATIC_NODE_URL,
+        "static",
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_status", "expected_audit_line"),
+    [
+        (
+            {},
+            403,
+            "client_id=unknown method=POST path=/v1/nodes/announce "
+            "outcome=blocked reason=missing_token",
+        ),
+        (
+            {"Authorization": "Bearer wrong-token"},
+            403,
+            "client_id=unknown method=POST path=/v1/nodes/announce "
+            "outcome=blocked reason=invalid_token",
+        ),
+        (
+            {"Authorization": f"Bearer {NODE_TOKEN}"},
+            409,
+            "client_id=node-client method=POST path=/v1/nodes/announce "
+            "outcome=blocked reason=not_client_discovered node_id='mini-1'",
+        ),
+    ],
+)
+def test_a_refused_announce_writes_one_blocked_audit_line_naming_why(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    headers: dict[str, str],
+    expected_status: int,
+    expected_audit_line: str,
+) -> None:
+    client, _ = _gateway_with_a_static_llamaserver_node(tmp_path)
+
+    with caplog.at_level(logging.INFO, logger="llm_home_lab.audit"):
+        response = _announce_mini_1(client, headers)
+
+    assert response.status_code == expected_status
+    blocked = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "llm_home_lab.audit" and "outcome=blocked" in record.getMessage()
+    ]
+    assert blocked == [expected_audit_line]
 
 
 def test_announce_persists_offline_node_exposes_all_slots_and_keeps_memory_pressure_passive(

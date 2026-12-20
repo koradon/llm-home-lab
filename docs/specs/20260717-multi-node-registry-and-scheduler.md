@@ -123,6 +123,18 @@ for.
 - `POST /v1/nodes/register` accepts an optional `allowed_models` field in its payload, threaded
   straight into `HostCapabilities`.
 
+## Registration field checks
+
+- `backend_type` on `POST /v1/nodes/register` and `PATCH /v1/nodes/{host_id}` must name one of
+  the gateway's backend factories (`lmstudio`, `llamaserver` and `client` in the default app); the
+  request body schema lists them as an enum. Any other value is refused with `400` before
+  anything is stored, because a node of that type has no backend to route to.
+- `base_url` on both endpoints follows the [typed address](#typed-node-addresses) URL rule: a
+  plain `http(s)://` endpoint with no userinfo, query string or fragment. It is stored verbatim
+  and returned by `GET /v1/nodes` like the addresses.
+- Rows already in SQLite are loaded as they are; the checks apply to new register and `PATCH`
+  bodies only.
+
 ## Typed node addresses
 
 A node can carry an optional list of typed addresses (`HostCapabilities.addresses`) so one `host_id`

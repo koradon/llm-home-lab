@@ -11,6 +11,15 @@ Feature: Multi-node registry and scheduler
     Then that host appears in the registry's queryable host list
     And that host is included in scheduling candidates for the next request
 
+  Scenario: A registration with a backend type the gateway cannot build is refused
+    Given the gateway has backend factories for lmstudio, llamaserver and client
+    When a host registers with backend_type "ollama"
+    Then the gateway responds 400 and the host is not stored
+
+  Scenario: A registration whose base_url carries credentials is refused
+    When a host registers with a base_url holding userinfo, a query string or a fragment
+    Then the gateway responds 400 and the host is not stored
+
   Scenario: Re-registering an existing host updates metadata without resetting in-flight count
     Given a host is registered and currently has requests in flight
     When that host registers again with updated capacity
