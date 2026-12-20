@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.security.roles import ClientRole
 from llm_home_lab.security.rotate_keys import (
     ClientNotFoundError,
     load_clients,
@@ -104,3 +105,20 @@ def test_main_exits_non_zero_for_an_unknown_client(tmp_path, capsys):
 
     assert exit_code == 1
     assert "does-not-exist" in capsys.readouterr().err
+
+
+def test_main_keeps_the_client_role_in_the_rotated_file(tmp_path, capsys):
+    # Issue #163: rotating a key must not drop the role and widen what the client reaches.
+    keys_file = tmp_path / "api_keys.json"
+    chat_client = ClientConfig(
+        client_id="opencode-agent",
+        allowed_path_prefixes=["/v1/"],
+        keys=[ApiKey(key="sk-old", expires_at=None)],
+        role=ClientRole.CHAT,
+    )
+    save_clients(str(keys_file), [chat_client])
+
+    exit_code = main(["opencode-agent", "--keys-file", str(keys_file)])
+
+    assert exit_code == 0
+    assert json.loads(keys_file.read_text())["clients"][0]["role"] == "chat"

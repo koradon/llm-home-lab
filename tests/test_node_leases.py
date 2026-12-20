@@ -26,6 +26,7 @@ from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
 from llm_home_lab.scheduling.queue import SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
 from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.security.roles import ClientRole
 
 AUTH_HEADERS = {"Authorization": "Bearer test-key"}
 T0 = datetime(2026, 10, 25, 10, 0, tzinfo=UTC)
@@ -302,6 +303,45 @@ def test_reservation_routing_and_force_release_stay_on_the_orchestrator():
     after = client.post("/v1/chat/completions", json=_chat("gemma"))
     assert after.status_code == 200
     assert after.headers["X-Backend-Id"] == "host-a"
+
+
+def test_a_chat_role_key_reserves_uses_and_releases_a_node_like_llm_home_lab_run():
+    # Issue #163: the chat role keeps what a model-using agent needs, including a node lease.
+    key_store = ApiKeyStore(
+        [
+            ClientConfig(
+                client_id="test-client",
+                allowed_path_prefixes=["/"],
+                keys=[ApiKey(key="test-key", expires_at=None)],
+            ),
+            ClientConfig(
+                client_id="opencode-agent",
+                allowed_path_prefixes=["/v1/"],
+                keys=[ApiKey(key="sk-agent", expires_at=None)],
+                role=ClientRole.CHAT,
+            ),
+        ]
+    )
+    client = TestClient(_app(key_store=key_store), headers=AUTH_HEADERS)
+    _register(client, "host-a", allowed_models=["gemma"])
+    _register(client, "host-b", allowed_models=["gemma"])
+    agent = TestClient(client.app, headers={"Authorization": "Bearer sk-agent"})
+
+    created = agent.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
+    token = created.json()["token"]
+    capacity = agent.get(f"/lease/{token}/v1/capacity", params={"model": "gemma"})
+    pinned = agent.post(f"/lease/{token}/v1/chat/completions", json=_chat("gemma"))
+    beat = agent.post("/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: token})
+    nodes = agent.get("/v1/nodes")
+    released = agent.delete("/v1/node-leases", headers={LEASE_HEADER_NAME: token})
+
+    assert created.status_code == 201
+    assert capacity.status_code == 200
+    assert pinned.status_code == 200
+    assert pinned.headers["X-Backend-Id"] == "host-a"
+    assert beat.status_code == 200
+    assert nodes.status_code == 200
+    assert released.status_code == 200
 
 
 def test_an_in_flight_request_finishes_after_its_node_is_reserved():

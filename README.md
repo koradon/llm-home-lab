@@ -521,7 +521,9 @@ force-release, are in
 [the node test lease spec](docs/specs/20261025-node-test-lease.md).
 
 An API key used both to reserve and to call `/v1/chat/completions` needs a path prefix that
-covers `/v1/node-leases` and `/v1/chat/completions` (a prefix of `/v1/` does).
+covers `/v1/node-leases` and `/v1/chat/completions` (a prefix of `/v1/` does). Give such a key
+`"role": "chat"` so it cannot register or remove nodes or force-release a lease
+([roles](docs/security-baseline.md#roles)).
 
 ### Borrowing a whole node for a measurement
 
@@ -644,9 +646,10 @@ Add a client entry to `config/api_keys.json` scoped to what the dashboard reads:
 }
 ```
 
-Path-prefix authorization doesn't distinguish HTTP methods, so the same `/v1/nodes` scope above
-already permits the dashboard's register/edit/deregister requests — there's no separate write
-scope to add.
+An entry without a `role` is authorized by path prefix alone, for every HTTP method, so the same
+`/v1/nodes` scope above already permits the dashboard's register/edit/deregister requests. With
+a role, the dashboard needs `"role": "operator"`; a `chat` key can only read
+([roles](docs/security-baseline.md#roles)).
 
 `--base-url`/`ORCHESTRATOR_BASE_URL` and `--api-key`/`ORCHESTRATOR_API_KEY` are interchangeable
 (flag or env var); `--interval` controls the poll frequency in seconds (default `2`). The Node

@@ -20,6 +20,9 @@ Related), not by a different auth scheme.
 - As an operator, I want a client's key scoped to the endpoints it actually needs (e.g. a chat
   client can't register nodes), so that a leaked key's blast radius is limited to what that
   client was meant to do.
+- As an operator, I want to mark an agent's key as a chat key once, instead of listing safe
+  prefixes, so that a key covering `/v1/` for chat and node leases still cannot change the
+  fleet.
 - As an operator, I want every blocked request logged with whatever identity it presented (or
   "unknown" if none), so that I can see attempted unauthorized access without reproducing it.
 - As an operator, I want a `ToolStateManager` invocation's audit entry to show which client
@@ -37,14 +40,23 @@ Related), not by a different auth scheme.
   a restart to take effect, exactly like every other config value in this codebase
   (`LMSTUDIO_BASE_URL`, etc.).
 - File schema: a list of clients, each with a `client_id`, one or more `keys` (each an opaque
-  string plus an optional `expires_at` timestamp), and `allowed_path_prefixes` (a list of path
-  prefixes this client's requests may reach).
+  string plus an optional `expires_at` timestamp), `allowed_path_prefixes` (a list of path
+  prefixes this client's requests may reach), and an optional `role` (`"chat"` or
+  `"operator"`). An entry without `role` keeps prefix-only authorization. Any other `role` value
+  makes loading the file fail with a `ValueError` naming the client.
+- The `chat` role allows exactly the (method, path) pairs in `CHAT_ROUTES`
+  (`security/roles.py`): `POST /v1/chat/completions`, `GET /v1/capacity`, `GET /v1/nodes`,
+  `GET /v1/alerts`, `GET /v1/activity`, `POST /v1/node-leases`,
+  `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`, `GET /v1/lease/runtime` and
+  `POST /v1/lease/input-tokens`. The `operator` role allows every route.
 - `ApiKeyStore.authenticate(bearer_token, at) -> ClientIdentity | None` — resolves a presented
-  token to the `ClientIdentity` (`client_id`, `allowed_path_prefixes`) owning it, or `None` if no
+  token to the `ClientIdentity` (`client_id`, `allowed_path_prefixes`, `role`) owning it, or `None` if no
   non-expired key matches. `at` is caller-supplied (no internal wall-clock read), matching
   `HealthMonitor`'s determinism convention, so expiry behavior is deterministic in tests.
-- `ApiKeyStore.is_authorized(identity, path) -> bool` — `True` if `path` starts with any of the
-  identity's `allowed_path_prefixes`.
+- `ApiKeyStore.authorize(identity, method, path) -> Authorization` — `PATH_NOT_ALLOWED` if
+  `path` starts with none of the identity's `allowed_path_prefixes`, else `ROLE_NOT_ALLOWED` if
+  the identity has a role that does not allow `(method, path)`, else `ALLOWED`. Each value's
+  string is the audit `reason`: `path_not_allowed`, `role_not_allowed`, `ok`.
 - `create_app` gains an `auth_enabled: bool = True` parameter and a `key_store: ApiKeyStore | None
   = None` parameter — auth is on by default (not silently permissive), but can be explicitly
   turned off (e.g. `ORCHESTRATOR_AUTH_ENABLED=false`) for fast local testing or deployments that
@@ -54,12 +66,15 @@ Related), not by a different auth scheme.
 - Every request except `/health/live` and `/health/ready` (exempt — standard liveness/readiness
   probe convention, and these reveal no client-specific data) is authenticated: missing or
   unrecognized `Authorization: Bearer <token>` → `401`; a recognized token whose identity's
-  `allowed_path_prefixes` doesn't cover the request path → `403`.
+  `allowed_path_prefixes` doesn't cover the request path → `403` `path_not_allowed`; a
+  recognized token within its prefixes whose role does not allow the method and path → `403`
+  `role_not_allowed`.
 - Every authorization decision on a non-exempt path — allowed or blocked — is logged via a
   dedicated `llm_home_lab.audit` logger, `%s`-formatted single-line `key=value` entries mirroring
   `access_logger` (`api/app.py`) and `health_logger` (`health/monitor.py`): `client_id=%s
   method=%s path=%s outcome=%s reason=%s` (`client_id="unknown"` when no valid identity was
-  resolved; `reason` e.g. `"missing_token"`, `"invalid_token"`, `"path_not_allowed"`, `"ok"`).
+  resolved; `reason` e.g. `"missing_token"`, `"invalid_token"`, `"path_not_allowed"`,
+  `"role_not_allowed"`, `"ok"`).
 - `ToolStateManager.record_terminal_invocation` and `record_filesystem_invocation` gain a
   required `client_id: str` parameter (breaking change to their signatures — both are still
   unwired from HTTP per the M2 decision, so this only affects direct Python callers) and each
@@ -79,7 +94,13 @@ key, or matches a key whose `expires_at` has passed as of `at`, is treated the s
 (and logged by `client_id`, not `"unknown"`) but the request is still blocked, distinguishing "who
 are you" failures from "you can't do that" failures in the audit trail.
 
-**A recognized token within its allowed prefixes proceeds normally**: the route handler runs
+**A role narrows what the prefixes allow**: a `chat` key whose prefixes cover `/v1/` is still
+`403` `role_not_allowed` on `POST /v1/nodes/register`, `DELETE /v1/nodes/{host_id}`,
+`POST /v1/node-leases/force-release` and every other route outside `CHAT_ROUTES`, and is audited
+with its `client_id`. The match is exact, so a route added later is operator-only until listed.
+A leased base URL is checked after its `/lease/{token}` prefix is removed.
+
+**A recognized token within its allowed prefixes, and its role if it has one, proceeds normally**: the route handler runs
 exactly as it did before this issue; the only observable difference is one additional audit log
 line with `reason="ok"`.
 
@@ -124,14 +145,17 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
   rotation script's exact CLI shape and the `docs/security-baseline.md` contributor document.
 - Issue: `.plan/milestones/m4-production-hardening/issues/issue-003-security-and-governance-baseline.md`
   (#11)
+- Issue: #163 — chat and operator roles for API keys.
+- ADR: [0031-chat-and-operator-roles-for-api-keys](../adr/0031-chat-and-operator-roles-for-api-keys.md)
 - Acceptance: `docs/specs/features/20260717-security-and-governance-baseline.feature`
 
 ## Open Questions
 
-- Whether `allowed_path_prefixes` ever needs to express more than prefix matching (e.g. method-
-  specific rules, so a client could `GET /v1/nodes` but not `DELETE /v1/nodes/{id}`) is deferred
-  until a concrete need for that finer grain appears — today authorization is path-prefix-only,
-  method-agnostic.
+- Method-specific rules per prefix were not added: the `chat` and `operator` roles cover the
+  need for a client that may `GET /v1/nodes` but not `DELETE /v1/nodes/{id}`. See
+  [ADR 0031](../adr/0031-chat-and-operator-roles-for-api-keys.md).
+- The `chat` role checks method and path only, not the body: a chat key can still reserve a node
+  with `vacate` or `allow_empty_routing`.
 - Whether the key file needs encryption at rest (vs. relying on filesystem permissions) is
   deferred — flagged in the baseline doc as an operator responsibility for now, not solved in
   code.

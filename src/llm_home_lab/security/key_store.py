@@ -1,8 +1,18 @@
 import json
 from collections.abc import Sequence
 from datetime import datetime
+from enum import StrEnum
 
 from llm_home_lab.security.models import ClientConfig, ClientIdentity, client_config_from_dict
+from llm_home_lab.security.roles import role_allows
+
+
+class Authorization(StrEnum):
+    """Outcome of an authorization check; the value is the audit log's `reason`."""
+
+    ALLOWED = "ok"
+    PATH_NOT_ALLOWED = "path_not_allowed"
+    ROLE_NOT_ALLOWED = "role_not_allowed"
 
 
 class ApiKeyStore:
@@ -25,8 +35,13 @@ class ApiKeyStore:
                 return ClientIdentity(
                     client_id=client.client_id,
                     allowed_path_prefixes=client.allowed_path_prefixes,
+                    role=client.role,
                 )
         return None
 
-    def is_authorized(self, identity: ClientIdentity, path: str) -> bool:
-        return any(path.startswith(prefix) for prefix in identity.allowed_path_prefixes)
+    def authorize(self, identity: ClientIdentity, method: str, path: str) -> Authorization:
+        if not any(path.startswith(prefix) for prefix in identity.allowed_path_prefixes):
+            return Authorization.PATH_NOT_ALLOWED
+        if identity.role is not None and not role_allows(identity.role, method, path):
+            return Authorization.ROLE_NOT_ALLOWED
+        return Authorization.ALLOWED

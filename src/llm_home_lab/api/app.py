@@ -122,7 +122,7 @@ from llm_home_lab.registry.route import (
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import NoAvailableBackendError, RoutingCandidate
 from llm_home_lab.scheduling.queue import SchedulingQueue
-from llm_home_lab.security.key_store import ApiKeyStore
+from llm_home_lab.security.key_store import ApiKeyStore, Authorization
 
 access_logger = logging.getLogger("llm_home_lab.access")
 audit_logger = logging.getLogger("llm_home_lab.audit")
@@ -2141,7 +2141,10 @@ def create_app(
             identity = None
             if key_store is not None and token is not None:
                 identity = key_store.authenticate(token, datetime.now(UTC))
-                if identity is not None and key_store.is_authorized(identity, path):
+                if (
+                    identity is not None
+                    and key_store.authorize(identity, request.method, path) is Authorization.ALLOWED
+                ):
                     audit_logger.info(
                         "client_id=%s method=%s path=%s outcome=%s reason=%s",
                         identity.client_id,
@@ -2198,21 +2201,22 @@ def create_app(
                 401, "missing or invalid API key", "invalid_request_error", reason
             )
 
-        if not key_store.is_authorized(identity, path):
+        authorization = key_store.authorize(identity, request.method, path)
+        if authorization is not Authorization.ALLOWED:
             audit_logger.info(
                 "client_id=%s method=%s path=%s outcome=%s reason=%s",
                 identity.client_id,
                 request.method,
                 path,
                 "blocked",
-                "path_not_allowed",
+                authorization.value,
             )
-            return _error_response(
-                403,
-                "client is not authorized for this path",
-                "invalid_request_error",
-                "path_not_allowed",
+            message = (
+                "client is not authorized for this path"
+                if authorization is Authorization.PATH_NOT_ALLOWED
+                else "client role is not authorized for this method and path"
             )
+            return _error_response(403, message, "invalid_request_error", authorization.value)
 
         audit_logger.info(
             "client_id=%s method=%s path=%s outcome=%s reason=%s",
