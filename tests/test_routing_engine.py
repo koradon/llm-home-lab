@@ -422,6 +422,51 @@ def test_a_new_binding_over_the_cap_drops_the_least_recently_used_session(tmp_pa
     assert _stored_sessions(db_path) == {"first": "fast", "third": "fast"}
 
 
+def test_using_a_session_drops_bindings_idle_past_the_ttl(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    ttl = timedelta(hours=1)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(), sticky_db_path=db_path, sticky_session_ttl=ttl, clock=clock
+    )
+    _route(engine, "idle")
+    clock.at = T0 + timedelta(minutes=30)
+    _route(engine, "busy")
+    clock.at = T0 + ttl
+
+    _route(engine, "busy")
+
+    assert _stored_sessions(db_path) == {"busy": "fast"}
+
+
+def test_a_restart_keeps_the_most_recently_used_session_when_a_new_one_goes_over_the_cap(
+    tmp_path,
+):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_max_entries=2,
+        clock=clock,
+    )
+    _route(engine, "first")
+    clock.at = T0 + timedelta(seconds=1)
+    _route(engine, "second")
+    clock.at = T0 + timedelta(seconds=2)
+    _route(engine, "first")
+    restarted = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_max_entries=2,
+        clock=_Clock(T0 + timedelta(seconds=3)),
+    )
+
+    _route(restarted, "third")
+
+    assert _stored_sessions(db_path) == {"first": "fast", "third": "fast"}
+
+
 def test_a_session_in_use_keeps_its_binding_past_the_ttl_and_across_a_restart(tmp_path):
     db_path = str(tmp_path / "sticky.db")
     clock = _Clock(T0)

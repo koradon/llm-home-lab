@@ -1810,7 +1810,7 @@ async def test_stream_chunks_aclose_releases_outstanding_model_trial():
         ChatCompletionRequest(model="broken", messages=[{"role": "user", "content": "hi"}]),
         MetricsRegistry(),
         CompletionLog(),
-        health_monitor,
+        lambda: health_monitor,
         "mini-1",
         router_mode=True,
     )
@@ -2510,7 +2510,9 @@ def test_proactive_probe_releases_trial_when_acquire_slot_raises():
 
     class _DeregisterOnAcquire(HostRegistry):
         def acquire_slot(self, host_id: str) -> None:
+            # Removes the host as the gateway's DELETE route does, health state included.
             self.deregister(host_id)
+            health_monitor.forget(host_id)
             super().acquire_slot(host_id)
 
     class _HealthyListBackend:
@@ -2640,7 +2642,9 @@ def test_proactive_probe_releases_slot_for_registration_acquired():
     class _SwapRegistrationOnAcquire(HostRegistry):
         def acquire_slot(self, host_id: str) -> None:
             host = self.get(host_id)
+            # Removes the host as the gateway's DELETE route does, health state included.
             self.deregister(host_id)
+            health_monitor.forget(host_id)
             self.register(host_id, host.capabilities, host.capacity, at=host.last_seen)
             super().acquire_slot(host_id)
 

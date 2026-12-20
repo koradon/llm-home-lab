@@ -416,9 +416,9 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S` | `5` | Seconds between background health rounds. `GET /health/ready` answers from the latest round |
 | `LLM_HOME_LAB_NODE_TOKEN` | unset | Bearer token the gateway sends to client nodes and accepts on `/v1/nodes/announce`. With it set, the gateway refuses to start with auth disabled on a non-loopback `ORCHESTRATOR_HOST` |
 | `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` | `./data/sticky_sessions.db` | SQLite database persisting sticky session-to-backend assignments across gateway restarts |
-| `ORCHESTRATOR_STICKY_SESSION_TTL_S` | `86400` | A sticky session binding not written for this long (seconds) is forgotten; a session in use rewrites its binding once a tenth of this has passed |
+| `ORCHESTRATOR_STICKY_SESSION_TTL_S` | `86400` | A sticky session binding not used for this long (seconds) is forgotten; each request that uses a binding rewrites it |
 | `ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES` | `10000` | Most sticky session bindings kept, in memory and in the database; the least recently used go first |
-| `ORCHESTRATOR_MAX_REQUEST_BODY_BYTES` | `67108864` | Largest request body accepted (64 MiB); a larger one gets `413` |
+| `ORCHESTRATOR_MAX_REQUEST_BODY_BYTES` | `67108864` | Largest request body accepted (64 MiB; must be at least 1); a larger one gets `413` |
 | `ORCHESTRATOR_MAX_QUEUE_DEPTH` | `256` | Most requests waiting for a free host slot; one more gets `429` with `Retry-After` |
 | `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` | `true` | Send sessionless requests that share a model and system prompt to the same node, so its prefix cache stays warm |
 | `ORCHESTRATOR_PREFIX_AFFINITY_SLACK` | `250` | How much worse (in policy score; milliseconds for the default latency policy) the warm node may score than the best node before affinity is dropped |

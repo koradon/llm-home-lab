@@ -52,6 +52,19 @@ class HeldBackend:
         return BackendHealth(healthy=True, detail="ok")
 
 
+class HeldHealthBackend(HeldBackend):
+    """Answers each health check, as down, only once the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checking = asyncio.Event()
+
+    async def check_health(self):
+        self.checking.set()
+        await self.release.wait()
+        return BackendHealth(healthy=False, detail="down")
+
+
 def _app(
     backend: HeldBackend | None = None,
     *,
@@ -143,29 +156,43 @@ def test_a_chunked_body_without_content_length_is_counted_against_the_limit():
     assert over_limit.json()["error"]["code"] == "request_body_too_large"
 
 
+def test_a_body_longer_than_its_declared_content_length_is_counted_against_the_limit():
+    body = json.dumps(PAYLOAD).encode() + b" "
+    client = TestClient(_app(_released_backend(), max_request_body_bytes=len(body) - 1))
+    understated = {**JSON_HEADERS, "Content-Length": "2"}
+
+    response = client.post("/v1/chat/completions", content=body, headers=understated)
+
+    assert response.status_code == 413
+
+
 async def test_a_chat_that_finds_the_queue_full_gets_429_with_retry_after():
     backend = HeldBackend()
     queue = SchedulingQueue(max_depth=1)
     transport = httpx.ASGITransport(app=_app(backend, scheduling_queue=queue))
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://test", headers=AUTH_HEADERS
-    ) as client:
-        holding = asyncio.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
+    # The timeout ends the test instead of hanging the suite when a chat never reaches the
+    # backend or never finishes; leaving the task group cancels whichever chat is still open.
+    async with (
+        httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=AUTH_HEADERS
+        ) as client,
+        asyncio.timeout(10),
+        asyncio.TaskGroup() as chats,
+    ):
+        holding = chats.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
         await backend.started.wait()
-        waiting = asyncio.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
-        async with asyncio.timeout(5):
-            while queue.depth() < 1:
-                await asyncio.sleep(0.01)
+        waiting = chats.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
+        while queue.depth() < 1:
+            await asyncio.sleep(0.01)
 
         refused = await client.post("/v1/chat/completions", json=PAYLOAD)
 
         backend.release.set()
-        holding_response, waiting_response = await holding, await waiting
 
     assert refused.status_code == 429
     assert int(refused.headers["Retry-After"]) > 0
     assert refused.json()["error"]["code"] == "queue_full"
-    assert (holding_response.status_code, waiting_response.status_code) == (200, 200)
+    assert (holding.result().status_code, waiting.result().status_code) == (200, 200)
 
 
 def test_heartbeats_for_two_node_ids_are_one_metric_series():
@@ -209,3 +236,70 @@ def test_removing_a_node_drops_its_health_state_and_keeps_the_others():
         True,
         ["test-model"],
     )
+
+
+async def test_a_chat_that_ends_after_its_node_is_removed_leaves_no_health_state():
+    backend = HeldBackend()
+    monitor = HealthMonitor()
+    transport = httpx.ASGITransport(app=_app(backend, health_monitor=monitor))
+    async with (
+        httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=AUTH_HEADERS
+        ) as client,
+        asyncio.timeout(10),
+        asyncio.TaskGroup() as chats,
+    ):
+        chats.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
+        await backend.started.wait()
+        await client.delete(f"/v1/nodes/{backend.backend_id}")
+
+        backend.release.set()
+
+    assert (
+        monitor.has_probe_history(backend.backend_id),
+        monitor.tracked_models(backend.backend_id),
+    ) == (False, [])
+
+
+async def test_a_chat_that_ends_after_its_node_registers_again_records_nothing_for_it():
+    backend = HeldBackend()
+    monitor = HealthMonitor()
+    transport = httpx.ASGITransport(app=_app(backend, health_monitor=monitor))
+    async with (
+        httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=AUTH_HEADERS
+        ) as client,
+        asyncio.timeout(10),
+        asyncio.TaskGroup() as chats,
+    ):
+        chats.create_task(client.post("/v1/chat/completions", json=PAYLOAD))
+        await backend.started.wait()
+        await client.delete(f"/v1/nodes/{backend.backend_id}")
+        await client.post("/v1/nodes/register", json=_register_payload(backend.backend_id))
+
+        backend.release.set()
+
+    assert (
+        monitor.has_probe_history(backend.backend_id),
+        monitor.tracked_models(backend.backend_id),
+    ) == (False, [])
+
+
+async def test_a_health_check_that_ends_after_its_node_is_removed_leaves_no_health_state():
+    backend = HeldHealthBackend()
+    monitor = HealthMonitor()
+    transport = httpx.ASGITransport(app=_app(backend, health_monitor=monitor))
+    async with (
+        httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=AUTH_HEADERS
+        ) as client,
+        asyncio.timeout(10),
+        asyncio.TaskGroup() as checks,
+    ):
+        checks.create_task(client.get("/health/ready"))
+        await backend.checking.wait()
+        await client.delete(f"/v1/nodes/{backend.backend_id}")
+
+        backend.release.set()
+
+    assert monitor.has_probe_history(backend.backend_id) is False

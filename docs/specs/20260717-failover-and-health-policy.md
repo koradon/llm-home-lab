@@ -57,7 +57,10 @@ list.
   visible without grepping probe history. The list keeps the newest `max_events` (default
   1,000) transitions; older ones are dropped first.
 - **Removed hosts**: deregistering a host (`DELETE /v1/nodes/{host_id}`) drops its health state
-  and that of its models from `HealthMonitor`; its past events stay in the event list.
+  and that of its models from `HealthMonitor`; its past events stay in the event list. A health
+  check, lease call or chat that started against that registration and finishes later records
+  nothing and releases no model trial, so it can neither bring the state back nor touch the state
+  of the same host registered again.
 
 ## Behavior
 

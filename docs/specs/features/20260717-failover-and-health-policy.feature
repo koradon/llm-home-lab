@@ -63,3 +63,8 @@ Feature: Failover and backend health policy
     When one host is deregistered
     Then the health monitor holds no host or model state for that host
     And the other host keeps its state
+
+  Scenario: A result that arrives after its host was removed is dropped
+    Given a chat or health check is in progress on a host
+    When the host is deregistered, and possibly registered again, before it finishes
+    Then the finished chat or check records no health state for that host

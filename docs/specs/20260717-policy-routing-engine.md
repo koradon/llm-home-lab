@@ -65,18 +65,19 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   (`StickySessionStore` in `src/llm_home_lab/routing/store.py`, analogous to `HostRegistryStore`).
   When configured (default `./data/sticky_sessions.db` via
   `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` in `main.py`), sticky assignments are persisted on first
-  assignment (and rewritten only when the bound node loses a chat that is sent once more, see
-  [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)) and reloaded on gateway restart; omitting `sticky_db_path` keeps the engine purely
-  in-memory.
+  assignment, written again with a new `updated_at` each time a request uses them (and moved
+  to another node when the bound node loses a chat that is sent once more, see
+  [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)), and reloaded on
+  gateway restart; omitting `sticky_db_path` keeps the engine purely in-memory.
 - Sticky bindings are bounded in time and number, in memory and in the SQLite store alike. A
   binding expires once its `updated_at` is `sticky_session_ttl` old
   (`ORCHESTRATOR_STICKY_SESSION_TTL_S`, default 24 hours); an expired binding no longer routes,
-  and the session is scored and bound afresh. A request that uses its binding writes
-  `updated_at` again once a tenth of the TTL has passed since the last write, so a session in
-  use does not expire. At most `sticky_session_max_entries`
-  (`ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES`, default 10,000) bindings are kept; past that the
-  least recently used go first. Expired and surplus bindings are deleted when the engine loads
-  the store and whenever it writes a new binding.
+  and the session is scored and bound afresh. A session in use does not expire, since each use
+  writes `updated_at`, which also makes the stored order of `updated_at` the order of use. At
+  most `sticky_session_max_entries` (`ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES`, default 10,000)
+  bindings are kept; past that the least recently used go first, also after a restart. Expired
+  and surplus bindings are deleted when the engine loads the store and on every write, in the
+  same transaction as that write; memory changes only once the transaction has committed.
 - Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
   with no session identity, `RoutingEngine` hashes the model name plus the concatenated `system`
   message text (SHA-256) and prefers the node that last served that hash, so the node's local

@@ -384,6 +384,13 @@ def test_default_app_refuses_a_body_over_the_configured_limit(monkeypatch):
     assert (at_limit.status_code, over_limit.status_code) == (400, 413)
 
 
+def test_default_app_refuses_a_body_limit_below_one_byte_when_it_is_created(monkeypatch):
+    monkeypatch.setenv("ORCHESTRATOR_MAX_REQUEST_BODY_BYTES", "0")
+
+    with pytest.raises(ValueError, match="max_body_bytes"):
+        create_default_app()
+
+
 def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_path):
     sticky_db = tmp_path / "custom_sticky.db"
     monkeypatch.setenv("ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", str(sticky_db))

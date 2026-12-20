@@ -3,7 +3,6 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import islice
 
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.routing.models import (
@@ -34,9 +33,6 @@ DEFAULT_PREFIX_AFFINITY_MIN_CHARS = 200
 DEFAULT_PREFIX_AFFINITY_MAX_ENTRIES = 1024
 DEFAULT_STICKY_SESSION_TTL = timedelta(hours=24)
 DEFAULT_STICKY_SESSION_MAX_ENTRIES = 10_000
-# A used binding is written back once this share of the TTL has passed since its last write,
-# so an active session never expires and costs at most one write per tenth of the TTL.
-_STICKY_REFRESH_SHARE = 10
 
 
 @dataclass(frozen=True)
@@ -166,37 +162,29 @@ class RoutingEngine:
         store.delete_many(stale)
         self._sticky_bindings = OrderedDict(live[overflow:])
 
-    def _bind_sticky(self, session_id: str, backend_id: str, now: datetime) -> None:
+    def _write_sticky(self, session_id: str, backend_id: str, now: datetime) -> None:
+        """Bind or refresh a session as the most recently used, dropping what that pushes out.
+
+        Every use is written, so the store's updated_at order is the use order an engine
+        restores when it loads, and that order also runs oldest to newest updated_at: expired
+        and over-cap bindings are all at the least recently used end. The row and the drops
+        go in one transaction, and memory changes only once it has committed.
+        """
+        dropping: list[str] = []
+        remaining = len(self._sticky_bindings) + (session_id not in self._sticky_bindings)
+        for other_id, binding in self._sticky_bindings.items():
+            if other_id == session_id:
+                continue
+            if remaining <= self._sticky_max_entries and not self._is_expired(binding, now):
+                break
+            dropping.append(other_id)
+            remaining -= 1
         if self._store is not None:
-            self._store.save(session_id, backend_id, updated_at=now)
+            self._store.save(session_id, backend_id, updated_at=now, dropping=dropping)
+        for other_id in dropping:
+            del self._sticky_bindings[other_id]
         self._sticky_bindings[session_id] = _StickyBinding(backend_id, now)
         self._sticky_bindings.move_to_end(session_id)
-        self._prune_sticky_bindings(now)
-
-    def _touch_sticky(self, session_id: str, binding: _StickyBinding, now: datetime) -> None:
-        if now - binding.updated_at >= self._sticky_ttl / _STICKY_REFRESH_SHARE:
-            if self._store is not None:
-                self._store.save(session_id, binding.backend_id, updated_at=now)
-            self._sticky_bindings[session_id] = _StickyBinding(binding.backend_id, now)
-        self._sticky_bindings.move_to_end(session_id)
-
-    def _prune_sticky_bindings(self, now: datetime) -> None:
-        stale = [
-            session_id
-            for session_id, binding in self._sticky_bindings.items()
-            if self._is_expired(binding, now)
-        ]
-        overflow = len(self._sticky_bindings) - len(stale) - self._sticky_max_entries
-        if overflow > 0:
-            expired = set(stale)
-            least_recent = (key for key in self._sticky_bindings if key not in expired)
-            stale.extend(islice(least_recent, overflow))
-        if not stale:
-            return
-        if self._store is not None:
-            self._store.delete_many(stale)
-        for session_id in stale:
-            del self._sticky_bindings[session_id]
 
     def select_backend(
         self,
@@ -238,18 +226,18 @@ class RoutingEngine:
             and sticky_binding.backend_id in scores
         ):
             winner_backend_id = sticky_binding.backend_id
-            self._touch_sticky(session_id, sticky_binding, now)
+            self._write_sticky(session_id, winner_backend_id, now)
         elif (
             session_id is not None
             and sticky_backend_id is not None
             and sticky_backend_id == rebind_sticky_from
         ):
             winner_backend_id = best_backend_id
-            self._bind_sticky(session_id, winner_backend_id, now)
+            self._write_sticky(session_id, winner_backend_id, now)
         elif session_id is not None and self._sticky_sessions_enabled:
             winner_backend_id = best_backend_id
             if sticky_binding is None:
-                self._bind_sticky(session_id, winner_backend_id, now)
+                self._write_sticky(session_id, winner_backend_id, now)
         else:
             winner_backend_id = best_backend_id
             prefix_key = (
