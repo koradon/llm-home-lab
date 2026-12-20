@@ -60,10 +60,14 @@ Use the machine's LAN address instead of `0.0.0.0` to listen on that interface o
 refuses to start when auth is disabled, `ORCHESTRATOR_HOST` is not a loopback address and
 `LLM_HOME_LAB_NODE_TOKEN` is set; see the
 [start-up check](docs/security-baseline.md#bind-address-and-start-up-check).
+With only the LAN address set, `127.0.0.1` no longer reaches the gateway, even on this machine:
+export `ORCHESTRATOR_BASE_URL=http://<LAN address>:8080` for the dashboard and the other clients,
+and use that address in requests and in OpenCode's `settings.baseURL`.
 The recipe disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported.
 Run `just tui` in another terminal for the dashboard. It defaults to `http://127.0.0.1:8080`
-and uses `ORCHESTRATOR_BASE_URL`; with auth enabled, export a key from step 2 as
-`ORCHESTRATOR_API_KEY`.
+and uses `ORCHESTRATOR_BASE_URL`; with auth enabled, export as `ORCHESTRATOR_API_KEY` a key with
+the [dashboard's permissions](#terminal-dashboard-tui), since the chat-only key from step 2 gets
+`403` on the node list.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
@@ -97,6 +101,15 @@ interface, `"127.0.0.1:8080:8080"` on this machine only. Compose gives the conta
 variables listed under `environment` in `docker-compose.yml`, not your shell's, so add
 `ORCHESTRATOR_AUTH_ENABLED`, `LLM_HOME_LAB_NODE_TOKEN` or `ORCHESTRATOR_PORT` there to change
 them.
+
+The image holds no keys file, so a container without one admits no client and answers `401` to
+every request except the health endpoints. To use the file from step 2, mount it read-only where
+the gateway reads it by adding this to the `llm-home-lab` service in `docker-compose.yml`:
+
+```yaml
+    volumes:
+      - ./config/api_keys.json:/app/config/api_keys.json:ro
+```
 
 ### 4. Send a request
 

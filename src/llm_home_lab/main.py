@@ -256,13 +256,6 @@ def create_default_app() -> FastAPI:
     )
 
 
-def _bind_host() -> str:
-    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
-    # The listener gets the address the start-up check judged: a hosts file can point the
-    # name localhost somewhere else, so it is bound as the loopback address it stands for.
-    return DEFAULT_BIND_HOST if host.lower() == "localhost" else host
-
-
 def _is_loopback_address(host: str) -> bool:
     try:
         return ipaddress.ip_address(host).is_loopback
@@ -272,9 +265,16 @@ def _is_loopback_address(host: str) -> bool:
         return False
 
 
-def _check_start_settings(host: str) -> None:
-    node_token_set = bool(os.environ.get("LLM_HOME_LAB_NODE_TOKEN"))
-    if not _auth_enabled() and not _is_loopback_address(host) and node_token_set:
+def _checked_bind_host() -> str:
+    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
+    if _auth_enabled() or not os.environ.get("LLM_HOME_LAB_NODE_TOKEN"):
+        return host
+    if host.lower() == "localhost":
+        # With auth off and a node token set the listener must stay on loopback, and a hosts
+        # file can point the name localhost somewhere else, so it is bound as 127.0.0.1.
+        # Elsewhere localhost is passed on unchanged, keeping its IPv6 loopback listener.
+        return DEFAULT_BIND_HOST
+    if not _is_loopback_address(host):
         raise SystemExit(
             "Refusing to start: ORCHESTRATOR_AUTH_ENABLED is false, "
             f"ORCHESTRATOR_HOST={host} is not a loopback address, and "
@@ -282,15 +282,15 @@ def _check_start_settings(host: str) -> None:
             "other hosts, or set ORCHESTRATOR_HOST to a loopback address such as "
             f"{DEFAULT_BIND_HOST} to keep the gateway on this machine."
         )
+    return host
 
 
 def run() -> None:
     import uvicorn
 
-    host = _bind_host()
     # Checked before the app is built, so a refused start opens no database and
     # registers no host.
-    _check_start_settings(host)
+    host = _checked_bind_host()
     app = create_default_app()
 
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)

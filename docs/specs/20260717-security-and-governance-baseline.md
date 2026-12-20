@@ -64,11 +64,12 @@ Related), not by a different auth scheme.
   there is no silent "forgot to configure" fallback; disabling auth is only ever the result of an
   explicit, visible choice (`main.py` also logs a warning when it does so).
 - The `llm-home-lab` entry point listens on `127.0.0.1` unless `ORCHESTRATOR_HOST` names another
-  address; `localhost` is bound as `127.0.0.1`. It refuses to start, before opening a database or
-  a socket, when `ORCHESTRATOR_AUTH_ENABLED` is false, `ORCHESTRATOR_HOST` is not a loopback
-  address (`127.0.0.0/8` or `::1`; any other host name counts as non-loopback) and
+  address. It refuses to start, before opening a database or a socket, when
+  `ORCHESTRATOR_AUTH_ENABLED` is false, `ORCHESTRATOR_HOST` is not a loopback address
+  (`127.0.0.0/8`, `::1` or `localhost`; any other host name counts as non-loopback) and
   `LLM_HOME_LAB_NODE_TOKEN` is set. Its error names those three settings and points to enabling
-  auth or a loopback address.
+  auth or a loopback address. With auth disabled and the node token set, `localhost` is bound as
+  `127.0.0.1`; otherwise it reaches the listener unchanged.
 - Every request except `/health/live` and `/health/ready` (exempt — standard liveness/readiness
   probe convention, and these reveal no client-specific data) is authenticated: missing or
   unrecognized `Authorization: Bearer <token>` → `401`; a recognized token whose identity's

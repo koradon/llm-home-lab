@@ -505,6 +505,8 @@ def test_gateway_refuses_to_start_with_auth_off_a_non_loopback_host_and_a_node_t
     [
         ("false", "127.0.0.1", "node-token", "127.0.0.1"),
         ("false", "localhost", "node-token", "127.0.0.1"),
+        ("true", "localhost", "node-token", "localhost"),
+        ("false", "localhost", None, "localhost"),
         ("false", "::1", "node-token", "::1"),
         ("true", "0.0.0.0", "node-token", "0.0.0.0"),
         ("false", "0.0.0.0", None, "0.0.0.0"),
