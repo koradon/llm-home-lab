@@ -37,12 +37,22 @@ A client node's own message to the gateway that creates its registration or refr
 after which the gateway reads the node's capabilities and status.
 _Avoid_: register, which is the operator's act for a static node
 
+**Node state**:
+A client node's own lifecycle state as it reports it: idle, switching, ready, draining,
+releasing, vacant or error. A node that is draining, switching or releasing is in transition.
+_Avoid_: status, which the gateway's node list uses for a node being online or offline
+
 ### Model Placement
 
 **Router model**:
 One model in the catalog of a `llama-server` running in router mode, with its own state on
 that node: loaded, loading, sleeping, unloaded or failed.
 _Avoid_: preset, child model
+
+**Alias**:
+Another name a chat may use for a client node's catalog model, beside the model's id. A name
+that is one model's id finds that model before any model that has it as an alias.
+_Avoid_: alias for a router model's own name, as the lease runtime's model table uses it
 
 **Automatic switch**:
 The gateway moving a client node onto another model on its own, to serve a model no ready

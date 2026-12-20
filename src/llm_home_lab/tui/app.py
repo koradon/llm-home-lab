@@ -27,6 +27,7 @@ from textual.widgets import (
 )
 
 from llm_home_lab.diagnostics.metrics_parser import ParsedMetrics, parse_metrics_text
+from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
 from llm_home_lab.tui.load_history import LoadSample, update_load_history
@@ -164,12 +165,16 @@ def _model_slots_for_host(
 @dataclass(frozen=True)
 class _ModelRow:
     model_id: str
-    state: str | None
+    state: RouterModelStatus | None
     healthy: bool
     in_flight: int
     max_concurrent: int
     recent_failures: int
     throughput: dict[str, object] | None
+
+
+def _model_state(entry: dict[str, object]) -> RouterModelStatus:
+    return RouterModelStatus(str(entry.get("state") or "unknown"))
 
 
 def _node_effective_slots(host: dict[str, object]) -> object:
@@ -179,7 +184,7 @@ def _node_effective_slots(host: dict[str, object]) -> object:
         loaded_healthy = [
             entry
             for entry in entries
-            if str(entry.get("state") or "unknown") == "loaded"
+            if _model_state(entry) == RouterModelStatus.LOADED
             and entry.get("healthy", True) is not False
         ]
         return sum(_model_slots_for_host(host, str(entry["id"]), entry) for entry in loaded_healthy)
@@ -204,11 +209,12 @@ def _node_model_rows(
     if isinstance(models, list):
 
         def _sort_key(entry: dict[str, object]) -> tuple[int, str]:
-            state = str(entry.get("state") or "unknown")
+            state = _model_state(entry)
             healthy = entry.get("healthy", True)
             rank = (
                 3
-                if healthy is False and state not in ("loaded", "loading", "sleeping")
+                if healthy is False
+                and not (state.is_servable or state == RouterModelStatus.LOADING)
                 else _MODEL_STATE_ORDER.get(state, 4)
             )
             return (rank, str(entry["id"]))
@@ -216,7 +222,7 @@ def _node_model_rows(
         visible: list[_ModelRow] = []
         for entry in sorted(entries, key=_sort_key):
             model_id = str(entry["id"])
-            state = str(entry.get("state") or "unknown")
+            state = _model_state(entry)
             healthy = entry.get("healthy", True) is not False
             in_flight = (
                 _int_value(entry.get("in_flight"))
@@ -235,7 +241,9 @@ def _node_model_rows(
             )
             tph = throughput_raw.get("tasks_per_hour") if isinstance(throughput_raw, dict) else None
             has_tph = isinstance(tph, int | float) and tph > 0
-            if state == "unloaded" and not (in_flight or recent_failures or reqs or has_tph):
+            if state == RouterModelStatus.UNLOADED and not (
+                in_flight or recent_failures or reqs or has_tph
+            ):
                 continue
             visible.append(
                 _ModelRow(
@@ -295,7 +303,7 @@ def _chart_model_rows(host: dict[str, object], parsed: ParsedMetrics) -> list[_M
     def active(row: _ModelRow) -> bool:
         traffic = row.throughput.get("tasks_per_hour") if row.throughput else None
         return (
-            row.state in (None, "loaded")
+            row.state in (None, RouterModelStatus.LOADED)
             or row.in_flight > 0
             or (isinstance(traffic, int | float) and traffic > 0)
         )
@@ -383,10 +391,10 @@ def _load_label(host: dict[str, object]) -> Text:
 
 def _model_load_label(row: _ModelRow, host_status: object, *, is_last: bool) -> Text:
     prefix = Text("  └─ " if is_last else "  ├─ ", style="dim")
-    name_style = "bold green" if row.state == "loaded" and row.healthy else ""
+    name_style = "bold green" if row.state == RouterModelStatus.LOADED and row.healthy else ""
     counter_status = (
         "online"
-        if host_status == "online" and row.healthy and row.state in (None, "loaded")
+        if host_status == "online" and row.healthy and row.state in (None, RouterModelStatus.LOADED)
         else "offline"
     )
     if row.max_concurrent > 0:
@@ -426,21 +434,21 @@ def _styled_model_row_status(row: _ModelRow, *, is_last: bool, host_status: obje
     prefix = Text("└─ " if is_last else "├─ ", style="dim")
     if row.state is None:
         name = Text(row.model_id)
-    elif row.state == "failed" or not row.healthy:
-        label = "failed" if row.state == "failed" else f"{row.state}/unhealthy"
+    elif row.state == RouterModelStatus.FAILED or not row.healthy:
+        label = "failed" if row.state == RouterModelStatus.FAILED else f"{row.state}/unhealthy"
         name = Text(f"{row.model_id} ({label})", style="bold red")
-    elif row.state == "loaded":
+    elif row.state == RouterModelStatus.LOADED:
         name = Text(row.model_id, style="bold green")
-    elif row.state == "loading":
+    elif row.state == RouterModelStatus.LOADING:
         name = Text(f"{row.model_id} (loading)", style="bold yellow")
-    elif row.state == "sleeping":
+    elif row.state == RouterModelStatus.SLEEPING:
         name = Text(f"{row.model_id} (sleeping)", style="cyan")
     else:
         name = Text(f"{row.model_id} ({row.state})", style="dim")
 
     counter_status = (
         "online"
-        if host_status == "online" and row.healthy and row.state in (None, "loaded")
+        if host_status == "online" and row.healthy and row.state in (None, RouterModelStatus.LOADED)
         else "offline"
     )
     counter = _styled_load_counter(counter_status, row.in_flight, row.max_concurrent)
@@ -454,13 +462,13 @@ def _format_tasks_per_hour(throughput: object, key: str) -> str:
     return f"{value:.1f}"
 
 
-_MODEL_STATE_ORDER = {
-    "loaded": 0,
-    "loading": 1,
-    "sleeping": 2,
-    "failed": 3,
+_MODEL_STATE_ORDER: dict[str, int] = {
+    RouterModelStatus.LOADED: 0,
+    RouterModelStatus.LOADING: 1,
+    RouterModelStatus.SLEEPING: 2,
+    RouterModelStatus.FAILED: 3,
     "unknown": 4,
-    "unloaded": 5,
+    RouterModelStatus.UNLOADED: 5,
 }
 
 

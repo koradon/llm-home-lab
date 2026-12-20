@@ -31,12 +31,12 @@ from llm_home_lab.backends.llamaserver import (
     RouterAttestation,
 )
 from llm_home_lab.chat.models import ChatCompletionRequest
+from llm_home_lab.fleet.node_state import NodeState
+from llm_home_lab.placement.model_ref import ModelRef, position_of
 
 logger = logging.getLogger(__name__)
 
 CONTRACT_VERSION = "1"
-# Node state while a vacate holder keeps its engine stopped (POST /v1/node/vacate).
-STATE_VACANT = "vacant"
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -95,8 +95,9 @@ class ClientModelEntry:
     estimated_ram_gb: float
     ram_measured: bool
 
-    def matches(self, name: str) -> bool:
-        return self.id == name or name in self.aliases
+    @property
+    def ref(self) -> ModelRef:
+        return ModelRef(self.id, self.aliases)
 
 
 @dataclass(frozen=True)
@@ -119,13 +120,8 @@ class ClientCapabilitiesSnapshot:
     models: tuple[ClientModelEntry, ...]
 
     def find_model(self, name: str) -> ClientModelEntry | None:
-        for entry in self.models:
-            if entry.id == name:
-                return entry
-        for entry in self.models:
-            if name in entry.aliases:
-                return entry
-        return None
+        index = position_of([entry.ref for entry in self.models], name)
+        return None if index is None else self.models[index]
 
     def find_engine_model(self, engine: str, model_id: str) -> ClientModelEntry | None:
         for entry in self.models:
@@ -147,7 +143,7 @@ class ClientTransition:
 class ClientStatusSnapshot:
     contract_version: str
     catalog_revision: str
-    state: str
+    state: NodeState
     ready: bool
     active_engine: str | None
     active_model: str | None
@@ -160,6 +156,10 @@ class ClientStatusSnapshot:
     holder: str | None
     holder_expires_at: str | None
     transition: ClientTransition | None
+
+    def __post_init__(self) -> None:
+        # Callers may pass the wire text; the field always holds the enum so its predicates work.
+        object.__setattr__(self, "state", NodeState(self.state))
 
 
 class NodeClientBackend:
@@ -763,7 +763,7 @@ def parse_status(payload: object) -> ClientStatusSnapshot | None:
         return ClientStatusSnapshot(
             contract_version=CONTRACT_VERSION,
             catalog_revision=str(payload["catalog_revision"]),
-            state=str(payload["state"]),
+            state=NodeState(str(payload["state"])),
             ready=bool(payload["ready"]),
             active_engine=active_engine if isinstance(active_engine, str) else None,
             active_model=active_model if isinstance(active_model, str) else None,
