@@ -263,7 +263,7 @@ class LlamaCPPServerBackend:
         # unlike LM Studio there's no JIT-loading guard to enforce here — /v1/models always
         # reports that one model as loaded.
         try:
-            response = await self._client.get("/v1/models")
+            response = await self._client.get("/v1/models", timeout=self.health_timeout)
         except httpx.TimeoutException as exc:
             raise BackendTimeoutError("model inventory timed out") from exc
         except httpx.TransportError:
