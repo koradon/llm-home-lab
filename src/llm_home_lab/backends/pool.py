@@ -6,9 +6,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iter
 from contextlib import contextmanager
 from dataclasses import replace
 
-from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import BackendChunk, BackendHealth, BackendResponse, ChatBackend
 from llm_home_lab.backends.http_stream import closing_chunks
+from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.registry.models import HostCapabilities
 
 logger = logging.getLogger(__name__)

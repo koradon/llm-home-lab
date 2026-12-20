@@ -3,9 +3,9 @@ import json
 from functools import cache
 from pathlib import Path
 
-from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.client import SplashAttestation
 from llm_home_lab.backends.llamaserver import MODEL_PIN_FIELDS, RouterAttestation
+from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.leases.models import LeaseSettings
 from llm_home_lab.registry.models import HostInfo
 

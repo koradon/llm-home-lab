@@ -401,7 +401,7 @@ async def test_disconnect_removes_queue_wait_without_acquiring_another_slot(lab)
 async def test_never_started_stream_releases_once(lab, close_via_send_error):
     from fastapi import Request, Response
 
-    from llm_home_lab.api.models import ChatCompletionRequest
+    from llm_home_lab.chat.models import ChatCompletionRequest
 
     # The handler reads the first backend chunk before it returns, so the backend must answer.
     instance = await lab(mode="stream")

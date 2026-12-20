@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.health.models import FailoverEvent
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.routing.engine import RoutingEngine

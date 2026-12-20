@@ -10,7 +10,6 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
     BackendConnectTimeoutError,
     BackendError,
@@ -21,6 +20,7 @@ from llm_home_lab.backends.base import (
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.backends.lmstudio import LMStudioBackend
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 
 URL = "http://192.168.1.20:8081"
 

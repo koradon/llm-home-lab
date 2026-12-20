@@ -14,6 +14,7 @@ This repository uses a docs-as-code layout bootstrapped by [adrlane](https://git
 | `docs/llm/` | Agent-facing documentation contract and templates |
 | `docs/security-baseline.md` | Auth/authorization/secrets-management reference for contributors |
 | `docs/runbooks/` | Operational procedures and alert-response guides |
+| `CONTEXT.md` (repository root) | Glossary of the domain words the specs and decision records use |
 
 ## How this documentation grows
 

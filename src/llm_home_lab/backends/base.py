@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from llm_home_lab.api.models import ChatCompletionRequest
+from llm_home_lab.chat.models import ChatCompletionRequest
 
 
 class BackendError(Exception):

@@ -4,7 +4,7 @@ Source: LLHL-11 (Qwen4 cache routing) - spreading identical system prompts over 
 node's local prefix cache; the facts service sends thousands of such sessionless calls.
 """
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message, TextPart, TextPartsMessage
+from llm_home_lab.chat.models import ChatCompletionRequest, Message, TextPart, TextPartsMessage
 from llm_home_lab.routing.engine import RoutingEngine, prefix_affinity_key
 from llm_home_lab.routing.models import PolicyRule, RoutingCandidate, RoutingPolicy
 

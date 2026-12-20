@@ -47,7 +47,6 @@ from llm_home_lab.api.lease_runtime import (
     splash_runtime_body,
 )
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware, SlotStream, SlotStreamingResponse
-from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.api.silence_check import (
     NodeChatBook,
     SilenceCheck,
@@ -81,6 +80,7 @@ from llm_home_lab.backends.http_stream import closing_chunks, collect_completion
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.backends.route_fallback import RouteFallbackBackend
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (

@@ -11,7 +11,6 @@ from typing import Any
 
 import httpx
 
-from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
@@ -31,6 +30,7 @@ from llm_home_lab.backends.llamaserver import (
     ModelNotResidentError,
     RouterAttestation,
 )
+from llm_home_lab.chat.models import ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
 

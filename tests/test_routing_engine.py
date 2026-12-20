@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import (
     NoAvailableBackendError,

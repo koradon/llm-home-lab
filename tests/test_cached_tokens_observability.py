@@ -10,10 +10,10 @@ from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
 from llm_home_lab.api.app import create_app
-from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import BackendChunk, BackendResponse, extract_cached_tokens
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry

@@ -7,7 +7,6 @@ from typing import Any
 
 import httpx
 
-from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
@@ -21,6 +20,7 @@ from llm_home_lab.backends.base import (
     RouterModelState,
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
+from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.registry.models import SwapMode
 
 logger = logging.getLogger(__name__)
