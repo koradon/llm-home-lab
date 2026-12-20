@@ -121,21 +121,33 @@ the gateway reads it by adding this to the `llm-home-lab` service in `docker-com
 
 ### 4. Send a request
 
+Keep the key from step 2 off every command line: other users of the machine can read a
+process's arguments in the process list, and the shell saves typed commands to its history.
+Load it into `ORCHESTRATOR_API_KEY` with `read`, which works in bash and zsh and shows nothing
+while you paste the key and press Enter:
+
 ```bash
-curl http://localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer <key>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "any-model-name",
-    "messages": [{"role": "user", "content": "Hello!"}]
-  }'
+read -rs ORCHESTRATOR_API_KEY && export ORCHESTRATOR_API_KEY
 ```
 
-If you get `401`, check your `Authorization` header and that `config/api_keys.json` exists and
-matches `ORCHESTRATOR_API_KEYS_FILE` (see below). If you get `503`, LM Studio's server isn't
-reachable at `LMSTUDIO_BASE_URL` — check step 1. If you get `400 model_not_available`, the model
-you named isn't currently loaded in LM Studio — see the note on `allowed_models` below for why the
-orchestrator won't just load it for you.
+`printf` is built into the shell, and `curl -H @-` reads the header from standard input, so the
+key is in no process's arguments. With auth disabled, the request works with the variable empty.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl http://localhost:8080/v1/chat/completions -H @- \
+    -H "Content-Type: application/json" \
+    -d '{
+      "model": "any-model-name",
+      "messages": [{"role": "user", "content": "Hello!"}]
+    }'
+```
+
+If you get `401`, check that `ORCHESTRATOR_API_KEY` holds the key from step 2 and that
+`config/api_keys.json` exists and matches `ORCHESTRATOR_API_KEYS_FILE` (see below). If you get
+`503`, LM Studio's server isn't reachable at `LMSTUDIO_BASE_URL` — check step 1. If you get
+`400 model_not_available`, the model you named isn't currently loaded in LM Studio — see the note
+on `allowed_models` below for why the orchestrator won't just load it for you.
 
 ### Generation parameters
 
@@ -175,19 +187,21 @@ for `--jinja` and chat-template requirements.
 ## Adding more model hosts
 
 Once the orchestrator is running, register additional LM Studio instances (other machines on
-your network) without restarting it:
+your network) without restarting it. The node requests in this section need a key allowed on
+`/v1/nodes`, such as the [dashboard's key](#terminal-dashboard-tui); load it into
+`ORCHESTRATOR_API_KEY` the way [step 4](#4-send-a-request) shows:
 
 ```bash
-curl -X POST http://localhost:8080/v1/nodes/register \
-  -H "Authorization: Bearer <a key allowed on /v1/nodes>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "host_id": "gpu-box",
-    "backend_type": "lmstudio",
-    "base_url": "http://gpu-box.home:1234",
-    "context_window": 8192,
-    "max_concurrent_requests": 4
-  }'
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl -X POST http://localhost:8080/v1/nodes/register -H @- \
+    -H "Content-Type: application/json" \
+    -d '{
+      "host_id": "gpu-box",
+      "backend_type": "lmstudio",
+      "base_url": "http://gpu-box.home:1234",
+      "context_window": 8192,
+      "max_concurrent_requests": 4
+    }'
 ```
 
 The orchestrator then routes and load-balances across every registered, healthy host.
@@ -224,10 +238,10 @@ payload above — `PATCH /v1/nodes/{host_id}` accepts just the fields you're cha
 everything else as-is:
 
 ```bash
-curl -X PATCH http://localhost:8080/v1/nodes/gpu-box \
-  -H "Authorization: Bearer <a key allowed on /v1/nodes>" \
-  -H "Content-Type: application/json" \
-  -d '{"max_concurrent_requests": 8}'
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl -X PATCH http://localhost:8080/v1/nodes/gpu-box -H @- \
+    -H "Content-Type: application/json" \
+    -d '{"max_concurrent_requests": 8}'
 ```
 
 Or press `e` on a selected row in the [TUI dashboard](#terminal-dashboard-tui) to edit a node's
@@ -386,21 +400,23 @@ in the desktop app itself (the "My Models"/loaded models panel), not just on the
 Register the one node that's actually serving them (same `base_url` — it's the same physical host
 and GPU/RAM either way) with `allowed_models` set to the name your callers will actually send, and
 `model_aliases` mapping that name to the real loaded identifiers behind it. Set
-`max_concurrent_requests` to the number of instances it can genuinely run at once:
+`max_concurrent_requests` to the number of instances it can genuinely run at once. As in
+[Adding more model hosts](#adding-more-model-hosts), `ORCHESTRATOR_API_KEY` holds a key allowed on
+`/v1/nodes`:
 
 ```bash
-curl -X POST http://localhost:8080/v1/nodes/register \
-  -H "Authorization: Bearer <a key allowed on /v1/nodes>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "host_id": "gpu-box",
-    "backend_type": "lmstudio",
-    "base_url": "http://localhost:1234",
-    "context_window": 8192,
-    "max_concurrent_requests": 2,
-    "allowed_models": ["google/gemma-4-e4b"],
-    "model_aliases": {"google/gemma-4-e4b": ["gemma-a", "gemma-b"]}
-  }'
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl -X POST http://localhost:8080/v1/nodes/register -H @- \
+    -H "Content-Type: application/json" \
+    -d '{
+      "host_id": "gpu-box",
+      "backend_type": "lmstudio",
+      "base_url": "http://localhost:1234",
+      "context_window": 8192,
+      "max_concurrent_requests": 2,
+      "allowed_models": ["google/gemma-4-e4b"],
+      "model_aliases": {"google/gemma-4-e4b": ["gemma-a", "gemma-b"]}
+    }'
 ```
 
 Callers keep sending `"model": "google/gemma-4-e4b"` exactly as before — nothing changes on their
@@ -688,11 +704,12 @@ hard ceiling, in a colour that is not the online or offline colour. A reserved n
 also offline keeps both colours. See
 [node-lease-states.svg](docs/specs/assets/node-lease-states.svg).
 
-Set `ORCHESTRATOR_API_KEY` to the dashboard's key, then:
+Load the dashboard's key into `ORCHESTRATOR_API_KEY` the way [step 4](#4-send-a-request) shows.
+The dashboard reads the variable itself, so the command carries no key:
 
 ```bash
 uv sync
-uv run llm-home-lab-tui --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY"
+uv run llm-home-lab-tui --base-url http://localhost:8080
 ```
 
 Add a client entry to `config/api_keys.json` scoped to what the dashboard reads. It needs
@@ -714,7 +731,8 @@ key gets `403` there and the dashboard cannot refresh
 ([roles](docs/security-baseline.md#roles)).
 
 `--base-url`/`ORCHESTRATOR_BASE_URL` and `--api-key`/`ORCHESTRATOR_API_KEY` are interchangeable
-(flag or env var); `--interval` controls the poll frequency in seconds (default `2`). The Node
+(flag or env var), but a key passed with `--api-key` is readable in the process list, so prefer
+the variable. `--interval` controls the poll frequency in seconds (default `2`). The Node
 Load panel charts each node's `in_flight / effective_max_concurrent_requests` on one fixed 0..1 scale.
 Full utilization is the desired lab state. Alerts and Queue & Tokens panels are not displayed.
 
@@ -727,12 +745,16 @@ and timeouts, see the [TUI behavior reference](docs/specs/20260719-tui-operator-
 
 `scripts/demo_workload.py` generates a burst of concurrent chat completion requests against the
 orchestrator, for exercising and observing routing across multiple registered nodes — pair it
-with the TUI dashboard (above) in another terminal to watch live request distribution. Set
-`ORCHESTRATOR_API_KEY` to a key that may send chat completions, then:
+with the TUI dashboard (above) in another terminal to watch live request distribution. It lists
+the nodes before sending, so its key needs `GET /v1/nodes` as well as chat completions: a `chat`
+key from the [recommended split](docs/security-baseline.md#recommended-split) has both, while
+the chat-only key from step 2 gets `403`. Load the key into `ORCHESTRATOR_API_KEY` the way
+[step 4](#4-send-a-request) shows. The script reads the variable itself, so the command carries
+no key:
 
 ```bash
 uv run python scripts/demo_workload.py \
-  --base-url http://localhost:8080 --api-key "$ORCHESTRATOR_API_KEY" \
+  --base-url http://localhost:8080 \
   --model google/gemma-4-e4b --concurrency 8 --count 40
 ```
 
