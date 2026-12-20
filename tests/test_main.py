@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -470,7 +473,6 @@ def _start_settings(monkeypatch, *, auth: str, host: str | None, node_token: str
 
 
 def test_gateway_listens_on_loopback_when_orchestrator_host_is_unset(monkeypatch, served):
-    # The gateway's default bind address is 127.0.0.1 (LLHL-82).
     from llm_home_lab.main import run
 
     _start_settings(monkeypatch, auth="false", host=None, node_token="node-token")
@@ -484,8 +486,6 @@ def test_gateway_listens_on_loopback_when_orchestrator_host_is_unset(monkeypatch
 def test_gateway_refuses_to_start_with_auth_off_a_non_loopback_host_and_a_node_token(
     monkeypatch, served, host
 ):
-    # With auth off, a non-loopback bind address and LLM_HOME_LAB_NODE_TOKEN set, the
-    # gateway refuses to start and the error names the three settings (LLHL-82).
     from llm_home_lab.main import run
 
     _start_settings(monkeypatch, auth="false", host=host, node_token="node-token")
@@ -501,24 +501,47 @@ def test_gateway_refuses_to_start_with_auth_off_a_non_loopback_host_and_a_node_t
 
 
 @pytest.mark.parametrize(
-    ("auth", "host", "node_token"),
+    ("auth", "host", "node_token", "bound"),
     [
-        ("false", "127.0.0.1", "node-token"),
-        ("false", "localhost", "node-token"),
-        ("false", "::1", "node-token"),
-        ("true", "0.0.0.0", "node-token"),
-        ("false", "0.0.0.0", None),
+        ("false", "127.0.0.1", "node-token", "127.0.0.1"),
+        ("false", "localhost", "node-token", "127.0.0.1"),
+        ("false", "::1", "node-token", "::1"),
+        ("true", "0.0.0.0", "node-token", "0.0.0.0"),
+        ("false", "0.0.0.0", None, "0.0.0.0"),
     ],
 )
 def test_gateway_starts_on_orchestrator_host_unless_all_three_settings_are_unsafe(
-    monkeypatch, served, auth, host, node_token
+    monkeypatch, served, auth, host, node_token, bound
 ):
-    # ORCHESTRATOR_HOST still sets the bind address, and the gateway refuses to start
-    # only when auth is off, the address is not loopback and a node token is set (LLHL-82).
     from llm_home_lab.main import run
 
     _start_settings(monkeypatch, auth=auth, host=host, node_token=node_token)
 
     run()
 
-    assert [call["host"] for call in served] == [host]
+    assert [call["host"] for call in served] == [bound]
+
+
+def test_refused_start_exits_before_opening_any_database(tmp_path):
+    env = {
+        **os.environ,
+        "ORCHESTRATOR_AUTH_ENABLED": "false",
+        "ORCHESTRATOR_HOST": "0.0.0.0",
+        "LLM_HOME_LAB_NODE_TOKEN": "node-token",
+        "ORCHESTRATOR_HOST_REGISTRY_DB_PATH": str(tmp_path / "host_registry.db"),
+        "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH": str(tmp_path / "sticky_sessions.db"),
+        # An unusable port makes a start that slips past the check fail before it listens.
+        "ORCHESTRATOR_PORT": "not-a-port",
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-m", "llm_home_lab.main"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert "Refusing to start" in result.stderr
+    assert list(tmp_path.iterdir()) == []

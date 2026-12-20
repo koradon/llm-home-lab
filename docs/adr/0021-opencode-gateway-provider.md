@@ -14,7 +14,7 @@ Ship one ready-to-use OpenCode provider file with a literal gateway address and 
 
 ## Consequences
 
-Interactive users and workers can share the same OpenCode configuration. Changes to the supported model list or model limits require updating the checked-in file. The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup; an authentication-enabled gateway (the default) returns HTTP 401 for a request without credentials and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only). Qwen completion through the ordinary route requires gateway support for on-demand Splash switching.
+Interactive users and workers can share the same OpenCode configuration. Changes to the supported model list or model limits require updating the checked-in file. The token-free provider works only with a gateway on the same machine configured with `ORCHESTRATOR_AUTH_ENABLED=false`; an authentication-enabled gateway (the default) returns HTTP 401 for a request without credentials and requires a key set in the provider's `settings.apiKey`. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled (see the [start-up check](../security-baseline.md#bind-address-and-start-up-check)). See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only). Qwen completion through the ordinary route requires gateway support for on-demand Splash switching.
 
 ## Related
 

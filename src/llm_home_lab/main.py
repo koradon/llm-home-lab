@@ -256,37 +256,42 @@ def create_default_app() -> FastAPI:
     )
 
 
-app = create_default_app()
+def _bind_host() -> str:
+    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
+    # The listener gets the address the start-up check judged: a hosts file can point the
+    # name localhost somewhere else, so it is bound as the loopback address it stands for.
+    return DEFAULT_BIND_HOST if host.lower() == "localhost" else host
 
 
-def _is_loopback_host(host: str) -> bool:
-    if host.lower() == "localhost":
-        return True
+def _is_loopback_address(host: str) -> bool:
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
-        # Host names other than localhost are not resolved here, so they count as
-        # non-loopback: the start-up check errs towards refusing.
+        # Host names are not resolved here, so they count as non-loopback: the start-up
+        # check errs towards refusing.
         return False
 
 
 def _check_start_settings(host: str) -> None:
     node_token_set = bool(os.environ.get("LLM_HOME_LAB_NODE_TOKEN"))
-    if not _auth_enabled() and not _is_loopback_host(host) and node_token_set:
+    if not _auth_enabled() and not _is_loopback_address(host) and node_token_set:
         raise SystemExit(
             "Refusing to start: ORCHESTRATOR_AUTH_ENABLED is false, "
             f"ORCHESTRATOR_HOST={host} is not a loopback address, and "
-            "LLM_HOME_LAB_NODE_TOKEN is set. Enable authentication, set ORCHESTRATOR_HOST "
-            f"to a loopback address such as {DEFAULT_BIND_HOST}, or unset "
-            "LLM_HOME_LAB_NODE_TOKEN."
+            "LLM_HOME_LAB_NODE_TOKEN is set. Set ORCHESTRATOR_AUTH_ENABLED=true to serve "
+            "other hosts, or set ORCHESTRATOR_HOST to a loopback address such as "
+            f"{DEFAULT_BIND_HOST} to keep the gateway on this machine."
         )
 
 
 def run() -> None:
     import uvicorn
 
-    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
+    host = _bind_host()
+    # Checked before the app is built, so a refused start opens no database and
+    # registers no host.
     _check_start_settings(host)
+    app = create_default_app()
 
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
     log_config["loggers"]["llm_home_lab.api"] = {

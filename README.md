@@ -38,7 +38,8 @@ The orchestrator requires a Bearer token on every request except the health endp
 
 Pick your own key value (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`).
 See [docs/security-baseline.md](docs/security-baseline.md) for the full format, how to add more
-clients, and how to rotate a key later.
+clients, and how to rotate a key later. `uv run llm-home-lab` and Docker check these keys by
+default; `just start` turns auth off unless you start it with `ORCHESTRATOR_AUTH_ENABLED=true`.
 
 **Just testing locally and don't want to deal with keys yet?** Set `ORCHESTRATOR_AUTH_ENABLED=false`
 and skip this step entirely — every request is admitted with no key required. Don't do this
@@ -48,14 +49,21 @@ outside your own machine.
 
 `just start` starts the gateway with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set.
 It listens on `127.0.0.1`, the gateway default, so only this machine can connect. To accept
-connections from other hosts on the LAN, such as client nodes that announce themselves, set
-`ORCHESTRATOR_HOST` to `0.0.0.0` or the machine's LAN address. The gateway refuses to start when
-auth is disabled, `ORCHESTRATOR_HOST` is not a loopback address and `LLM_HOME_LAB_NODE_TOKEN` is
-set; keep auth enabled (step 2) for that setup. See the
+connections from other hosts on the LAN, such as client nodes that announce themselves, enable
+auth with the keys from step 2 and set the bind address:
+
+```bash
+ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
+```
+
+Use the machine's LAN address instead of `0.0.0.0` to listen on that interface only. The gateway
+refuses to start when auth is disabled, `ORCHESTRATOR_HOST` is not a loopback address and
+`LLM_HOME_LAB_NODE_TOKEN` is set; see the
 [start-up check](docs/security-baseline.md#bind-address-and-start-up-check).
 The recipe disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported.
 Run `just tui` in another terminal for the dashboard. It defaults to `http://127.0.0.1:8080`
-and uses `ORCHESTRATOR_BASE_URL`; export `ORCHESTRATOR_API_KEY` when gateway auth is enabled.
+and uses `ORCHESTRATOR_BASE_URL`; with auth enabled, export a key from step 2 as
+`ORCHESTRATOR_API_KEY`.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
@@ -79,9 +87,16 @@ docker compose up --build
 Studio runs on your host machine, not inside the container. Adjust it if LM Studio runs
 elsewhere on your network.
 
-Option A listens on `127.0.0.1:8080`. The Docker image sets `ORCHESTRATOR_HOST=0.0.0.0`, so
-the gateway listens on every container interface and the published port reaches it. Override
-the address with `ORCHESTRATOR_HOST` and the port with `ORCHESTRATOR_PORT`.
+Option A listens on `127.0.0.1:8080`; override the address with `ORCHESTRATOR_HOST` and the
+port with `ORCHESTRATOR_PORT`.
+
+In Docker, two settings decide who can connect. The image sets `ORCHESTRATOR_HOST=0.0.0.0`, the
+address inside the container, so the published port can reach the gateway. The `ports` entry in
+`docker-compose.yml` decides which host interfaces lead in: `"8080:8080"` publishes on every host
+interface, `"127.0.0.1:8080:8080"` on this machine only. Compose gives the container only the
+variables listed under `environment` in `docker-compose.yml`, not your shell's, so add
+`ORCHESTRATOR_AUTH_ENABLED`, `LLM_HOME_LAB_NODE_TOKEN` or `ORCHESTRATOR_PORT` there to change
+them.
 
 ### 4. Send a request
 

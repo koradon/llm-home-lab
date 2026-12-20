@@ -92,7 +92,7 @@ Feature: Security and governance baseline
     And ORCHESTRATOR_HOST is not a loopback address
     And LLM_HOME_LAB_NODE_TOKEN is set
     When the gateway is started with llm-home-lab
-    Then it exits before listening
+    Then it exits before opening a database or listening
     And its error names ORCHESTRATOR_AUTH_ENABLED, ORCHESTRATOR_HOST and LLM_HOME_LAB_NODE_TOKEN
 
   Scenario: The gateway starts with auth disabled on a loopback address while a node token is set
