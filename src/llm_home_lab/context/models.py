@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from llm_home_lab.api.models import Message
+from llm_home_lab.chat.models import Message
 
 
 @dataclass

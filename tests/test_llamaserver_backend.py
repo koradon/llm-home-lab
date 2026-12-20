@@ -3,13 +3,13 @@ import json
 import httpx
 import pytest
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
     BackendConnectionError,
     BackendResponseError,
     BackendTimeoutError,
 )
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 
 
 def _request():

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.main import BACKEND_FACTORIES, _load_alert_evaluator, create_default_app
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity, NodeAddress
 from llm_home_lab.registry.registry import HostRegistry

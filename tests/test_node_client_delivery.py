@@ -31,13 +31,13 @@ from test_client_discovery import (
     _make_gateway,
 )
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.backends.base import (
     BackendConnectionError,
     BackendDeliveryUncertainError,
     BackendTimeoutError,
 )
 from llm_home_lab.backends.client import NodeAuthenticationError, NodeClientBackend
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.registry.models import HostCapabilities
 from llm_home_lab.registry.registry import HostRegistry

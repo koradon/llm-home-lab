@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator, Callable
 
-from llm_home_lab.api.models import ChatCompletionRequest
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendError,
@@ -12,6 +11,7 @@ from llm_home_lab.backends.base import (
     is_route_fault,
 )
 from llm_home_lab.backends.http_stream import closing_chunks
+from llm_home_lab.chat.models import ChatCompletionRequest
 
 
 class RouteFallbackBackend:

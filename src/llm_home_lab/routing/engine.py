@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from llm_home_lab.api.models import ChatCompletionRequest, Message
+from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.routing.models import (
     NoAvailableBackendError,
     RoutingCandidate,

@@ -1,4 +1,4 @@
-from llm_home_lab.api.models import Message
+from llm_home_lab.chat.models import Message
 from llm_home_lab.context.models import AssembledContext
 from llm_home_lab.state.models import Session
 
