@@ -86,6 +86,18 @@ Feature: Policy-based routing engine
     When a fresh RoutingEngine starts against the same SQLite database
     Then later turns for that session still route to the pinned backend while it is healthy
 
+  Scenario: A sticky binding idle past its TTL is forgotten
+    Given a session was pinned to a backend and has not been routed for the sticky session TTL
+    When the routing engine loads its store or writes another binding
+    Then that session's binding is deleted from memory and from the SQLite store
+    And the session's next request is scored afresh and bound again
+
+  Scenario: Sticky bindings over the cap drop the least recently used session
+    Given the sticky store already holds its maximum number of bindings
+    When a new session is bound
+    Then the binding of the session routed least recently is deleted
+    And a session routed recently keeps its binding
+
   Scenario: Sessionless requests with the same system prompt reuse one node
     Given a request with no session id and a system prompt of at least 200 characters
     And that model and system prompt were routed to a node before

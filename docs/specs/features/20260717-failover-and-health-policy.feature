@@ -52,3 +52,14 @@ Feature: Failover and backend health policy
     When routing candidates are filtered by the health monitor before selection
     Then the unhealthy backend is absent from the candidates passed to the routing engine
     And the routing engine falls back to scoring the remaining candidates for that request
+
+  Scenario: The failover event history is bounded
+    Given the health monitor keeps at most N transition events
+    When more than N healthy/unhealthy transitions are recorded
+    Then only the newest N events remain, oldest dropped first
+
+  Scenario: A removed host leaves no health state behind
+    Given two registered hosts with recorded host and model probes
+    When one host is deregistered
+    Then the health monitor holds no host or model state for that host
+    And the other host keeps its state

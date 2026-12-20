@@ -48,7 +48,10 @@ persists data for.
       alongside the existing `access_logger` line in `log_requests` middleware. Maintains a
       rolling window (default 5 minutes, matching this codebase's existing small, fixed defaults
       like `HealthMonitor`'s cooldown) of `(status_code, latency_ms, at)` samples per endpoint,
-      evicting samples older than the window on each call.
+      evicting samples older than the window on each call. The endpoint is the matched route's
+      path template, such as `/v1/nodes/{host_id}/heartbeat`, never the raw path, so the number
+      of series is bounded by the routes the gateway serves; requests matching no route share
+      the `unmatched` series. `request_counts(at)` reads the sample count per endpoint.
     - `record_failover_outcome(succeeded: bool, at: datetime)` — called from `chat_completions`
       whenever at least one model-capable host was excluded from candidates due to health (i.e. a
       failover was in play for this request), recording whether the request still succeeded.

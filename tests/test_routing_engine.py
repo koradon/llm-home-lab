@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,6 +11,9 @@ from llm_home_lab.routing.models import (
     RoutingCandidate,
     RoutingPolicy,
 )
+from llm_home_lab.routing.store import StickySessionStore
+
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class FakeBackend:
@@ -302,3 +306,141 @@ def test_sticky_store_is_not_written_when_sticky_sessions_are_disabled(tmp_path)
 
     reloaded_engine = RoutingEngine(policy, sticky_db_path=db_path)
     assert reloaded_engine.sticky_backend_for("session-1") is None
+
+
+class _Clock:
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+def _stored_sessions(db_path: str) -> dict[str, str]:
+    with sqlite3.connect(db_path) as connection:
+        return dict(connection.execute("SELECT session_id, backend_id FROM sticky_sessions"))
+
+
+def _route(engine: RoutingEngine, session_id: str, winner: str = "fast") -> str:
+    loser = "slow" if winner == "fast" else "fast"
+    candidates = [_candidate(winner, latency_ms=1.0), _candidate(loser, latency_ms=100.0)]
+    return engine.select_backend(_request(), candidates, session_id=session_id).backend_id
+
+
+def test_a_binding_idle_past_the_ttl_is_dropped_when_the_engine_loads(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    ttl = timedelta(hours=1)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(), sticky_db_path=db_path, sticky_session_ttl=ttl, clock=clock
+    )
+    _route(engine, "idle")
+    clock.at = T0 + timedelta(minutes=30)
+    _route(engine, "recent")
+
+    restarted = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_ttl=ttl,
+        clock=_Clock(T0 + ttl),
+    )
+
+    assert (restarted.sticky_backend_for("idle"), restarted.sticky_backend_for("recent")) == (
+        None,
+        "fast",
+    )
+    assert _stored_sessions(db_path) == {"recent": "fast"}
+
+
+def test_rows_over_the_cap_are_dropped_oldest_first_when_the_engine_loads(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    store = StickySessionStore(db_path)
+    for minute, session_id in enumerate(["oldest", "middle", "newest"]):
+        store.save(session_id, "fast", updated_at=T0 + timedelta(minutes=minute))
+
+    restarted = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_max_entries=2,
+        clock=_Clock(T0 + timedelta(minutes=3)),
+    )
+
+    assert restarted.sticky_backend_for("oldest") is None
+    assert _stored_sessions(db_path) == {"middle": "fast", "newest": "fast"}
+
+
+def test_a_session_idle_past_the_ttl_is_routed_afresh_and_bound_again(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    ttl = timedelta(hours=1)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(), sticky_db_path=db_path, sticky_session_ttl=ttl, clock=clock
+    )
+    _route(engine, "session-1", winner="fast")
+    clock.at = T0 + ttl
+
+    chosen = _route(engine, "session-1", winner="slow")
+
+    assert chosen == "slow"
+    assert _stored_sessions(db_path) == {"session-1": "slow"}
+
+
+def test_a_new_binding_drops_bindings_idle_past_the_ttl(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    ttl = timedelta(hours=1)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(), sticky_db_path=db_path, sticky_session_ttl=ttl, clock=clock
+    )
+    _route(engine, "idle")
+    clock.at = T0 + ttl
+
+    _route(engine, "new")
+
+    assert _stored_sessions(db_path) == {"new": "fast"}
+
+
+def test_a_new_binding_over_the_cap_drops_the_least_recently_used_session(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_max_entries=2,
+        clock=clock,
+    )
+    _route(engine, "first")
+    clock.at = T0 + timedelta(seconds=1)
+    _route(engine, "second")
+    clock.at = T0 + timedelta(seconds=2)
+    _route(engine, "first")
+    clock.at = T0 + timedelta(seconds=3)
+
+    _route(engine, "third")
+
+    assert engine.sticky_backend_for("second") is None
+    assert _stored_sessions(db_path) == {"first": "fast", "third": "fast"}
+
+
+def test_a_session_in_use_keeps_its_binding_past_the_ttl_and_across_a_restart(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    clock = _Clock(T0)
+    ttl = timedelta(hours=1)
+    engine = RoutingEngine(
+        _lower_latency_wins_policy(), sticky_db_path=db_path, sticky_session_ttl=ttl, clock=clock
+    )
+    _route(engine, "busy", winner="fast")
+    clock.at = T0 + timedelta(minutes=50)
+    _route(engine, "busy", winner="slow")
+    clock.at = T0 + timedelta(minutes=90)
+
+    chosen = _route(engine, "busy", winner="slow")
+    restarted = RoutingEngine(
+        _lower_latency_wins_policy(),
+        sticky_db_path=db_path,
+        sticky_session_ttl=ttl,
+        clock=_Clock(T0 + timedelta(minutes=90)),
+    )
+
+    assert chosen == "fast"
+    assert restarted.sticky_backend_for("busy") == "fast"

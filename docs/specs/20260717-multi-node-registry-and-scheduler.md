@@ -81,6 +81,10 @@ multiple remote model hosts — this spec does not introduce a distributed contr
   - A request the queue cannot immediately dispatch is not dropped — it stays queued until a
     `dispatch` that is allowed to admit it runs and a host it may use has a free slot. Another
     request's poll does not remove it.
+  - **Bounded depth**: `SchedulingQueue(max_depth=...)` (`ORCHESTRATOR_MAX_QUEUE_DEPTH`, default
+    256) holds at most that many waiting requests. `enqueue` on a full queue raises
+    `QueueFullError`, which the gateway answers with `429`, error code `queue_full` and a
+    `Retry-After` header; requests already waiting are unaffected.
 - `main.py`'s hardcoded `candidates` list is replaced: `RoutingEngine.select_backend`'s
   `candidates` argument is now built from `HostRegistry.hosts()` (converted to
   `RoutingCandidate`), filtered by `HealthMonitor.is_healthy` exactly as today, so registry

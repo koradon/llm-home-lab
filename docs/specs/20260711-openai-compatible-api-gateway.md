@@ -25,6 +25,10 @@ model backend actually serves the request.
   (`model`, `messages`, and common sampling parameters such as `temperature`, `max_tokens`,
   `stream`).
 - Validate the request body against the schema before dispatching to any backend.
+- Refuse a request body larger than the configured limit (`ORCHESTRATOR_MAX_REQUEST_BODY_BYTES`,
+  default 64 MiB) with `413` and error code `request_body_too_large`, on every route. A declared
+  `Content-Length` is checked before the body is read; a body without one (chunked upload) is
+  counted as it arrives and no handler sees any of it unless it fits.
 - Map a valid request to the orchestrator's internal request representation (decoupled from the
   wire format so backend adapters do not depend on OpenAI's schema directly).
 - Return responses in the OpenAI Chat Completions response shape, including `id`, `object`,

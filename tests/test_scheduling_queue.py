@@ -1,10 +1,11 @@
 from datetime import UTC, datetime
 
+import pytest
 from registry_test_helpers import new_registry_db_path
 
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 from llm_home_lab.registry.registry import HostRegistry
-from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.scheduling.queue import QueueFullError, SchedulingQueue
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -183,3 +184,16 @@ def test_cancel_of_an_unknown_request_id_is_a_no_op():
     queue.cancel("does-not-exist", session_id="session-1", priority=0)
 
     assert queue.depth() == 1
+
+
+def test_a_full_queue_refuses_another_entry_until_one_leaves():
+    queue = SchedulingQueue(max_depth=2)
+    queue.enqueue("req-1", session_id="session-1", priority=0, at=T0)
+    queue.enqueue("req-2", session_id="session-2", priority=0, at=T0)
+    with pytest.raises(QueueFullError):
+        queue.enqueue("req-3", session_id="session-3", priority=0, at=T0)
+    queue.cancel("req-1", session_id="session-1", priority=0)
+
+    queue.enqueue("req-3", session_id="session-3", priority=0, at=T0)
+
+    assert queue.depth() == 2

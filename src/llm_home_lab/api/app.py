@@ -32,8 +32,10 @@ from pydantic import (
     create_model,
     field_validator,
 )
-from starlette.types import Receive
+from starlette.routing import BaseRoute, Match
+from starlette.types import Receive, Scope
 
+from llm_home_lab.api.body_limit import DEFAULT_MAX_REQUEST_BODY_BYTES, RequestBodyLimitMiddleware
 from llm_home_lab.api.lease_runtime import (
     CANONICAL_MODEL_ALIASES,
     gateway_build,
@@ -121,7 +123,7 @@ from llm_home_lab.registry.route import (
 )
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import NoAvailableBackendError, RoutingCandidate
-from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.scheduling.queue import QueueFullError, SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore, Authorization
 
 access_logger = logging.getLogger("llm_home_lab.access")
@@ -139,6 +141,27 @@ METRICS_PATH = "/metrics"
 
 
 DEFAULT_MODEL_LOADING_RETRY_AFTER_S = 5
+QUEUE_FULL_RETRY_AFTER_S = 5
+
+UNMATCHED_ROUTE = "unmatched"
+
+
+def _route_template(routes: Sequence[BaseRoute], scope: Scope) -> str:
+    """The path template of the route serving ``scope``, such as ``/v1/nodes/{host_id}``.
+
+    Chosen as Starlette's router chooses: the first full match, else the first match on path
+    alone (a 405). Keying request metrics by it keeps one series per route, however many
+    node ids or other path values callers send.
+    """
+    partial: str | None = None
+    for route in routes:
+        match, _ = route.matches(scope)
+        template = getattr(route, "path_format", UNMATCHED_ROUTE)
+        if match is Match.FULL:
+            return str(template)
+        if match is Match.PARTIAL and partial is None:
+            partial = str(template)
+    return partial or UNMATCHED_ROUTE
 
 
 class ModelNotAvailableError(Exception):
@@ -604,6 +627,7 @@ def create_app(
     silence_clock: Callable[[], float] | None = None,
     silence_sleep: Callable[[float], Awaitable[None]] | None = None,
     model_inventory_ttl_s: float = 2.0,
+    max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -2227,6 +2251,10 @@ def create_app(
     app.state.dispatch_wait_timeout = dispatch_wait_timeout
     app.state.external_load_probe = external_load_probe
 
+    # Added before the two middlewares below, so it runs inside them: auth answers first,
+    # and a 413 is still logged and counted.
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_bytes=max_request_body_bytes)
+
     @app.middleware("http")
     async def log_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -2248,7 +2276,10 @@ def create_app(
             latency_ms,
         )
         metrics_registry.record_request(
-            request.url.path, response.status_code, latency_ms, datetime.now(UTC)
+            _route_template(app.router.routes, request.scope),
+            response.status_code,
+            latency_ms,
+            datetime.now(UTC),
         )
         return response
 
@@ -2444,6 +2475,20 @@ def create_app(
             },
         )
 
+    @app.exception_handler(QueueFullError)
+    async def on_queue_full(request: Request, exc: QueueFullError) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(QUEUE_FULL_RETRY_AFTER_S)},
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "rate_limit_error",
+                    "code": "queue_full",
+                }
+            },
+        )
+
     @app.exception_handler(LeaseRefusedError)
     async def on_lease_refused(request: Request, exc: LeaseRefusedError) -> JSONResponse:
         extra: dict[str, object] = {}
@@ -2606,6 +2651,7 @@ def create_app(
     async def deregister_node(host_id: str) -> dict[str, str]:
         registry.deregister(host_id)
         _prune_backend_cache()
+        health_monitor.forget(host_id)
         return {"status": "deregistered"}
 
     def _lease_body(

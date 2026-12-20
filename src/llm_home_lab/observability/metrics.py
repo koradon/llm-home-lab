@@ -45,6 +45,12 @@ class MetricsRegistry:
         samples.append((status_code, latency_ms, at))
         self._evict(samples, at, timestamp_index=2)
 
+    def request_counts(self, at: datetime) -> dict[str, int]:
+        """Requests in the rolling window per endpoint key; every key held is listed, even at 0."""
+        for samples in self._requests.values():
+            self._evict(samples, at, timestamp_index=2)
+        return {endpoint: len(samples) for endpoint, samples in self._requests.items()}
+
     def record_failover_outcome(self, succeeded: bool, at: datetime) -> None:
         self._failover_outcomes.append((succeeded, at))
         self._evict(self._failover_outcomes, at, timestamp_index=1)

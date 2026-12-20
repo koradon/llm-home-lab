@@ -54,7 +54,10 @@ list.
   dedicated `llm_home_lab.health` logger (mirroring the `llm_home_lab.access` logger in
   `src/llm_home_lab/api/app.py`) and appended to a queryable `HealthMonitor.events` list
   (`FailoverEvent`: `backend_id`, `from_healthy`, `to_healthy`, `at`), so failover activity is
-  visible without grepping probe history.
+  visible without grepping probe history. The list keeps the newest `max_events` (default
+  1,000) transitions; older ones are dropped first.
+- **Removed hosts**: deregistering a host (`DELETE /v1/nodes/{host_id}`) drops its health state
+  and that of its models from `HealthMonitor`; its past events stay in the event list.
 
 ## Behavior
 

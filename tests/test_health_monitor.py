@@ -329,3 +329,17 @@ def test_claim_unhealthy_model_trial_enforces_cooldown_and_shares_trial_gate():
     monitor.record_model_probe("mini-1", "broken", healthy=True, at=at)
     assert monitor.is_model_healthy("mini-1", "broken", at) is True
     assert monitor.claim_unhealthy_model_trial("mini-1", "broken", at) is False
+
+
+def test_the_event_history_keeps_only_the_newest_events_up_to_its_cap():
+    monitor = HealthMonitor(
+        failure_threshold=1, recovery_threshold=1, cooldown=timedelta(0), max_events=2
+    )
+
+    for second, healthy in enumerate([False, True, False]):
+        monitor.record_probe("backend-a", healthy=healthy, at=T0 + timedelta(seconds=second))
+
+    assert [(event.to_healthy, event.at) for event in monitor.events] == [
+        (True, T0 + timedelta(seconds=1)),
+        (False, T0 + timedelta(seconds=2)),
+    ]
