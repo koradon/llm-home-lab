@@ -129,6 +129,10 @@ for.
   `allowed_models` is `None` and (`list_models()` isn't implemented, OR it returns `None`, OR it
   returns a list containing the requested model). Any other case excludes that host for this
   request.
+- A host that the health monitor marks unhealthy and that is model-capable only because its
+  inventory can't be verified does not stop an
+  [automatic switch](20261210-on-demand-model-switching.md): a client node that can load the model
+  is switched to it. The chat waits for that host only when no client node can switch.
 - Every inventory read (`list_models()`, or a router host's `list_model_states()`) is bounded by
   the backend's `health_timeout`, both in the backend's own HTTP call and by the gateway with
   `asyncio.wait_for`; a read that times out or fails counts as "can't verify" (`None`).

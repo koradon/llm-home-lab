@@ -1704,8 +1704,17 @@ def create_app(
         require_known: bool = False,
         observations: dict[str, object] | None = None,
         cached_inventory: bool = False,
+        unverified: set[str] | None = None,
     ) -> tuple[list[HostInfo], bool]:
+        """Return the hosts that may serve ``model`` and whether a memory budget excluded one.
+
+        ``unverified`` receives the id of each host counted only because its model inventory
+        could not be read, and loses the ids of the other hosts this call checks.
+        """
         observed = {} if observations is None else observations
+        checked = registry.hosts() if hosts is None else hosts
+        if unverified is not None:
+            unverified.difference_update(host.host_id for host in checked)
 
         async def discover(host: HostInfo) -> tuple[HostInfo | None, bool]:
             if not host.capabilities.enabled:
@@ -1781,17 +1790,18 @@ def create_app(
                     object() if conflicting_work and observations is not None else epoch
                 )
             if loaded is None:
-                return (None if require_known or autoload_models else current), False
+                if require_known or autoload_models:
+                    return None, False
+                if unverified is not None:
+                    unverified.add(current.host_id)
+                return current, False
             if known_unloaded and model in autoload_models:
                 return current, False
             if model in loaded or _fits_in_budget(current, model, loaded):
                 return current, False
             return None, current.capabilities.memory_budget_gb is not None
 
-        tasks = [
-            asyncio.create_task(discover(host))
-            for host in (registry.hosts() if hosts is None else hosts)
-        ]
+        tasks = [asyncio.create_task(discover(host)) for host in checked]
         if not tasks:
             return [], False
         try:
@@ -3417,12 +3427,19 @@ def create_app(
         cold_budget: int | None = None
         probed_hosts = {host.host_id: host for host in registry.hosts()}
         observations: dict[str, object] = {}
+        unverified: set[str] = set()
         model_hosts, budget_blocked = await _model_capable_hosts(
-            request.model, observations=observations, cached_inventory=True
+            request.model, observations=observations, cached_inventory=True, unverified=unverified
         )
         lease_now = _lease_now()
         pinned = lease_book.require(token, lease_now) if token else None
         known_model_hosts = {host.host_id: host for host in model_hosts}
+
+        def offline_and_unverified(host: HostInfo) -> bool:
+            return host.host_id in unverified and not health_monitor.is_healthy(
+                host.host_id, _health_now()
+            )
+
         if pinned is not None:
             # A leased request stays on that one node. Model matching is unchanged,
             # and a miss does not fall through to any other host.
@@ -3449,6 +3466,16 @@ def create_app(
                     f"leased node {pinned.host_id!r} does not serve model {request.model!r}"
                 )
         else:
+
+            def switch_budget() -> int | None:
+                targets = [
+                    drain_s + load_s
+                    for host in registry.hosts()
+                    if (target := _auto_target(host, request.model)) is not None
+                    for _, drain_s, load_s in (target,)
+                ]
+                return max(targets, default=None)
+
             open_hosts = []
             leased_any = False
             for host in model_hosts:
@@ -3470,26 +3497,24 @@ def create_app(
                 unleased_hosts = [
                     h for h in registry.hosts() if not lease_book.is_held(h.host_id, lease_now)
                 ]
-                targets = [
-                    drain_s + load_s
-                    for host in registry.hosts()
-                    if (target := _auto_target(host, request.model)) is not None
-                    for _, drain_s, load_s in (target,)
-                ]
-                if targets:
-                    cold_budget = max(targets)
-                elif _any_loading_router_host(unleased_hosts, request.model, now):
-                    raise ModelLoadingError(
-                        f"model {request.model!r} is currently loading; retry shortly"
-                    )
-                elif budget_blocked:
-                    raise ModelCapacityExceededError(
-                        f"model {request.model!r} would exceed a host's memory budget right now"
-                    )
-                else:
+                cold_budget = switch_budget()
+                if cold_budget is None:
+                    if _any_loading_router_host(unleased_hosts, request.model, now):
+                        raise ModelLoadingError(
+                            f"model {request.model!r} is currently loading; retry shortly"
+                        )
+                    if budget_blocked:
+                        raise ModelCapacityExceededError(
+                            f"model {request.model!r} would exceed a host's memory budget right now"
+                        )
                     raise ModelNotAvailableError(
                         f"no registered host serves model {request.model!r}"
                     )
+            elif not leased_any and all(offline_and_unverified(host) for host in open_hosts):
+                # An offline host whose model inventory could not be read gives no sign that it
+                # has this model, so it must not keep a client node from switching to it. With
+                # no node to switch, the chat waits for that host.
+                cold_budget = switch_budget()
             model_hosts = open_hosts
 
         failover_in_play = any(
@@ -3587,7 +3612,9 @@ def create_app(
             attempted: set[str] = set()
             try:
                 while (remaining := deadline - time.monotonic()) > 0:
-                    if cold_budget is not None and not current_matching_hosts():
+                    if cold_budget is not None and all(
+                        offline_and_unverified(host) for host in current_matching_hosts()
+                    ):
                         _start_client_switch(request.model, attempted)
                     _maybe_scale_out(request.model)
                     await asyncio.sleep(min(dispatch_poll_interval, remaining))
@@ -3624,6 +3651,7 @@ def create_app(
                                         hosts=[host],
                                         observations=observations,
                                         cached_inventory=True,
+                                        unverified=unverified,
                                     )
                                 ),
                             )
