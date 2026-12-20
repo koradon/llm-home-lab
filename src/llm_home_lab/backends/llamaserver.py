@@ -53,20 +53,32 @@ class LlamaCPPServerBackend:
         pool_timeout: float = 10.0,
         write_timeout: float = 60.0,
         swap_mode: SwapMode = "none",
+        *,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
+        """``client``, when given, is used instead of a new one and stays open on aclose()."""
         self.backend_id = base_url
         self.timeout = timeout
         self._max_retries = max_retries
         self.connect_timeout = connect_timeout
         self.health_timeout = health_timeout
         self.swap_mode: SwapMode = swap_mode
-        self._client = httpx.AsyncClient(
-            base_url=base_url,
-            timeout=httpx.Timeout(
-                timeout, connect=connect_timeout, pool=pool_timeout, write=write_timeout
-            ),
-            transport=transport,
+        self._owns_client = client is None
+        self._client = (
+            httpx.AsyncClient(
+                base_url=base_url,
+                timeout=httpx.Timeout(
+                    timeout, connect=connect_timeout, pool=pool_timeout, write=write_timeout
+                ),
+                transport=transport,
+            )
+            if client is None
+            else client
         )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
 
     async def check_health(self) -> BackendHealth:
         # Control-plane liveness is bounded independently of inference progress.

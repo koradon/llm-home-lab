@@ -154,6 +154,16 @@ BACKEND_FACTORIES: Mapping[str, Callable[[HostCapabilities], ChatBackend]] = {
 }
 
 
+def _lms_probe_ttl(health_poll_interval: float) -> timedelta:
+    configured = os.environ.get("ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S")
+    if configured is not None:
+        return timedelta(seconds=int(configured))
+    # Each poll round asks for the load once, and rounds start a full interval plus the
+    # round's own run time apart, so a TTL of one interval would never be hit. Two
+    # intervals run the `lms ps` subprocess every other round.
+    return timedelta(seconds=2 * health_poll_interval)
+
+
 def create_default_app() -> FastAPI:
     registry = HostRegistry(
         os.environ.get("ORCHESTRATOR_HOST_REGISTRY_DB_PATH", DEFAULT_HOST_REGISTRY_DB_PATH)
@@ -214,6 +224,7 @@ def create_default_app() -> FastAPI:
         ),
     )
     health_monitor = HealthMonitor()
+    health_poll_interval = float(os.environ.get("ORCHESTRATOR_HEALTH_POLL_INTERVAL_S", "5"))
     auth_enabled = _auth_enabled()
     if not auth_enabled:
         logger.warning(
@@ -240,11 +251,7 @@ def create_default_app() -> FastAPI:
             probes_by_backend_type={
                 "lmstudio": ExternalLoadProbe(
                     lms_binary=os.environ.get("ORCHESTRATOR_LMS_BINARY_PATH", "lms"),
-                    cache_ttl=timedelta(
-                        seconds=int(
-                            os.environ.get("ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S", "2")
-                        )
-                    ),
+                    cache_ttl=_lms_probe_ttl(health_poll_interval),
                 ),
                 "llamaserver": LlamaCPPServerLoadProbe(
                     cache_ttl=timedelta(
@@ -255,7 +262,7 @@ def create_default_app() -> FastAPI:
                 ),
             },
         ),
-        health_poll_interval=float(os.environ.get("ORCHESTRATOR_HEALTH_POLL_INTERVAL_S", "5")),
+        health_poll_interval=health_poll_interval,
         completion_log=CompletionLog(
             window=timedelta(
                 seconds=float(os.environ.get("ORCHESTRATOR_THROUGHPUT_WINDOW_S", "3600"))

@@ -1,15 +1,19 @@
 import asyncio
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
 from llm_home_lab.api.app import create_app
+from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
@@ -297,6 +301,34 @@ def test_patching_a_host_with_a_different_base_url_reconstructs_the_cached_backe
     assert constructed_base_urls == ["http://localhost:1234", "http://new-host:1234"]
 
 
+# Issue #179: once a node's address changes, the health round that follows closes the
+# backend built for the address it no longer has.
+def test_a_backend_for_an_address_a_node_no_longer_has_is_closed():
+    built: list[LMStudioBackend] = []
+
+    def factory(capabilities):
+        backend = LMStudioBackend(
+            capabilities.base_url,
+            timeout=None,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": []})),
+        )
+        built.append(backend)
+        return backend
+
+    client = TestClient(_app(backend_factories={"lmstudio": factory}), headers=AUTH_HEADERS)
+    client.post("/v1/nodes/register", json=_register_payload() | {"backend_type": "lmstudio"})
+    client.get("/health/ready")
+    client.patch("/v1/nodes/host-a", json={"base_url": "http://new-host:1234"})
+
+    client.get("/health/ready")
+
+    assert [str(backend._client.base_url) for backend in built] == [
+        "http://localhost:1234",
+        "http://new-host:1234",
+    ]
+    assert [backend._client.is_closed for backend in built] == [True, False]
+
+
 def test_heartbeat_on_an_unregistered_host_returns_404():
     client = TestClient(_app(), headers=AUTH_HEADERS)
 
@@ -313,6 +345,34 @@ def test_heartbeat_on_a_registered_host_succeeds():
     response = client.post("/v1/nodes/host-a/heartbeat")
 
     assert response.status_code == 200
+
+
+# Issue #179: a heartbeat never waits for the registry database on the event loop, so it is
+# answered at once while another connection holds the database's write lock, and its
+# last_seen is written once the lock is released.
+def test_a_heartbeat_is_answered_while_the_registry_database_is_locked(tmp_path):
+    db_path = str(tmp_path / "registry.db")
+    registered_at = datetime.now(UTC) - timedelta(minutes=5)
+    HostRegistry(db_path).register(
+        "host-a",
+        HostCapabilities(backend_type="fake", context_window=8192, base_url="http://h:1234"),
+        HostCapacity(max_concurrent_requests=2),
+        at=registered_at,
+    )
+    app = _app(db_path=db_path)
+    client = TestClient(app, headers=AUTH_HEADERS)
+    lock_holder = sqlite3.connect(db_path, isolation_level=None)
+    lock_holder.execute("BEGIN IMMEDIATE")
+
+    try:
+        response = client.post("/v1/nodes/host-a/heartbeat")
+    finally:
+        lock_holder.execute("ROLLBACK")
+        lock_holder.close()
+
+    asyncio.run(app.state.registry.flush())
+    assert response.status_code == 200
+    assert HostRegistry(db_path).get("host-a").last_seen > registered_at
 
 
 def test_heartbeat_on_a_host_id_containing_slashes_succeeds():

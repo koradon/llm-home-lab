@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from llm_home_lab.registry.models import (
     HostCapabilities,
@@ -9,11 +9,16 @@ from llm_home_lab.registry.models import (
 )
 from llm_home_lab.registry.store import HostRegistryStore
 
+# last_seen is only shown, never routed on, and a heartbeat arrives every few seconds, so a
+# stored value up to this old is close enough and saves a disk write per heartbeat.
+LAST_SEEN_WRITE_INTERVAL = timedelta(minutes=1)
+
 
 class HostRegistry:
     def __init__(self, db_path: str) -> None:
         self._store = HostRegistryStore(db_path)
         self._hosts: dict[str, HostInfo] = {host.host_id: host for host in self._store.load_hosts()}
+        self._stored_last_seen = {host_id: host.last_seen for host_id, host in self._hosts.items()}
 
     def register(
         self,
@@ -33,6 +38,7 @@ class HostRegistry:
             in_flight_by_model=(dict(existing.in_flight_by_model) if existing is not None else {}),
         )
         self._store.upsert(host_id, capabilities, capacity, at)
+        self._stored_last_seen[host_id] = at
 
     def get(self, host_id: str) -> HostInfo:
         if host_id not in self._hosts:
@@ -74,8 +80,16 @@ class HostRegistry:
         if host_id not in self._hosts:
             raise HostNotRegisteredError(host_id)
         self._hosts[host_id].last_seen = at
+        if at - self._stored_last_seen[host_id] < LAST_SEEN_WRITE_INTERVAL:
+            return
         self._store.update_last_seen(host_id, at)
+        self._stored_last_seen[host_id] = at
 
     def deregister(self, host_id: str) -> None:
         self._hosts.pop(host_id, None)
+        self._stored_last_seen.pop(host_id, None)
         self._store.delete(host_id)
+
+    async def flush(self) -> None:
+        """Wait until every registry write made so far is on disk."""
+        await self._store.flush()

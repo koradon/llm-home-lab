@@ -42,6 +42,23 @@ class HostRegistryStore(SqliteStore):
         capacity: HostCapacity,
         last_seen: datetime,
     ) -> None:
+        self._write(
+            self._upsert_row,
+            host_id,
+            json.dumps(asdict(capabilities)),
+            json.dumps(asdict(capacity)),
+            last_seen.isoformat(),
+        )
+
+    def update_last_seen(self, host_id: str, last_seen: datetime) -> None:
+        self._write(self._update_last_seen_row, host_id, last_seen.isoformat())
+
+    def delete(self, host_id: str) -> None:
+        self._write(self._delete_row, host_id)
+
+    def _upsert_row(
+        self, host_id: str, capabilities_json: str, capacity_json: str, last_seen: str
+    ) -> None:
         with self._connection() as conn:
             conn.execute(
                 "INSERT INTO hosts (host_id, capabilities, capacity, last_seen) "
@@ -50,21 +67,16 @@ class HostRegistryStore(SqliteStore):
                 "capabilities = excluded.capabilities, "
                 "capacity = excluded.capacity, "
                 "last_seen = excluded.last_seen",
-                (
-                    host_id,
-                    json.dumps(asdict(capabilities)),
-                    json.dumps(asdict(capacity)),
-                    last_seen.isoformat(),
-                ),
+                (host_id, capabilities_json, capacity_json, last_seen),
             )
 
-    def update_last_seen(self, host_id: str, last_seen: datetime) -> None:
+    def _update_last_seen_row(self, host_id: str, last_seen: str) -> None:
         with self._connection() as conn:
             conn.execute(
                 "UPDATE hosts SET last_seen = ? WHERE host_id = ?",
-                (last_seen.isoformat(), host_id),
+                (last_seen, host_id),
             )
 
-    def delete(self, host_id: str) -> None:
+    def _delete_row(self, host_id: str) -> None:
         with self._connection() as conn:
             conn.execute("DELETE FROM hosts WHERE host_id = ?", (host_id,))

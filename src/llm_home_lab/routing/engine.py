@@ -168,7 +168,9 @@ class RoutingEngine:
         Every use is written, so the store's updated_at order is the use order an engine
         restores when it loads, and that order also runs oldest to newest updated_at: expired
         and over-cap bindings are all at the least recently used end. The row and the drops
-        go in one transaction, and memory changes only once it has committed.
+        go in one transaction. Called on the event loop, the transaction is queued and memory
+        changes at once, so a dispatch never waits for the disk; called anywhere else, memory
+        changes only once the transaction has committed.
         """
         dropping: list[str] = []
         remaining = len(self._sticky_bindings) + (session_id not in self._sticky_bindings)
@@ -185,6 +187,11 @@ class RoutingEngine:
             del self._sticky_bindings[other_id]
         self._sticky_bindings[session_id] = _StickyBinding(backend_id, now)
         self._sticky_bindings.move_to_end(session_id)
+
+    async def flush(self) -> None:
+        """Wait until every sticky-session write made so far is on disk."""
+        if self._store is not None:
+            await self._store.flush()
 
     def select_backend(
         self,

@@ -48,6 +48,9 @@ class LMStudioBackend:
         self._model_aliases = model_aliases or {}
         self._alias_cursor: dict[str, int] = {}
 
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
     def _resolve_model(self, model: str) -> str:
         # Round-robins across the real LM Studio identifiers behind one client-facing model
         # name, so multiple loaded instances of the same model (each with its own full context)

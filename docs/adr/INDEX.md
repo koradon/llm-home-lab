@@ -34,3 +34,4 @@
 | [0030-lend-a-client-node-with-its-engine-stopped.md](0030-lend-a-client-node-with-its-engine-stopped.md) | Lend a client node with its engine stopped | accepted |
 | [0031-chat-and-operator-roles-for-api-keys.md](0031-chat-and-operator-roles-for-api-keys.md) | Chat and operator roles for API keys | accepted |
 | [0032-guard-metrics-and-serve-readiness-from-the-poller.md](0032-guard-metrics-and-serve-readiness-from-the-poller.md) | Guard /metrics with a key and serve readiness from the health poller | accepted |
+| [0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md](0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md) | Queue store writes off the event loop and close the backends the gateway stops using | accepted |

@@ -51,7 +51,10 @@ request-serving path if the `lms` binary is missing, times out, or the target ho
       returns `ExternalLoadStatus(available=False, status=None, queued=None, checked_at=at)`,
       logged once at `INFO` (not `ERROR`; a missing optional tool is not an orchestrator problem).
 - `main.py` gains `ORCHESTRATOR_LMS_BINARY_PATH` (default `"lms"`, resolved via `PATH`) and
-  `ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S` (default `2`), wired into `ExternalLoadProbe`.
+  `ORCHESTRATOR_EXTERNAL_LOAD_PROBE_INTERVAL_S`, wired into `ExternalLoadProbe`. Unset, the
+  `lms` probe's `cache_ttl` is twice `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S`: poll rounds start
+  more than one interval apart, so a shorter TTL would never be hit and every round would spawn
+  `lms ps`. The `llama-server` load probe then keeps its 2-second TTL.
 - `GET /v1/nodes` gains an `external_load` field per host:
   `{"available": bool, "status": str | null, "queued": int | null}`, sourced from
   the last completed per-host `ExternalLoadProbe.probe(...)` result recorded by the shared

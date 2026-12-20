@@ -51,7 +51,15 @@ multiple remote model hosts — this spec does not introduce a distributed contr
     `HostNotRegisteredError` if `host_id` is not registered. Backs the partial-update endpoint below
     so it can merge changed fields into current state without scanning `hosts()`.
   - `heartbeat(host_id, at)` — updates the host's last-seen timestamp. Raises if `host_id` is not
-    registered (a host must register before it can heartbeat).
+    registered (a host must register before it can heartbeat). Memory always holds the newest
+    timestamp; the stored row is rewritten only once the stored value is a minute old, since
+    `last_seen` is displayed and never drives routing or removal.
+  - Writes reach SQLite on the store's own writer thread, in the order they were made. Made on
+    the event loop, a write returns at once, so a heartbeat never waits for the disk; made
+    anywhere else, it waits and raises its error. `flush()` waits for every queued write. The
+    register, announce, update and deregister endpoints await it before they answer, and the
+    gateway awaits it when it stops
+    ([ADR 0034](../adr/0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md)).
   - `deregister(host_id)` — explicit, immediate removal. This is now the **only** removal path —
     see [ADR-0004](../adr/0004-persist-node-registry-no-auto-deregistration.md).
   - ~~`expire_stale(at, ttl)`~~ — **removed per ADR-0004**: a host is never removed from the
@@ -247,6 +255,12 @@ whole thing to `/v1/nodes/register`, or risk silently clearing fields it omitted
   `dataclasses.replace`, then call `registry.register(...)` with the merged result — so it inherits
   `register`'s existing behavior for free: in-flight count is preserved, and a changed `base_url`
   reconstructs the cached backend the same way a full re-registration does.
+- The gateway keeps one backend per node and URL. A change to a field the backend is built from
+  (`backend_type`, LM Studio's `model_aliases`, llama-server's `swap_mode`) replaces it; any other
+  change, such as the `context_window` a model switch brings, keeps it and its connections. A
+  replaced backend, the backend of a removed node and, at the next health round, a backend for a
+  URL the node no longer has are closed once no chat is using them
+  ([ADR 0034](../adr/0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md)).
 
 ### On-demand loading within a memory budget
 

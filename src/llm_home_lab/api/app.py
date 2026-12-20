@@ -79,6 +79,7 @@ from llm_home_lab.backends.client import (
 )
 from llm_home_lab.backends.http_stream import closing_chunks, collect_completion
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
+from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.backends.route_fallback import RouteFallbackBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -658,7 +659,7 @@ def create_app(
     backends_by_id: dict[str, ChatBackend] = {}
     # Every node and URL keeps its own backend, so a route change never closes or rebuilds
     # the backend of an operation that is still using the other one.
-    backends_by_route: dict[tuple[str, str], tuple[HostCapabilities, ChatBackend]] = {}
+    backend_pool = BackendPool(backend_factories)
     routes: dict[str, NodeRoute] = {}
     route_now = route_clock or time.monotonic
     silence_now = silence_clock or time.monotonic
@@ -676,17 +677,7 @@ def create_app(
         return route
 
     def _backend_at(host_id: str, capabilities: HostCapabilities, url: str) -> ChatBackend:
-        cached = backends_by_route.get((host_id, url))
-        if cached is not None and cached[0] == capabilities:
-            return cached[1]
-        # The factory reads the address from base_url, so it gets a copy that carries the
-        # route's URL. The registry's own record is never rewritten.
-        backend = backend_factories[capabilities.backend_type](replace(capabilities, base_url=url))
-        # The registry's host_id, not whatever the factory assigned, is the identifier
-        # routing/health/scheduling key on everywhere else.
-        backend.backend_id = host_id
-        backends_by_route[(host_id, url)] = (capabilities, backend)
-        return backend
+        return backend_pool.get(host_id, capabilities, url)
 
     def _backend_and_target(
         host_id: str, capabilities: HostCapabilities
@@ -715,7 +706,7 @@ def create_app(
         backend, target = _backend_and_target(host.host_id, capabilities)
         route = _route_for(host.host_id, capabilities)
         if target.kind != "lan" or route.endpoint("tailscale") is None:
-            return backend
+            return backend_pool.for_chat(backend)
 
         def fall_back(exc: BackendError) -> ChatBackend | None:
             api_logger.warning(
@@ -726,9 +717,9 @@ def create_app(
             after = route.report_fault("lan", target.url)
             if after is None or after.kind != "tailscale":
                 return None
-            return _backend_at(host.host_id, capabilities, after.url)
+            return backend_pool.for_chat(_backend_at(host.host_id, capabilities, after.url))
 
-        return RouteFallbackBackend(backend, fall_back)
+        return RouteFallbackBackend(backend_pool.for_chat(backend), fall_back)
 
     def _node_enabled(host_id: str) -> bool:
         return any(
@@ -743,8 +734,13 @@ def create_app(
         live_ids = {host.host_id for host in registry.hosts()}
         for stale_id in set(backends_by_id) - live_ids:
             del backends_by_id[stale_id]
-        for stale_key in [key for key in backends_by_route if key[0] not in live_ids]:
-            del backends_by_route[stale_key]
+        live_routes: set[tuple[str, str]] = set()
+        for host in registry.hosts():
+            endpoints = resolve_endpoints(host.capabilities.base_url, host.capabilities.addresses)
+            for url in (endpoints.lan_url, endpoints.tailscale_url):
+                if url is not None:
+                    live_routes.add((host.host_id, url))
+        backend_pool.keep_routes(live_routes)
         for stale_id in set(routes) - live_ids:
             del routes[stale_id]
         for stale_id in set(external_loads) - live_ids:
@@ -2260,6 +2256,9 @@ def create_app(
             for read in reads:
                 read.cancel()
             await asyncio.gather(*reads, return_exceptions=True)
+            await registry.flush()
+            await router.flush()
+            await backend_pool.wait_closed()
 
     app = FastAPI(lifespan=_lifespan)
     app.state.registry = registry
@@ -2557,6 +2556,9 @@ def create_app(
         if payload.swap_mode != "router":
             router_models.pop(payload.host_id, None)
             router_models_available.discard(payload.host_id)
+        # An operator's change is answered only once it is on disk; heartbeats and poll
+        # rounds never wait for the disk.
+        await registry.flush()
         return {"status": "registered"}
 
     @app.post("/v1/nodes/announce", status_code=202, response_model=None)
@@ -2622,6 +2624,7 @@ def create_app(
         registry.register(payload.node_id, capabilities, capacity, at=now)
         host = registry.get(payload.node_id)
         await _sync_client_host(host, force_capabilities=True)
+        await registry.flush()
         return {
             "status": "accepted",
             "node_id": payload.node_id,
@@ -2660,6 +2663,7 @@ def create_app(
         if capabilities.swap_mode != "router":
             router_models.pop(host_id, None)
             router_models_available.discard(host_id)
+        await registry.flush()
         return {"status": "updated"}
 
     @app.post("/v1/nodes/{host_id:path}/heartbeat")
@@ -2672,6 +2676,7 @@ def create_app(
         registry.deregister(host_id)
         _prune_backend_cache()
         health_monitor.forget(host_id)
+        await registry.flush()
         return {"status": "deregistered"}
 
     def _lease_body(
