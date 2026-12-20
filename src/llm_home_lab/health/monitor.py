@@ -1,9 +1,12 @@
 import logging
+from collections import deque
 from datetime import datetime, timedelta
 
 from llm_home_lab.health.models import BackendHealthState, FailoverEvent
 
 health_logger = logging.getLogger("llm_home_lab.health")
+
+DEFAULT_MAX_EVENTS = 1000
 
 
 class HealthMonitor:
@@ -12,17 +15,24 @@ class HealthMonitor:
         failure_threshold: int = 3,
         recovery_threshold: int = 2,
         cooldown: timedelta = timedelta(seconds=30),
+        max_events: int = DEFAULT_MAX_EVENTS,
     ) -> None:
         self._failure_threshold = failure_threshold
         self._recovery_threshold = recovery_threshold
         self._cooldown = cooldown
         self._states: dict[str, BackendHealthState] = {}
         self._model_states: dict[tuple[str, str], BackendHealthState] = {}
-        self._events: list[FailoverEvent] = []
+        self._events: deque[FailoverEvent] = deque(maxlen=max_events)
 
     @property
     def events(self) -> list[FailoverEvent]:
         return list(self._events)
+
+    def forget(self, backend_id: str) -> None:
+        """Drop the backend's health state and that of its models; its events stay."""
+        self._states.pop(backend_id, None)
+        for key in [key for key in self._model_states if key[0] == backend_id]:
+            del self._model_states[key]
 
     def is_healthy(self, backend_id: str, at: datetime) -> bool:
         return self._states.get(backend_id, BackendHealthState()).is_healthy

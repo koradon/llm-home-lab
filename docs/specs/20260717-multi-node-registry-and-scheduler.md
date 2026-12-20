@@ -14,7 +14,7 @@ expires on a TTL; reachability ("online"/"offline") is `HealthMonitor`'s concern
 via the API and the TUI rather than causing removal from the registry. A `SchedulingQueue` sits in front of
 [`RoutingEngine.select_backend`](../../src/llm_home_lab/routing/engine.py): it admits a request
 immediately if a candidate host has spare capacity, or queues it (priority first, fair within a
-priority) until a slot frees up. The orchestrator itself remains a single process managing
+priority) until a slot frees up, up to a bounded number of waiting requests. The orchestrator itself remains a single process managing
 multiple remote model hosts — this spec does not introduce a distributed control plane, so
 [ADR-0002](../adr/0002-sqlite-for-session-storage.md)'s SQLite choice is not revisited here.
 
@@ -29,8 +29,9 @@ multiple remote model hosts — this spec does not introduce a distributed contr
 - As the orchestrator, I want to know each host's capabilities and current capacity, so that
   routing only considers hosts that can actually serve a request right now.
 - As a caller, I want a request that arrives when every eligible host is at capacity to queue
-  rather than fail, and I want higher-priority requests served first, so that best-effort traffic
-  doesn't starve latency-sensitive traffic.
+  rather than fail while the queue has room, and to be told at once to retry later when it does
+  not, and I want higher-priority requests served first, so that best-effort traffic doesn't
+  starve latency-sensitive traffic.
 - As an operator, I want to inspect registered hosts and their metadata, so that I can diagnose
   capacity or scheduling problems without reading logs.
 - As a test author, I want registry and scheduler behavior driven by caller-supplied timestamps,
@@ -78,9 +79,13 @@ multiple remote model hosts — this spec does not introduce a distributed contr
     `session_id` monopolize a host while other sessions have requests waiting at that same tier —
     dispatch cycles round-robin across distinct `session_id`s present in that tier, rather than
     strict FIFO, so one chatty session can't starve others queued at the same priority.
-  - A request the queue cannot immediately dispatch is not dropped — it stays queued until a
+  - A request the queue has admitted is not dropped — it stays queued until a
     `dispatch` that is allowed to admit it runs and a host it may use has a free slot. Another
     request's poll does not remove it.
+  - **Bounded depth**: `SchedulingQueue(max_depth=...)` (`ORCHESTRATOR_MAX_QUEUE_DEPTH`, default
+    256) holds at most that many waiting requests. `enqueue` on a full queue raises
+    `QueueFullError`, which the gateway answers with `429`, error code `queue_full` and a
+    `Retry-After` header; requests already waiting are unaffected.
 - `main.py`'s hardcoded `candidates` list is replaced: `RoutingEngine.select_backend`'s
   `candidates` argument is now built from `HostRegistry.hosts()` (converted to
   `RoutingCandidate`), filtered by `HealthMonitor.is_healthy` exactly as today, so registry
@@ -297,7 +302,8 @@ registered host, any field absent from the request body keeps its existing value
 
 **A request queues when all eligible hosts are full**: if every host whose capabilities satisfy
 the request is at `max_concurrent_requests`, `dispatch` returns `None` for that request and it
-remains queued rather than failing.
+remains queued rather than failing. A request that finds the queue already holding its maximum
+depth is not queued: it gets `429` with `Retry-After`.
 
 **Freeing a slot unblocks the highest-priority waiter that host can serve**: when `release_slot`
 frees capacity on a host, `dispatch` admits the lowest-priority-number request among those that
@@ -358,9 +364,10 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-multi-no
   entirely.
 - ~~Whether `capabilities` needs a structured schema (e.g. supported model names)~~ — resolved,
   see "Model availability control" below: `HostCapabilities.allowed_models`.
-- Whether queued-but-undispatchable requests need a max queue depth or timeout (to fail loudly
-  instead of queuing forever when no host will ever satisfy them) is deferred — not required by
-  this issue's acceptance criteria, but worth flagging before production use.
+- ~~Whether queued requests need a max queue depth~~ — resolved: the queue holds at most
+  `ORCHESTRATOR_MAX_QUEUE_DEPTH` waiting requests and refuses more with `429` (see "Bounded
+  depth" above), and a waiting request gives up with `503` after
+  `ORCHESTRATOR_DISPATCH_WAIT_TIMEOUT_S`.
 - `DELETE /v1/nodes/{host_id}` does not currently work for a `host_id` containing `/` (e.g. a
   default host registered by base URL) — tracked as its own issue (see `.plan/issues/`); ADR-0004's
   "explicit deregistration is the only removal path" design depends on this being fixed.

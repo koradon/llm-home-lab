@@ -89,3 +89,9 @@ Feature: Monitoring, SLOs, and alerting
     Given auth is enabled and no Authorization header is presented
     When a client sends GET /v1/alerts
     Then the response is 401
+
+  Scenario: Request metrics hold one series per route template
+    Given two registered nodes with different host ids
+    When each node sends a heartbeat to /v1/nodes/{host_id}/heartbeat
+    Then the request metrics hold one series for /v1/nodes/{host_id}/heartbeat with both requests
+    And requests to paths that match no route share one unmatched series

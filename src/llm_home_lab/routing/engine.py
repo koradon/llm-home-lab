@@ -1,6 +1,8 @@
 import hashlib
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from llm_home_lab.api.models import ChatCompletionRequest, Message
 from llm_home_lab.routing.models import (
@@ -29,6 +31,14 @@ def _estimate_token_budget(request: ChatCompletionRequest) -> int:
 DEFAULT_PREFIX_AFFINITY_SLACK = 250.0
 DEFAULT_PREFIX_AFFINITY_MIN_CHARS = 200
 DEFAULT_PREFIX_AFFINITY_MAX_ENTRIES = 1024
+DEFAULT_STICKY_SESSION_TTL = timedelta(hours=24)
+DEFAULT_STICKY_SESSION_MAX_ENTRIES = 10_000
+
+
+@dataclass(frozen=True)
+class _StickyBinding:
+    backend_id: str
+    updated_at: datetime
 
 
 def _system_prompt_text(request: ChatCompletionRequest) -> str:
@@ -87,13 +97,24 @@ class RoutingEngine:
         prefix_affinity_slack: float = DEFAULT_PREFIX_AFFINITY_SLACK,
         prefix_affinity_min_chars: int = DEFAULT_PREFIX_AFFINITY_MIN_CHARS,
         prefix_affinity_max_entries: int = DEFAULT_PREFIX_AFFINITY_MAX_ENTRIES,
+        sticky_session_ttl: timedelta = DEFAULT_STICKY_SESSION_TTL,
+        sticky_session_max_entries: int = DEFAULT_STICKY_SESSION_MAX_ENTRIES,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        if sticky_session_ttl <= timedelta(0):
+            raise ValueError("sticky_session_ttl must be positive")
+        if sticky_session_max_entries < 1:
+            raise ValueError("sticky_session_max_entries must be at least 1")
         self._policy = policy
         self._sticky_sessions_enabled = sticky_sessions_enabled
+        self._sticky_ttl = sticky_session_ttl
+        self._sticky_max_entries = sticky_session_max_entries
+        self._now = clock or (lambda: datetime.now(UTC))
         self._store = StickySessionStore(sticky_db_path) if sticky_db_path is not None else None
-        self._sticky_assignments: dict[str, str] = (
-            self._store.load_assignments() if self._store is not None else {}
-        )
+        # Least recently used first; every entry is also a row in the store, when there is one.
+        self._sticky_bindings: OrderedDict[str, _StickyBinding] = OrderedDict()
+        if self._store is not None:
+            self._load_sticky_bindings(self._store)
         self._prefix_affinity_enabled = prefix_affinity_enabled
         self._prefix_affinity_slack = prefix_affinity_slack
         self._prefix_affinity_min_chars = prefix_affinity_min_chars
@@ -113,7 +134,57 @@ class RoutingEngine:
             self._prefix_assignments.popitem(last=False)
 
     def sticky_backend_for(self, session_id: str) -> str | None:
-        return self._sticky_assignments.get(session_id)
+        binding = self._live_sticky_binding(session_id, self._now())
+        return binding.backend_id if binding is not None else None
+
+    def _is_expired(self, binding: _StickyBinding, now: datetime) -> bool:
+        return now - binding.updated_at >= self._sticky_ttl
+
+    def _live_sticky_binding(self, session_id: str, now: datetime) -> _StickyBinding | None:
+        binding = self._sticky_bindings.get(session_id)
+        if binding is None or self._is_expired(binding, now):
+            return None
+        return binding
+
+    def _load_sticky_bindings(self, store: StickySessionStore) -> None:
+        now = self._now()
+        stale: list[str] = []
+        live: list[tuple[str, _StickyBinding]] = []
+        for session_id, backend_id, updated_at in store.load_assignments():
+            binding = _StickyBinding(backend_id, updated_at) if updated_at is not None else None
+            if binding is None or self._is_expired(binding, now):
+                stale.append(session_id)
+            else:
+                live.append((session_id, binding))
+        live.sort(key=lambda item: item[1].updated_at)
+        overflow = max(0, len(live) - self._sticky_max_entries)
+        stale.extend(session_id for session_id, _ in live[:overflow])
+        store.delete_many(stale)
+        self._sticky_bindings = OrderedDict(live[overflow:])
+
+    def _write_sticky(self, session_id: str, backend_id: str, now: datetime) -> None:
+        """Bind or refresh a session as the most recently used, dropping what that pushes out.
+
+        Every use is written, so the store's updated_at order is the use order an engine
+        restores when it loads, and that order also runs oldest to newest updated_at: expired
+        and over-cap bindings are all at the least recently used end. The row and the drops
+        go in one transaction, and memory changes only once it has committed.
+        """
+        dropping: list[str] = []
+        remaining = len(self._sticky_bindings) + (session_id not in self._sticky_bindings)
+        for other_id, binding in self._sticky_bindings.items():
+            if other_id == session_id:
+                continue
+            if remaining <= self._sticky_max_entries and not self._is_expired(binding, now):
+                break
+            dropping.append(other_id)
+            remaining -= 1
+        if self._store is not None:
+            self._store.save(session_id, backend_id, updated_at=now, dropping=dropping)
+        for other_id in dropping:
+            del self._sticky_bindings[other_id]
+        self._sticky_bindings[session_id] = _StickyBinding(backend_id, now)
+        self._sticky_bindings.move_to_end(session_id)
 
     def select_backend(
         self,
@@ -136,34 +207,37 @@ class RoutingEngine:
         context = RoutingContext(task_type=request.task_type, token_budget=token_budget)
         scores, matched_rules = _score_candidates(self._policy, eligible, context)
 
-        sticky_backend_id = (
-            self._sticky_assignments.get(session_id)
+        now = self._now()
+        sticky_binding = (
+            self._live_sticky_binding(session_id, now)
             if session_id is not None and self._sticky_sessions_enabled
             else None
         )
+        sticky_backend_id = sticky_binding.backend_id if sticky_binding is not None else None
 
         winner = min(
             eligible,
             key=lambda c: (-scores[c.backend.backend_id], c.backend.backend_id),
         )
         best_backend_id = winner.backend.backend_id
-        if sticky_backend_id is not None and sticky_backend_id in scores:
-            winner_backend_id = sticky_backend_id
+        if (
+            session_id is not None
+            and sticky_binding is not None
+            and sticky_binding.backend_id in scores
+        ):
+            winner_backend_id = sticky_binding.backend_id
+            self._write_sticky(session_id, winner_backend_id, now)
         elif (
             session_id is not None
             and sticky_backend_id is not None
             and sticky_backend_id == rebind_sticky_from
         ):
             winner_backend_id = best_backend_id
-            if self._store is not None:
-                self._store.save(session_id, winner_backend_id)
-            self._sticky_assignments[session_id] = winner_backend_id
+            self._write_sticky(session_id, winner_backend_id, now)
         elif session_id is not None and self._sticky_sessions_enabled:
             winner_backend_id = best_backend_id
-            if session_id not in self._sticky_assignments:
-                if self._store is not None:
-                    self._store.save(session_id, winner_backend_id)
-                self._sticky_assignments[session_id] = winner_backend_id
+            if sticky_binding is None:
+                self._write_sticky(session_id, winner_backend_id, now)
         else:
             winner_backend_id = best_backend_id
             prefix_key = (

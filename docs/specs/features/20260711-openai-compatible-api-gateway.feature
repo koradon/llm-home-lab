@@ -108,3 +108,9 @@ Feature: OpenAI-compatible chat completions gateway
     When the client posts a text request with generation controls omitted
     Then the backend receives the original text payload byte for byte
     And the response uses the existing text format
+
+  Scenario: A request body over the size limit is refused
+    Given the gateway's request body limit is 64 MiB
+    When the client posts a body one byte larger than 64 MiB, with or without Content-Length
+    Then the response is 413 with error code request_body_too_large
+    And a body exactly at the limit still reaches the handler

@@ -373,6 +373,24 @@ def test_pool_and_write_bounds_can_be_tuned_independently(monkeypatch, backend_t
     assert backend._client.timeout.write == 90
 
 
+def test_default_app_refuses_a_body_over_the_configured_limit(monkeypatch):
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", "false")
+    monkeypatch.setenv("ORCHESTRATOR_MAX_REQUEST_BODY_BYTES", "16")
+    client = TestClient(create_default_app())
+
+    at_limit = client.post("/v1/nodes/register", content=b"x" * 16)
+    over_limit = client.post("/v1/nodes/register", content=b"x" * 17)
+
+    assert (at_limit.status_code, over_limit.status_code) == (400, 413)
+
+
+def test_default_app_refuses_a_body_limit_below_one_byte_when_it_is_created(monkeypatch):
+    monkeypatch.setenv("ORCHESTRATOR_MAX_REQUEST_BODY_BYTES", "0")
+
+    with pytest.raises(ValueError, match="max_body_bytes"):
+        create_default_app()
+
+
 def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_path):
     sticky_db = tmp_path / "custom_sticky.db"
     monkeypatch.setenv("ORCHESTRATOR_STICKY_SESSIONS_DB_PATH", str(sticky_db))

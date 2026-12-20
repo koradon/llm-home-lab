@@ -92,3 +92,10 @@ Feature: Multi-node registry and scheduler
     When the registry's host list is queried
     Then that host's status is "offline"
     And that host still appears in the registry's host list
+
+  Scenario: A request that finds the queue full is refused with Retry-After
+    Given every eligible host is at capacity
+    And the scheduling queue already holds its maximum number of waiting requests
+    When another chat request arrives
+    Then the response is 429 with error code queue_full and a Retry-After header
+    And the requests already waiting are still served once a slot frees

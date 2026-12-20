@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import FastAPI
 
 from llm_home_lab.api.app import create_app
+from llm_home_lab.api.body_limit import DEFAULT_MAX_REQUEST_BODY_BYTES
 from llm_home_lab.backends.base import ChatBackend
 from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
@@ -23,9 +24,14 @@ from llm_home_lab.registry.llamaserver_load import LlamaCPPServerLoadProbe
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 from llm_home_lab.registry.multi_backend_load_probe import MultiBackendLoadProbe
 from llm_home_lab.registry.registry import HostRegistry
-from llm_home_lab.routing.engine import DEFAULT_PREFIX_AFFINITY_SLACK, RoutingEngine
+from llm_home_lab.routing.engine import (
+    DEFAULT_PREFIX_AFFINITY_SLACK,
+    DEFAULT_STICKY_SESSION_MAX_ENTRIES,
+    DEFAULT_STICKY_SESSION_TTL,
+    RoutingEngine,
+)
 from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
-from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.scheduling.queue import DEFAULT_MAX_QUEUE_DEPTH, SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
 
 DEFAULT_API_KEYS_FILE = "./config/api_keys.json"
@@ -193,6 +199,19 @@ def create_default_app() -> FastAPI:
         ),
         prefix_affinity_enabled=_prefix_affinity_enabled(),
         prefix_affinity_slack=_prefix_affinity_slack(),
+        sticky_session_ttl=timedelta(
+            seconds=float(
+                os.environ.get(
+                    "ORCHESTRATOR_STICKY_SESSION_TTL_S",
+                    str(DEFAULT_STICKY_SESSION_TTL.total_seconds()),
+                )
+            )
+        ),
+        sticky_session_max_entries=int(
+            os.environ.get(
+                "ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES", str(DEFAULT_STICKY_SESSION_MAX_ENTRIES)
+            )
+        ),
     )
     health_monitor = HealthMonitor()
     auth_enabled = _auth_enabled()
@@ -205,7 +224,11 @@ def create_default_app() -> FastAPI:
         registry=registry,
         router=router,
         health_monitor=health_monitor,
-        scheduling_queue=SchedulingQueue(),
+        scheduling_queue=SchedulingQueue(
+            max_depth=int(
+                os.environ.get("ORCHESTRATOR_MAX_QUEUE_DEPTH", str(DEFAULT_MAX_QUEUE_DEPTH))
+            )
+        ),
         backend_factories=BACKEND_FACTORIES,
         metrics_registry=MetricsRegistry(),
         alert_evaluator=_load_alert_evaluator(),
@@ -253,6 +276,11 @@ def create_default_app() -> FastAPI:
         model_idle_timeout_s=float(os.environ.get("ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S", "60")),
         min_default_model_nodes=_min_default_model_nodes(),
         max_nodes_per_model=_optional_int_env("ORCHESTRATOR_MAX_NODES_PER_MODEL"),
+        max_request_body_bytes=int(
+            os.environ.get(
+                "ORCHESTRATOR_MAX_REQUEST_BODY_BYTES", str(DEFAULT_MAX_REQUEST_BODY_BYTES)
+            )
+        ),
     )
 
 

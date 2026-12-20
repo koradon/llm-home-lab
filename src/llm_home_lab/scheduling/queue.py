@@ -5,6 +5,16 @@ from datetime import datetime
 from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.scheduling.models import QueueEntry
 
+DEFAULT_MAX_QUEUE_DEPTH = 256
+
+
+class QueueFullError(Exception):
+    """The queue already holds its maximum number of waiting requests."""
+
+    def __init__(self, max_depth: int) -> None:
+        super().__init__(f"the request queue is full ({max_depth} requests waiting); retry later")
+        self.max_depth = max_depth
+
 
 def _has_free_capacity(
     registry: HostRegistry,
@@ -19,7 +29,10 @@ def _has_free_capacity(
 
 
 class SchedulingQueue:
-    def __init__(self) -> None:
+    def __init__(self, max_depth: int = DEFAULT_MAX_QUEUE_DEPTH) -> None:
+        if max_depth < 1:
+            raise ValueError("max_depth must be at least 1")
+        self._max_depth = max_depth
         self._eligibility: dict[str, Callable[[], Collection[str]]] = {}
         self._entry_models: dict[str, str] = {}
         self._tiers: dict[int, dict[str, deque[QueueEntry]]] = {}
@@ -34,6 +47,8 @@ class SchedulingQueue:
         eligible_host_ids: Callable[[], Collection[str]] | None = None,
         model: str | None = None,
     ) -> None:
+        if self.depth() >= self._max_depth:
+            raise QueueFullError(self._max_depth)
         if eligible_host_ids is not None:
             self._eligibility[request_id] = eligible_host_ids
         if model is not None:

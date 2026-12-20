@@ -32,8 +32,14 @@ from pydantic import (
     create_model,
     field_validator,
 )
-from starlette.types import Receive
+from starlette.routing import BaseRoute, Match
+from starlette.types import Receive, Scope
 
+from llm_home_lab.api.body_limit import (
+    DEFAULT_MAX_REQUEST_BODY_BYTES,
+    RequestBodyLimitMiddleware,
+    check_max_body_bytes,
+)
 from llm_home_lab.api.lease_runtime import (
     CANONICAL_MODEL_ALIASES,
     gateway_build,
@@ -121,7 +127,7 @@ from llm_home_lab.registry.route import (
 )
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import NoAvailableBackendError, RoutingCandidate
-from llm_home_lab.scheduling.queue import SchedulingQueue
+from llm_home_lab.scheduling.queue import QueueFullError, SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore, Authorization
 
 access_logger = logging.getLogger("llm_home_lab.access")
@@ -139,6 +145,27 @@ METRICS_PATH = "/metrics"
 
 
 DEFAULT_MODEL_LOADING_RETRY_AFTER_S = 5
+QUEUE_FULL_RETRY_AFTER_S = 5
+
+UNMATCHED_ROUTE = "unmatched"
+
+
+def _route_template(routes: Sequence[BaseRoute], scope: Scope) -> str:
+    """The path template of the route serving ``scope``, such as ``/v1/nodes/{host_id}``.
+
+    Chosen as Starlette's router chooses: the first full match, else the first match on path
+    alone (a 405). Keying request metrics by it keeps one series per route, however many
+    node ids or other path values callers send.
+    """
+    partial: str | None = None
+    for route in routes:
+        match, _ = route.matches(scope)
+        template = getattr(route, "path_format", UNMATCHED_ROUTE)
+        if match is Match.FULL:
+            return str(template)
+        if match is Match.PARTIAL and partial is None:
+            partial = str(template)
+    return partial or UNMATCHED_ROUTE
 
 
 class ModelNotAvailableError(Exception):
@@ -604,6 +631,7 @@ def create_app(
     silence_clock: Callable[[], float] | None = None,
     silence_sleep: Callable[[float], Awaitable[None]] | None = None,
     model_inventory_ttl_s: float = 2.0,
+    max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -1190,6 +1218,21 @@ def create_app(
         async with state.status_lock:
             return await _read_client_host(host, state, force_capabilities=force_capabilities)
 
+    def _health_of(host: HostInfo) -> HealthMonitor:
+        """The monitor that takes a result about ``host``, as registered when it was read.
+
+        Once that registration is removed or replaced, the result goes to a throwaway monitor
+        instead: a probe or chat that finishes late can neither bring back a removed host's
+        health state nor record into, or release a trial of, the registration that followed.
+        """
+        try:
+            current = registry.get(host.host_id)
+        except HostNotRegisteredError:
+            return HealthMonitor()
+        if current.registration_id is host.registration_id:
+            return health_monitor
+        return HealthMonitor()
+
     def _same_client(host: HostInfo, state: _ClientNodeState) -> bool:
         return client_states.get(host.host_id) is state and any(
             current.host_id == host.host_id
@@ -1213,7 +1256,7 @@ def create_app(
             now = _health_now()
             state.status = None
             state.catalog_stale = True
-            health_monitor.record_probe(host.host_id, False, now)
+            _health_of(host).record_probe(host.host_id, False, now)
             external_loads[host.host_id] = ExternalLoadStatus(
                 available=False, status=None, queued=None, checked_at=now
             )
@@ -1223,7 +1266,7 @@ def create_app(
         if get_status is None or get_capabilities is None:
             health = await backend.check_health()
             now = _health_now()
-            health_monitor.record_probe(host.host_id, health.healthy, now)
+            _health_of(host).record_probe(host.host_id, health.healthy, now)
             return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
 
         try:
@@ -1238,7 +1281,7 @@ def create_app(
             state.status = None
             state.catalog_stale = True
             now = _health_now()
-            health_monitor.record_probe(host.host_id, False, now)
+            _health_of(host).record_probe(host.host_id, False, now)
             external_loads[host.host_id] = ExternalLoadStatus(
                 available=False, status=None, queued=None, checked_at=now
             )
@@ -1253,7 +1296,7 @@ def create_app(
         if status is None:
             state.status = None
             state.catalog_stale = True
-            health_monitor.record_probe(host.host_id, False, now)
+            _health_of(host).record_probe(host.host_id, False, now)
             external_loads[host.host_id] = ExternalLoadStatus(
                 available=False, status=None, queued=None, checked_at=now
             )
@@ -1272,7 +1315,7 @@ def create_app(
             except NodeAuthenticationError as exc:
                 if _same_client(host, state):
                     state.catalog_stale = True
-                    health_monitor.record_probe(host.host_id, False, now)
+                    _health_of(host).record_probe(host.host_id, False, now)
                 return {
                     "id": host.host_id,
                     "healthy": False,
@@ -1289,7 +1332,7 @@ def create_app(
                     route_target.kind, route_target.url, "wrong_node"
                 )
                 state.catalog_stale = True
-                health_monitor.record_probe(host.host_id, False, now)
+                _health_of(host).record_probe(host.host_id, False, now)
                 return {
                     "id": host.host_id,
                     "healthy": False,
@@ -1327,7 +1370,7 @@ def create_app(
             "releasing",
         )
         if not switching and not _lent_with_engine_stopped(host.host_id, status):
-            health_monitor.record_probe(host.host_id, status.ready, now)
+            _health_of(host).record_probe(host.host_id, status.ready, now)
         return {"id": host.host_id, "healthy": status.ready, "detail": status.state}
 
     def _serialize_client_models(host: HostInfo, at: datetime) -> list[dict[str, object]] | None:
@@ -1926,7 +1969,7 @@ def create_app(
             trial_owned = False
             reserved_host: HostInfo | None = None
             try:
-                if not health_monitor.claim_unhealthy_model_trial(
+                if not _health_of(host).claim_unhealthy_model_trial(
                     host.host_id, entry.id, probe_now
                 ):
                     continue
@@ -1977,14 +2020,14 @@ def create_app(
                     or backends_by_id.get(host.host_id) is not backend
                     or lease_book.is_held(host.host_id, _lease_now())
                 ):
-                    health_monitor.release_model_trial(host.host_id, entry.id)
+                    _health_of(host).release_model_trial(host.host_id, entry.id)
                     trial_owned = False
                     return
 
                 if probe_outcome == "loading":
-                    health_monitor.release_model_trial(host.host_id, entry.id)
+                    _health_of(host).release_model_trial(host.host_id, entry.id)
                 else:
-                    health_monitor.record_model_probe(
+                    _health_of(host).record_model_probe(
                         host.host_id,
                         entry.id,
                         healthy=probe_outcome == "success",
@@ -1995,7 +2038,7 @@ def create_app(
                 if reserved_host is not None:
                     _release_model_slot(reserved_host, entry.id)
                 if trial_owned:
-                    health_monitor.release_model_trial(host.host_id, entry.id)
+                    _health_of(host).release_model_trial(host.host_id, entry.id)
 
     def _silence_check(host: HostInfo) -> SilenceCheck | None:
         """The check for a chat on this client node, or ``None`` when it has no status to read."""
@@ -2092,14 +2135,14 @@ def create_app(
             backend, route_target = _backend_and_target(host.host_id, host.capabilities)
         except NodeUnroutableError as exc:
             now = _health_now()
-            health_monitor.record_probe(host.host_id, False, now)
+            _health_of(host).record_probe(host.host_id, False, now)
             external_loads[host.host_id] = ExternalLoadStatus(
                 available=False, status=None, queued=None, checked_at=now
             )
             return {"id": host.host_id, "healthy": False, "detail": str(exc)}
         health = await backend.check_health()
         now = _health_now()
-        health_monitor.record_probe(host.host_id, health.healthy, now)
+        _health_of(host).record_probe(host.host_id, health.healthy, now)
         if host.capabilities.swap_mode == "router":
             list_states = getattr(backend, "list_model_states", None)
             epoch = (
@@ -2227,6 +2270,11 @@ def create_app(
     app.state.dispatch_wait_timeout = dispatch_wait_timeout
     app.state.external_load_probe = external_load_probe
 
+    check_max_body_bytes(max_request_body_bytes)
+    # Added before the two middlewares below, so it runs inside them: auth answers first,
+    # and a 413 is still logged and counted.
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_bytes=max_request_body_bytes)
+
     @app.middleware("http")
     async def log_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -2248,7 +2296,10 @@ def create_app(
             latency_ms,
         )
         metrics_registry.record_request(
-            request.url.path, response.status_code, latency_ms, datetime.now(UTC)
+            _route_template(app.router.routes, request.scope),
+            response.status_code,
+            latency_ms,
+            datetime.now(UTC),
         )
         return response
 
@@ -2444,6 +2495,20 @@ def create_app(
             },
         )
 
+    @app.exception_handler(QueueFullError)
+    async def on_queue_full(request: Request, exc: QueueFullError) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(QUEUE_FULL_RETRY_AFTER_S)},
+            content={
+                "error": {
+                    "message": str(exc),
+                    "type": "rate_limit_error",
+                    "code": "queue_full",
+                }
+            },
+        )
+
     @app.exception_handler(LeaseRefusedError)
     async def on_lease_refused(request: Request, exc: LeaseRefusedError) -> JSONResponse:
         extra: dict[str, object] = {}
@@ -2606,6 +2671,7 @@ def create_app(
     async def deregister_node(host_id: str) -> dict[str, str]:
         registry.deregister(host_id)
         _prune_backend_cache()
+        health_monitor.forget(host_id)
         return {"status": "deregistered"}
 
     def _lease_body(
@@ -2781,7 +2847,7 @@ def create_app(
 
         node_state = client_states.setdefault(host.host_id, _ClientNodeState())
         _record_client_status(node_state, client_status)
-        health_monitor.record_probe(host.host_id, client_status.ready, _health_now())
+        _health_of(host).record_probe(host.host_id, client_status.ready, _health_now())
         is_ready = client_status.ready and client_status.active_model == model_id
         if is_ready and node_state.capabilities is not None:
             _apply_client_capabilities(host.host_id, node_state.capabilities, client_status, now)
@@ -2830,7 +2896,7 @@ def create_app(
             target_model is None or client_status.active_model == target_model
         )
         if is_ready:
-            health_monitor.record_probe(host.host_id, True, _health_now())
+            _health_of(host).record_probe(host.host_id, True, _health_now())
             if node_state.capabilities is not None:
                 _apply_client_capabilities(
                     host.host_id, node_state.capabilities, client_status, now
@@ -3672,7 +3738,7 @@ def create_app(
             else:
                 metrics_registry.record_failover_outcome(False, datetime.now(UTC))
 
-        if is_router_host and not health_monitor.claim_model_trial(
+        if is_router_host and not _health_of(reserved_host).claim_model_trial(
             decision.backend_id, request.model, _health_now()
         ):
             _release_model_slot(reserved_host, request.model)
@@ -3691,7 +3757,7 @@ def create_app(
                     request,
                     metrics_registry,
                     completion_log,
-                    health_monitor,
+                    lambda: _health_of(reserved_host),
                     decision.backend_id,
                     router_mode=is_router_host,
                     backend_model=backend_model,
@@ -3710,9 +3776,11 @@ def create_app(
             except BaseException as exc:
                 await chunks.aclose()
                 if is_router_host:
-                    health_monitor.release_model_trial(decision.backend_id, request.model)
+                    _health_of(reserved_host).release_model_trial(
+                        decision.backend_id, request.model
+                    )
                 if silence is not None and isinstance(exc, BackendDeliveryUncertainError):
-                    health_monitor.record_probe(
+                    _health_of(reserved_host).record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
                     _record_failover_failure(exc)
@@ -3742,7 +3810,7 @@ def create_app(
                     # follow.
                     chunks.discard_pending_error()
                     await chunks.aclose()
-                    health_monitor.record_probe(
+                    _health_of(reserved_host).record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
                     _record_failover_failure(pending)
@@ -3751,27 +3819,33 @@ def create_app(
                     chunks.discard_pending_error()
                     await chunks.aclose()
                     if _is_loading_response_error(pending):
-                        health_monitor.release_model_trial(decision.backend_id, request.model)
+                        _health_of(reserved_host).release_model_trial(
+                            decision.backend_id, request.model
+                        )
                         raise ModelLoadingError(
                             f"model {request.model!r} is currently loading; retry shortly"
                         ) from pending
                     if isinstance(pending, BackendConnectionError):
-                        if health_monitor.has_model_trial(decision.backend_id, request.model):
-                            health_monitor.record_model_probe(
+                        if _health_of(reserved_host).has_model_trial(
+                            decision.backend_id, request.model
+                        ):
+                            _health_of(reserved_host).record_model_probe(
                                 decision.backend_id,
                                 request.model,
                                 healthy=False,
                                 at=_health_now(),
                             )
                         else:
-                            health_monitor.release_model_trial(decision.backend_id, request.model)
+                            _health_of(reserved_host).release_model_trial(
+                                decision.backend_id, request.model
+                            )
                     if failover_in_play:
                         metrics_registry.record_failover_outcome(False, datetime.now(UTC))
                     raise pending
             elif pending is not None and is_router_host:
                 chunks.discard_pending_error()
                 await chunks.aclose()
-                health_monitor.release_model_trial(decision.backend_id, request.model)
+                _health_of(reserved_host).release_model_trial(decision.backend_id, request.model)
                 raise pending
             if failover_in_play:
                 metrics_registry.record_failover_outcome(True, datetime.now(UTC))
@@ -3808,7 +3882,9 @@ def create_app(
                     )
             except BackendError as exc:
                 if is_router_host and _is_loading_response_error(exc):
-                    health_monitor.release_model_trial(decision.backend_id, request.model)
+                    _health_of(reserved_host).release_model_trial(
+                        decision.backend_id, request.model
+                    )
                     raise ModelLoadingError(
                         f"model {request.model!r} is currently loading; retry shortly"
                     ) from exc
@@ -3816,18 +3892,22 @@ def create_app(
                 rejection = _request_rejection(exc)
                 if rejection is not None:
                     if is_router_host:
-                        health_monitor.release_model_trial(decision.backend_id, request.model)
+                        _health_of(reserved_host).release_model_trial(
+                            decision.backend_id, request.model
+                        )
                 elif is_router_host and (
                     not isinstance(exc, BackendConnectionError)
-                    or health_monitor.has_model_trial(decision.backend_id, request.model)
+                    or _health_of(reserved_host).has_model_trial(decision.backend_id, request.model)
                 ):
-                    health_monitor.record_model_probe(
+                    _health_of(reserved_host).record_model_probe(
                         decision.backend_id, request.model, healthy=False, at=_health_now()
                     )
                 else:
                     if is_router_host:
-                        health_monitor.release_model_trial(decision.backend_id, request.model)
-                    health_monitor.record_probe(
+                        _health_of(reserved_host).release_model_trial(
+                            decision.backend_id, request.model
+                        )
+                    _health_of(reserved_host).record_probe(
                         decision.backend_id, healthy=False, at=_health_now()
                     )
                 if rejection is not None:
@@ -3882,14 +3962,14 @@ def create_app(
                 )
                 completion_log.record(decision.backend_id, datetime.now(UTC), model=request.model)
             if is_router_host:
-                health_monitor.record_model_probe(
+                _health_of(reserved_host).record_model_probe(
                     decision.backend_id,
                     request.model,
                     healthy=is_healthy_completion,
                     at=_health_now(),
                 )
             else:
-                health_monitor.record_probe(
+                _health_of(reserved_host).record_probe(
                     decision.backend_id, healthy=is_healthy_completion, at=_health_now()
                 )
 
@@ -3918,10 +3998,10 @@ def create_app(
                 "usage": usage_payload,
             }
         finally:
-            if is_router_host and health_monitor.has_model_trial(
+            if is_router_host and _health_of(reserved_host).has_model_trial(
                 decision.backend_id, request.model
             ):
-                health_monitor.release_model_trial(decision.backend_id, request.model)
+                _health_of(reserved_host).release_model_trial(decision.backend_id, request.model)
 
     class _LeasePathMiddleware:
         """Outermost on purpose: auth and routing see the path with the token removed."""
@@ -3989,7 +4069,7 @@ async def _stream_chunks(
     request: ChatCompletionRequest,
     metrics_registry: MetricsRegistry,
     completion_log: CompletionLog,
-    health_monitor: HealthMonitor,
+    health_of: Callable[[], HealthMonitor],
     backend_id: str,
     *,
     router_mode: bool = False,
@@ -4058,17 +4138,17 @@ async def _stream_chunks(
         except BackendError as exc:
             if router_mode:
                 if _is_loading_response_error(exc):
-                    health_monitor.release_model_trial(backend_id, request.model)
+                    health_of().release_model_trial(backend_id, request.model)
                 elif isinstance(exc, BackendConnectionError):
-                    if health_monitor.has_model_trial(backend_id, request.model):
-                        health_monitor.record_model_probe(
+                    if health_of().has_model_trial(backend_id, request.model):
+                        health_of().record_model_probe(
                             backend_id, request.model, healthy=False, at=_health_now()
                         )
                     else:
-                        health_monitor.release_model_trial(backend_id, request.model)
-                        health_monitor.record_probe(backend_id, healthy=False, at=_health_now())
+                        health_of().release_model_trial(backend_id, request.model)
+                        health_of().record_probe(backend_id, healthy=False, at=_health_now())
                 elif _request_rejection(exc) is None:
-                    health_monitor.record_model_probe(
+                    health_of().record_model_probe(
                         backend_id, request.model, healthy=False, at=_health_now()
                     )
             if emitted:
@@ -4127,14 +4207,14 @@ async def _stream_chunks(
         if is_healthy_completion:
             completion_log.record(backend_id, datetime.now(UTC), model=request.model)
         if router_mode:
-            health_monitor.record_model_probe(
+            health_of().record_model_probe(
                 backend_id, request.model, healthy=is_healthy_completion, at=_health_now()
             )
         else:
-            health_monitor.record_probe(backend_id, healthy=is_healthy_completion, at=_health_now())
+            health_of().record_probe(backend_id, healthy=is_healthy_completion, at=_health_now())
 
         _finish_activity("completed" if is_healthy_completion else "failed")
         yield "data: [DONE]\n\n"
     finally:
-        if router_mode and health_monitor.has_model_trial(backend_id, request.model):
-            health_monitor.release_model_trial(backend_id, request.model)
+        if router_mode and health_of().has_model_trial(backend_id, request.model):
+            health_of().release_model_trial(backend_id, request.model)
