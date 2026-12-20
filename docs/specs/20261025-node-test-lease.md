@@ -79,14 +79,17 @@ release, and that call drops it.
 
 `POST /v1/node-leases/force-release` with `{"host_id": "..."}` drops a live lease without the
 token. A host with no live lease is `404`. This is the human override. It still requires an API
-key allowed on `/v1/node-leases`, like every other lease route.
+key allowed on `/v1/node-leases`, like every other lease route, and a key with a role needs the
+`operator` role: a `chat` key gets `403` `role_not_allowed`.
 
 `GET /v1/nodes` adds `lease` on each node: `null`, or `holder`, `expires_at`,
 `hard_expires_at`, `expiring_soon`, `allow_empty_routing` and `vacate`. `expiring_soon` is true when the sooner of the two
 timestamps is within 60 seconds. The response never includes the token.
 
 A key whose `allowed_path_prefixes` is only `/v1/chat/completions` can send a leased completion
-but cannot reserve. A prefix of `/v1/` covers both.
+but cannot reserve. A prefix of `/v1/` covers both. A `chat` role on top of `/v1/` keeps
+reserving, heartbeating, releasing and the lease runtime routes, and drops force-release and the
+node routes ([security baseline](../security-baseline.md#roles)).
 
 ### Lending a node with its engine stopped
 

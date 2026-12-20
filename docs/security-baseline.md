@@ -25,22 +25,28 @@ Edit (or create) the keys file:
 {
   "clients": [
     {
-      "client_id": "chat-client",
-      "allowed_path_prefixes": ["/v1/chat/completions"],
+      "client_id": "agents",
+      "role": "chat",
+      "allowed_path_prefixes": ["/v1/"],
       "keys": [{"key": "sk-...", "expires_at": null}]
     },
     {
-      "client_id": "node-operator",
-      "allowed_path_prefixes": ["/v1/nodes"],
+      "client_id": "operator",
+      "role": "operator",
+      "allowed_path_prefixes": ["/"],
       "keys": [{"key": "sk-...", "expires_at": null}]
     }
   ]
 }
 ```
 
-- `allowed_path_prefixes` is a list of path prefixes this client may reach — matched with a plain
-  `path.startswith(prefix)`, not per-HTTP-method. A client scoped to `/v1/nodes` can hit every
-  `/v1/nodes/*` endpoint (register, heartbeat, deregister, list).
+- `allowed_path_prefixes` is a list of path prefixes this client may reach, matched with a plain
+  `path.startswith(prefix)`.
+- `role` is optional: `"chat"` or `"operator"`. A request must pass both the client's prefixes
+  and its role. See [Roles](#roles) below. An entry without `role` is authorized by its prefixes
+  alone, for every HTTP method, exactly as key files worked before roles existed: a client
+  scoped to `/v1/nodes` can hit every `/v1/nodes/*` endpoint (register, heartbeat, deregister,
+  list).
 - `expires_at` is `null` for a key with no planned expiry, or an ISO-8601 timestamp string. A key
   past its `expires_at` is treated exactly like an unrecognized key: `401`.
 - Generate a key value yourself (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`)
@@ -48,6 +54,50 @@ Edit (or create) the keys file:
   below over hand-editing — it never wipes an old key out from under an in-flight client.
 
 Restart the orchestrator after editing the file.
+
+## Roles
+
+A role limits a client to a fixed set of routes, matched on the HTTP method and the exact path.
+The orchestrator checks it after the path prefixes.
+
+- **`operator`** reaches every route its prefixes allow.
+- **`chat`** reaches only the routes a model-using client needs:
+
+  | Method and path | What it is for |
+  | --- | --- |
+  | `POST /v1/chat/completions` | Chat completions, streaming or not |
+  | `GET /v1/capacity` | Capacity, overall or for one model |
+  | `GET /v1/nodes`, `GET /v1/alerts`, `GET /v1/activity` | Read-only fleet views |
+  | `POST /v1/node-leases`, `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases` | Reserve a node, keep the reservation alive and release it (`llm-home-lab-run`) |
+  | `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` | Runtime details of a reserved node |
+
+  A chat key gets `403` on everything else, including `POST /v1/nodes/register`,
+  `PATCH /v1/nodes/{host_id}`, `POST /v1/nodes/{host_id}/heartbeat`,
+  `DELETE /v1/nodes/{host_id}`, `POST /v1/nodes/announce` and
+  `POST /v1/node-leases/force-release`. A route added to the orchestrator later stays
+  operator-only until it is added to `CHAT_ROUTES` in `src/llm_home_lab/security/roles.py`.
+  A leased base URL (`/lease/{token}/v1/...`) is checked as the path without the prefix.
+
+Any other `role` value stops the orchestrator at startup with an error that names the client, so a
+misspelt role never leaves a client unrestricted.
+
+A request the role refuses is `403` with `error.code` `role_not_allowed`. A request outside the
+prefixes stays `403` with `error.code` `path_not_allowed`. `POST /v1/nodes/announce` keeps its
+own `403` with `error.code` `invalid_bearer` for any key it does not accept.
+
+The role checks the method and the path, not the request body: a chat key may still ask for
+`vacate` or `allow_empty_routing` when it reserves a node.
+
+### Recommended split
+
+| Client | `role` | `allowed_path_prefixes` |
+| --- | --- | --- |
+| Agents and apps that call models: OpenCode, `llm-ask`, `llm-home-lab-run`, the fleet view MCP server | `chat` | `["/v1/"]` |
+| The operator: the TUI dashboard, registering, editing and removing nodes, force-releasing a lease, node updates | `operator` | `["/"]` |
+
+Give each agent or app its own `chat` client entry, so the audit log names who sent a request and
+one key can be rotated without touching the others. `llm-home-lab-client` nodes announce
+themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`), not with a key file entry.
 
 ## Disabling auth (local testing only)
 
@@ -65,7 +115,8 @@ llm-home-lab-rotate-key <client_id> [--grace-period-hours 24] [--keys-file PATH]
 This generates a new key for `client_id`, appends it (never shown again after this run — copy it
 now), and stamps that client's other non-expiring keys with `expires_at = now + grace period`
 (default 24h) so they keep working until you've redistributed the new key and restarted every
-consumer. Keys that were already set to expire are left alone. Exits non-zero with a message on
+consumer. Keys that were already set to expire are left alone. The client's `role` and
+`allowed_path_prefixes` stay as they were. Exits non-zero with a message on
 stderr if `client_id` isn't in the file.
 
 The new key is printed to **stdout only** — it is never written to a log file, including the
@@ -77,7 +128,7 @@ Every authentication/authorization decision on a non-exempt path is logged via a
 `llm_home_lab.audit` logger, one line per request:
 
 ```
-client_id=<id-or-"unknown"> method=<METHOD> path=<path> outcome=<allowed|blocked> reason=<ok|missing_token|invalid_token|path_not_allowed>
+client_id=<id-or-"unknown"> method=<METHOD> path=<path> outcome=<allowed|blocked> reason=<ok|missing_token|invalid_token|path_not_allowed|role_not_allowed>
 ```
 
 `ToolStateManager.record_terminal_invocation`/`record_filesystem_invocation` calls also log one

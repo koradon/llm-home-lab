@@ -34,6 +34,27 @@ Feature: Security and governance baseline
     Then the request reaches the route handler
     And an audit entry is recorded with that client's client_id and reason "ok"
 
+  Scenario: A chat role key is forbidden from node and lease control routes
+    Given a client with the chat role whose allowed path prefixes cover "/v1/"
+    When that client's valid token is presented for POST /v1/nodes/register, DELETE /v1/nodes/{host_id} or POST /v1/node-leases/force-release
+    Then the response is 403 with error code "role_not_allowed"
+    And an audit entry is recorded with that client's client_id and reason "role_not_allowed"
+
+  Scenario: A chat role key reaches chat completions and its own node lease
+    Given a client with the chat role whose allowed path prefixes cover "/v1/"
+    When that client sends a chat completion, reserves a node, heartbeats and releases the lease
+    Then each request reaches its route handler
+
+  Scenario: A key without a role, or with the operator role, keeps prefix-only authorization
+    Given a client with no role, or with the operator role, whose allowed path prefixes cover "/v1/"
+    When that client's valid token is presented for POST /v1/nodes/register
+    Then the request reaches the route handler
+
+  Scenario: An unknown role stops the key file from loading
+    Given a key file entry whose role is neither "chat" nor "operator"
+    When the key file is loaded
+    Then loading fails with an error naming the client and the role
+
   Scenario: Health probes bypass authentication
     Given no Authorization header is presented
     When a request is made to /health/live or /health/ready

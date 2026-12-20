@@ -32,3 +32,4 @@
 | [0028-per-lease-opt-in-to-empty-routing.md](0028-per-lease-opt-in-to-empty-routing.md) | Per-lease opt-in to empty routing, and waiting for a held node | accepted |
 | [0029-send-a-lost-chat-once-more-to-another-node-first.md](0029-send-a-lost-chat-once-more-to-another-node-first.md) | Send a lost chat once more, to another node first | accepted |
 | [0030-lend-a-client-node-with-its-engine-stopped.md](0030-lend-a-client-node-with-its-engine-stopped.md) | Lend a client node with its engine stopped | accepted |
+| [0031-chat-and-operator-roles-for-api-keys.md](0031-chat-and-operator-roles-for-api-keys.md) | Chat and operator roles for API keys | accepted |

@@ -1,7 +1,9 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-from llm_home_lab.security.key_store import ApiKeyStore
+import pytest
+
+from llm_home_lab.security.key_store import ApiKeyStore, Authorization
 from llm_home_lab.security.models import ApiKey, ClientConfig
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -66,18 +68,18 @@ def test_authenticate_accepts_a_key_whose_expiry_is_still_in_the_future():
     assert identity is not None
 
 
-def test_is_authorized_true_when_path_matches_an_allowed_prefix():
+def test_authorize_allows_a_path_that_matches_an_allowed_prefix():
     store = ApiKeyStore([_client(allowed_path_prefixes=["/v1/chat/completions"])])
     identity = store.authenticate("sk-abc", at=T0)
 
-    assert store.is_authorized(identity, "/v1/chat/completions") is True
+    assert store.authorize(identity, "POST", "/v1/chat/completions") is Authorization.ALLOWED
 
 
-def test_is_authorized_false_when_path_matches_no_allowed_prefix():
+def test_authorize_refuses_a_path_that_matches_no_allowed_prefix():
     store = ApiKeyStore([_client(allowed_path_prefixes=["/v1/chat/completions"])])
     identity = store.authenticate("sk-abc", at=T0)
 
-    assert store.is_authorized(identity, "/v1/nodes") is False
+    assert store.authorize(identity, "GET", "/v1/nodes") is Authorization.PATH_NOT_ALLOWED
 
 
 def test_two_valid_keys_for_the_same_client_both_authenticate_during_a_rotation_window():
@@ -147,3 +149,62 @@ def test_from_file_parses_an_expires_at_timestamp(tmp_path):
     store = ApiKeyStore.from_file(str(keys_file))
 
     assert store.authenticate("sk-old", at=T0) is None
+
+
+def _keys_file_with(tmp_path, client: dict[str, object]):
+    keys_file = tmp_path / "api_keys.json"
+    keys_file.write_text(json.dumps({"clients": [client]}))
+    return str(keys_file)
+
+
+# Issue #163: a key file entry may name a role; an entry without one keeps prefix-only meaning.
+def test_from_file_applies_a_chat_role_on_top_of_the_path_prefixes(tmp_path):
+    keys_file = _keys_file_with(
+        tmp_path,
+        {
+            "client_id": "opencode-agent",
+            "role": "chat",
+            "allowed_path_prefixes": ["/v1/"],
+            "keys": [{"key": "sk-agent", "expires_at": None}],
+        },
+    )
+    store = ApiKeyStore.from_file(keys_file)
+    identity = store.authenticate("sk-agent", at=T0)
+
+    register = store.authorize(identity, "POST", "/v1/nodes/register")
+    chat = store.authorize(identity, "POST", "/v1/chat/completions")
+
+    assert register is Authorization.ROLE_NOT_ALLOWED
+    assert chat is Authorization.ALLOWED
+
+
+def test_from_file_keeps_prefix_only_authorization_for_an_entry_without_a_role(tmp_path):
+    keys_file = _keys_file_with(
+        tmp_path,
+        {
+            "client_id": "opencode-agent",
+            "allowed_path_prefixes": ["/v1/"],
+            "keys": [{"key": "sk-agent", "expires_at": None}],
+        },
+    )
+    store = ApiKeyStore.from_file(keys_file)
+    identity = store.authenticate("sk-agent", at=T0)
+
+    authorization = store.authorize(identity, "POST", "/v1/nodes/register")
+
+    assert authorization is Authorization.ALLOWED
+
+
+def test_from_file_refuses_an_unknown_role_instead_of_ignoring_it(tmp_path):
+    keys_file = _keys_file_with(
+        tmp_path,
+        {
+            "client_id": "opencode-agent",
+            "role": "chats",
+            "allowed_path_prefixes": ["/v1/"],
+            "keys": [{"key": "sk-agent", "expires_at": None}],
+        },
+    )
+
+    with pytest.raises(ValueError, match="opencode-agent.*'chats'"):
+        ApiKeyStore.from_file(keys_file)

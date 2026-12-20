@@ -1,4 +1,5 @@
 import argparse
+import dataclasses
 import json
 import os
 import secrets
@@ -51,11 +52,7 @@ def rotate_client_key(
             for k in client.keys
         ]
         updated.append(
-            ClientConfig(
-                client_id=client.client_id,
-                allowed_path_prefixes=client.allowed_path_prefixes,
-                keys=[*expiring_keys, ApiKey(key=new_key, expires_at=None)],
-            )
+            dataclasses.replace(client, keys=[*expiring_keys, ApiKey(key=new_key, expires_at=None)])
         )
     if not found:
         raise ClientNotFoundError(client_id)
