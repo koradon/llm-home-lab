@@ -41,6 +41,10 @@ credentials returns `403` (`invalid_bearer`). With a valid credential, announcin
 registered as static returns `409` (`node_not_client_discovered`), as it does today. Neither refusal
 changes the registry or triggers an outbound probe.
 
+When gateway auth is disabled and the gateway has any node token or announce credential configured,
+it refuses to start on a non-loopback address and still requires a valid announce credential for
+`POST /v1/nodes/announce` on loopback.
+
 A node refusing authentication is distinct from an unreachable node: an auth refusal alone does
 not trigger a route switch or retry with another credential. Credential values never appear in
 registry records, announce payloads, logs, or diagnostics.
