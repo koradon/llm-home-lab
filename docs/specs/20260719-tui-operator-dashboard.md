@@ -90,7 +90,8 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
   dependencies in `pyproject.toml` `[project].dependencies` — the TUI is not optional.
 - New entry point: `[project.scripts] llm-home-lab-tui = "llm_home_lab.tui.app:run"`.
 - Operators wanting to use the TUI add a client entry to `config/api_keys.json` scoped via
-  `allowed_path_prefixes: ["/v1/nodes"]` (`/metrics` is already auth-exempt) — no
+  `allowed_path_prefixes: ["/v1/nodes", "/metrics"]` (`/metrics` needs a key since
+  [ADR 0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)) — no
   change to `ApiKeyStore`/`ClientConfig` needed, this is purely a new client entry.
 
 ## Behavior

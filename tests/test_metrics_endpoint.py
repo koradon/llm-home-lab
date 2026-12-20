@@ -91,7 +91,7 @@ def _app_for(
 
 
 def test_metrics_endpoint_returns_prometheus_text():
-    client = TestClient(_app_for())
+    client = TestClient(_app_for(), headers=AUTH_HEADERS)
 
     response = client.get("/metrics")
 
@@ -100,13 +100,13 @@ def test_metrics_endpoint_returns_prometheus_text():
     assert "llm_home_lab_availability_ratio 1.0" in response.text
 
 
-def test_metrics_endpoint_is_reachable_without_authentication():
+def test_metrics_endpoint_rejects_a_request_without_a_key_while_auth_is_on():
+    # docs/adr/0032: /metrics needs a key or the scrape token while auth is on.
     client = TestClient(_app_for())
 
     response = client.get("/metrics")
 
-    assert response.status_code != 401
-    assert response.status_code != 403
+    assert response.status_code == 401
 
 
 def test_a_successful_chat_completion_records_token_usage():

@@ -46,6 +46,14 @@ if healthy, returns HTTP 200 with `{"status": "ok", "backends": [{"id": ..., "he
 unhealthy, returns HTTP 503 with `{"status": "unavailable", "backends": [{"id": ..., "healthy":
 false, "detail": ...}]}`.
 
+**Readiness while the background poller runs**: once the health poller
+([ADR-0006](../adr/0006-background-health-poller.md)) has finished a round, `GET /health/ready`
+answers with that round's per-backend results, in the same shape and with the same 200/503 rule,
+and calls no backend itself. The answer is at most one poll interval plus one round old. Before
+the first round finishes, after a round fails, or with the poller disabled, it calls the health
+checks on demand as above
+([ADR-0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)).
+
 **Request logging**: every request (health checks included) produces exactly one structured log
 line after the response is generated, carrying request id, method, path, status code, and
 latency. A request arriving with an `X-Request-ID` header reuses that id instead of generating a
@@ -77,8 +85,10 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260711-health-a
 
 ## Open Questions
 
-- Should `/health/ready` cache the backend health check result for a short window to avoid
+- ~~Should `/health/ready` cache the backend health check result for a short window to avoid
   hammering the backend on frequent liveness probes, or is a fresh check per call acceptable at
-  this scale?
+  this scale?~~ Resolved by
+  [ADR-0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md): it answers from
+  the background poller's latest round while the poller runs.
 - Exact structured log format (plain key=value vs. JSON lines) — deferred to whatever the chosen
   logging setup makes easiest; not a wire contract, so lower stakes than the HTTP behavior above.

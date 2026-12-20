@@ -246,6 +246,7 @@ def create_default_app() -> FastAPI:
         ),
         lease_settings=lease_settings_from_env(),
         node_token=os.environ.get("LLM_HOME_LAB_NODE_TOKEN") or None,
+        metrics_token=os.environ.get("ORCHESTRATOR_METRICS_TOKEN") or None,
         min_model_dwell_s=float(os.environ.get("ORCHESTRATOR_MIN_MODEL_DWELL_S", "30")),
         model_idle_timeout_s=float(os.environ.get("ORCHESTRATOR_MODEL_IDLE_TIMEOUT_S", "60")),
         min_default_model_nodes=_min_default_model_nodes(),

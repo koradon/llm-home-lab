@@ -6,7 +6,7 @@ Feature: Monitoring, SLOs, and alerting
 
   Scenario: /metrics exposes current SLIs in Prometheus format
     Given the orchestrator has served some requests and has registered hosts
-    When a client sends GET /metrics
+    When a client with a key scoped to /metrics, or the scrape token, sends GET /metrics
     Then the response is 200 with content-type "text/plain; version=0.0.4"
     And the body includes availability, p95 latency, host saturation, queue depth, and token usage
 

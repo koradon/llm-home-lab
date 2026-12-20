@@ -60,6 +60,18 @@ Feature: Security and governance baseline
     When a request is made to /health/live or /health/ready
     Then the response is not 401 or 403
 
+  Scenario: Metrics need a key while auth is on
+    Given auth is enabled
+    And no Authorization header is presented
+    When a request is made to /metrics
+    Then the response is 401
+
+  Scenario: The scrape token reads metrics and nothing else
+    Given auth is enabled and a scrape token is configured
+    When the scrape token is presented to /metrics
+    Then the response is 200
+    And the same token presented to any other protected path is rejected with 401
+
   Scenario: Two valid keys for the same client both authenticate during a rotation window
     Given a client has an old key with a future expires_at and a newly issued key
     When either key is presented

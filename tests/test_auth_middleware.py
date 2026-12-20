@@ -51,7 +51,7 @@ def _key_store(clients=None) -> ApiKeyStore:
     )
 
 
-def _app(key_store=None, auth_enabled=True):
+def _app(key_store=None, auth_enabled=True, metrics_token=None):
     registry = HostRegistry(new_registry_db_path())
     backend = FakeBackend()
     registry.register(
@@ -72,6 +72,7 @@ def _app(key_store=None, auth_enabled=True):
         key_store=key_store if key_store is not None else (_key_store() if auth_enabled else None),
         auth_enabled=auth_enabled,
         external_load_probe=inert_external_load_probe(),
+        metrics_token=metrics_token,
     )
 
 
@@ -151,6 +152,38 @@ def test_health_probes_bypass_authentication():
 
     assert live.status_code == 200
     assert ready.status_code in (200, 503)
+
+
+# docs/adr/0032: /metrics takes either a client key scoped to it or the separate scrape token.
+
+
+def test_a_key_scoped_to_metrics_can_read_metrics():
+    scraper = ClientConfig(
+        client_id="dashboard",
+        allowed_path_prefixes=["/v1/nodes", "/metrics"],
+        keys=[ApiKey(key="sk-dashboard", expires_at=None)],
+    )
+    client = TestClient(_app(key_store=_key_store([scraper])))
+
+    response = client.get("/metrics", headers={"Authorization": "Bearer sk-dashboard"})
+
+    assert response.status_code == 200
+
+
+def test_the_scrape_token_can_read_metrics():
+    client = TestClient(_app(metrics_token="scrape-secret"))
+
+    response = client.get("/metrics", headers={"Authorization": "Bearer scrape-secret"})
+
+    assert response.status_code == 200
+
+
+def test_the_scrape_token_opens_no_other_path():
+    client = TestClient(_app(metrics_token="scrape-secret"))
+
+    response = client.get("/v1/nodes", headers={"Authorization": "Bearer scrape-secret"})
+
+    assert response.status_code == 401
 
 
 def test_auth_disabled_allows_a_request_with_no_authorization_header():
