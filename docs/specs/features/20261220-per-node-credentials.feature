@@ -49,7 +49,7 @@ Feature: Per-node credentials
     Then the gateway uses the same node token for the same node ID
 
   Scenario Outline: An authentication refusal does not trigger a route or credential change
-    Given a node is routed over LAN and also has an eligible Tailscale route
+    Given a node uses a protected LAN route and has an eligible Tailscale route
     When the node refuses authentication with HTTP <status> on a gateway status request over LAN
     Then the active route stays on LAN
     And the gateway does not retry the request using a different credential
