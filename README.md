@@ -585,10 +585,11 @@ value as the client base. Do not append another `/v1`.
 A refusal exits 2 and prints which nodes exist, who holds them, and until when. An unreachable
 orchestrator exits 3. The command's own exit code is passed through. `--node` and `--model`
 choose the node. `--wait SECONDS` (default 0) retries every 5 s while the gateway marks the
-refusal waitable (the node is held or switching) and exits 2 with the last refusal at the
-deadline. Node updates run with no traffic, so they pass `--node` with `--allow-empty-routing`:
-that one lease may take the last serving node, and chat requests meanwhile get an immediate 503
-worded as maintenance. Agents never pass it; every other lease keeps the minimum above
+refusal waitable (the node is held or switching, including a node that still holds an earlier
+vacate) and exits 2 with the last refusal at the deadline. Node updates run with no traffic, so
+they pass `--node` with `--allow-empty-routing`: that one lease may take the last serving node,
+and chat requests meanwhile get an immediate 503 worded as maintenance. Agents never pass it;
+every other lease keeps the minimum above
 ([ADR 0028](docs/adr/0028-per-lease-opt-in-to-empty-routing.md)). Details, including
 force-release, are in
 [the node test lease spec](docs/specs/20261025-node-test-lease.md).
