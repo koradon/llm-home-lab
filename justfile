@@ -1,5 +1,6 @@
-# Listens on 0.0.0.0 (the gateway default) with auth disabled unless ORCHESTRATOR_AUTH_ENABLED
-# is set, so LAN hosts can connect. Use only on a trusted home network.
+# Auth is disabled unless ORCHESTRATOR_AUTH_ENABLED is set. Listens on 127.0.0.1 (the gateway
+# default); set ORCHESTRATOR_HOST to accept connections from other hosts. The gateway refuses to
+# start with auth disabled on a non-loopback address while LLM_HOME_LAB_NODE_TOKEN is set.
 start:
     ORCHESTRATOR_LMS_BINARY_PATH="${ORCHESTRATOR_LMS_BINARY_PATH:-/nonexistent}" ORCHESTRATOR_AUTH_ENABLED="${ORCHESTRATOR_AUTH_ENABLED:-false}" uv run llm-home-lab
 

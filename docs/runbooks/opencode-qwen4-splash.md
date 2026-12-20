@@ -8,22 +8,41 @@ active
 
 Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enabled for Qwen. The [ready-to-use provider file](../../config/opencode/llm-home-lab.json) points to `http://127.0.0.1:8080/v1`.
 
-The token-free provider requires a gateway already configured with `ORCHESTRATOR_AUTH_ENABLED=false`, as intended for the home-network setup. An authentication-enabled gateway is the default, returns HTTP 401 for a request without credentials, and requires a separately configured token. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
+The token-free provider works only with a gateway on the same machine that runs with `ORCHESTRATOR_AUTH_ENABLED=false`, such as `just start` with its defaults. An authentication-enabled gateway is the default and returns HTTP 401 for a request without credentials. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled. For an authenticated gateway, add a client for OpenCode to the [keys file](../security-baseline.md#adding-a-client) whose `allowed_path_prefixes` cover `/v1/chat/completions`, export its key as `ORCHESTRATOR_API_KEY` where OpenCode runs, and give the provider that key as described after the installer below. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 
-For the home-network setup, `just start` starts the gateway on all interfaces (`0.0.0.0`) with
-auth disabled by default, so the Minis can connect over the LAN.
-Run `just tui` in a separate terminal to open the dashboard. It uses
-`ORCHESTRATOR_BASE_URL` when set and otherwise connects to `http://127.0.0.1:8080`.
-Set `ORCHESTRATOR_API_KEY` for the TUI if you enable gateway authentication.
+`just start` starts the gateway with auth disabled by default and listens on `127.0.0.1`.
+For the Minis to connect over the LAN, start it with auth enabled and a LAN-facing address:
+
+```sh
+ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
+```
+
+With `LLM_HOME_LAB_NODE_TOKEN` set, the gateway refuses to start on a LAN-facing address with
+auth disabled; see the [start-up check](../security-baseline.md#bind-address-and-start-up-check).
+Export the gateway's address as `ORCHESTRATOR_BASE_URL`: `http://127.0.0.1:8080` with the
+default bind or `0.0.0.0`, or `http://<LAN address>:8080` when `ORCHESTRATOR_HOST` names the LAN
+address only, which `127.0.0.1` does not reach. The TUI, the lease runner and the commands below
+read it; OpenCode's `settings.baseURL` takes the same address with `/v1` appended.
+Run `just tui` in a separate terminal to open the dashboard.
+With gateway authentication enabled, export as `ORCHESTRATOR_API_KEY` a key with the
+[dashboard's permissions](../../README.md#terminal-dashboard-tui). The `curl` commands below send
+the same variable through standard input, which keeps the key out of the process list; leave it
+empty for a gateway with auth disabled.
 
 Before installing or upgrading the provider, configure each Mini eligible to serve
 Qwen to use `--max-context 1024K` in its Splash command. Splash interprets `K` as
 1024 and `1M` as 1000000. Apply the change in each node's configuration.
-Query `GET /v1/nodes` on the gateway you will use and confirm that
-`nodes[].models[].context_window` is `1048576` for `qwen4-35b-a3b` on every
-eligible Mini. An unupgraded Mini still reports `131072`. Wait for all eligible
-Minis to report the target before rolling out the provider or sending a prompt
-above `131072` tokens.
+Query `GET /v1/nodes` on the gateway you will use:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl -fsS -H @- "$ORCHESTRATOR_BASE_URL/v1/nodes"
+```
+
+Confirm that `nodes[].models[].context_window` is `1048576` for `qwen4-35b-a3b` on every
+eligible Mini. On an authenticated gateway the key's prefixes must cover `/v1/nodes`. An
+unupgraded Mini still reports `131072`. Wait for all eligible Minis to report the target before
+rolling out the provider or sending a prompt above `131072` tokens.
 
 From the repository root, use `just` and `uv` to install the provider with the project's Python 3.12 or later.
 
@@ -40,6 +59,10 @@ If the installer reports “Already installed”, edit the file named in that me
 - Set `models["qwen4-35b-a3b"].limit.context` to `1048576`.
 - Set `settings.headerTimeout` and `settings.chunkTimeout` to `1800000` ms.
 - Set `settings.timeout` to `3600000` ms.
+
+The installer adds the provider without a key. For an authenticated gateway, add
+`"apiKey": "{env:ORCHESTRATOR_API_KEY}"` to the provider's `settings`; OpenCode then sends the
+value of `ORCHESTRATOR_API_KEY` as the Bearer token on each request.
 
 For a running OpenCode service, run `opencode reload` after the install or edit, then run `opencode models`.
 
@@ -61,18 +84,19 @@ Use `opencode models` to confirm registration. This lists the models from the in
 
 Use a lease for a diagnostic that needs a specific Mini. Lease one Mini at a time through the gateway. The runner switches that node to Splash, renews the lease during the OpenCode run, and releases it on exit. The other Minis remain available for production. Before sending a prompt above 131072 tokens through the lease, apply the Splash setting and verify the per-model context window as described above for the leased Mini.
 
-Run from the repository root. Replace the gateway address and node name as needed. This short smoke test uses a 600-second lease ceiling and asks OpenCode to reply with READY. It creates an isolated configuration from the same provider file and uses the leased gateway URL provided by the runner.
+Run from the repository root with `ORCHESTRATOR_BASE_URL` set as above. Replace the node name as needed. On an authenticated gateway, export `ORCHESTRATOR_API_KEY` first: the runner and the isolated OpenCode configuration send it, so the key's prefixes must cover `/v1/node-leases`, `/v1/chat/completions` and `/v1/nodes`. This short smoke test uses a 600-second lease ceiling and asks OpenCode to reply with READY. It creates an isolated configuration from the same provider file and uses the leased gateway URL provided by the runner.
 
 ```sh
 run_dir="$(mktemp -d)"
 jq '.providers["llm-home-lab"].settings.baseURL = "{env:ORCHESTRATOR_BASE_URL}"
+    | .providers["llm-home-lab"].settings.apiKey = "{env:ORCHESTRATOR_API_KEY}"
     | .plugins = ["-opencode.provider.ollama", "-opencode.provider.lmstudio",
                   "-opencode.provider.vllm"]' \
   config/opencode/llm-home-lab.json > "$run_dir/opencode.jsonc"
 
 ORCHESTRATOR_LMS_BINARY_PATH=/nonexistent \
 uv run llm-home-lab-run \
-  --base-url http://127.0.0.1:8080 \
+  --base-url "$ORCHESTRATOR_BASE_URL" \
   --node MacMiniM632GB1 \
   --model qwen4-35b-a3b \
   --holder opencode-qwen4 \
@@ -95,7 +119,8 @@ uv run llm-home-lab-run \
 Verify the answer, then confirm the leased Mini returned to `gemma-4-e4b` with eight slots and a null holder through the gateway:
 
 ```sh
-curl -fsS http://127.0.0.1:8080/v1/nodes |
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" |
+  curl -fsS -H @- "$ORCHESTRATOR_BASE_URL/v1/nodes" |
   jq '.nodes[] | select(.host_id == "MacMiniM632GB1") | .client_state
       | {state, active_engine, active_model, engine_total_slots, holder}'
 ```

@@ -6,7 +6,7 @@ Feature: Use the gateway from OpenCode
     Then a timestamped backup contains the original configuration
     And the existing provider and comments are preserved
     And qwen4-35b-a3b appears under the llm-home-lab provider
-    And selecting the model requires no gateway token
+    And selecting the model requires no gateway token from a gateway on the same machine with auth disabled
 
   Scenario: Repeat installation
     Given llm-home-lab is already registered
@@ -19,3 +19,10 @@ Feature: Use the gateway from OpenCode
     And the configured gateway supports on-demand Splash switching
     When the user selects qwen4-35b-a3b and asks a question
     Then OpenCode displays the model's answer
+
+  Scenario: Ask through a gateway with auth enabled
+    Given the gateway has auth enabled
+    And the provider's settings.apiKey is "{env:ORCHESTRATOR_API_KEY}"
+    When ORCHESTRATOR_API_KEY holds a key whose prefixes cover /v1/chat/completions
+    Then the gateway admits OpenCode's chat request
+    And without that key the gateway answers 401

@@ -121,12 +121,57 @@ With `ORCHESTRATOR_AUTH_ENABLED=false`, `/metrics` is open like every other path
 `GET /health/ready` stays exempt. While the background health poller runs it answers from the
 poller's latest round and calls no node, so readiness checks add no traffic to the nodes.
 
+## Bind address and start-up check
+
+`llm-home-lab` listens on `127.0.0.1` unless `ORCHESTRATOR_HOST` names another address. Set
+`ORCHESTRATOR_HOST=0.0.0.0` (or the machine's LAN address) only when other hosts, such as client
+nodes that announce themselves, must reach the gateway, and keep auth enabled then:
+
+```
+ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
+```
+
+Each client then sends its own key from the keys file: `just tui` and `llm-home-lab-run` read
+`ORCHESTRATOR_API_KEY`, and OpenCode reads it as the
+[OpenCode runbook](runbooks/opencode-qwen4-splash.md#one-time-setup) describes. `curl` can read
+the header from standard input, which keeps the key out of the process list:
+
+```
+printf 'Authorization: Bearer %s\n' "$ORCHESTRATOR_API_KEY" | curl -fsS -H @- "$ORCHESTRATOR_BASE_URL/v1/nodes"
+```
+
+The gateway refuses to start when all three of these hold:
+
+- `ORCHESTRATOR_AUTH_ENABLED` is `false`;
+- `ORCHESTRATOR_HOST` is not a loopback address (`127.0.0.0/8`, `::1` or `localhost`; any other
+  host name counts as non-loopback);
+- `LLM_HOME_LAB_NODE_TOKEN` is set.
+
+With auth disabled and the node token set, `localhost` is bound as `127.0.0.1`, the address the
+check accepted. Otherwise `ORCHESTRATOR_HOST=localhost` reaches the listener unchanged.
+
+It exits with an error naming those three settings before it opens a database or a socket. Set
+`ORCHESTRATOR_AUTH_ENABLED=true` to serve other hosts, or set `ORCHESTRATOR_HOST` to a loopback
+address to keep the gateway on this machine.
+
 ## Disabling auth (local testing only)
 
 Set `ORCHESTRATOR_AUTH_ENABLED=false` to turn authentication off entirely — every request is
 admitted with no key required, and no `config/api_keys.json` needed. Useful for quickly testing
 the orchestrator locally. The orchestrator logs a warning on startup whenever this is set. Do not
-use this on anything reachable beyond your own machine.
+use this on anything reachable beyond your own machine. With the default bind address the
+gateway is reachable only from this machine; see the start-up check above for a non-loopback
+`ORCHESTRATOR_HOST`.
+
+In Docker two settings decide who reaches the gateway. The image sets `ORCHESTRATOR_HOST=0.0.0.0`,
+the address inside the container, so a published port can reach it. The published port decides
+which host interfaces lead in: `docker-compose.yml` publishes `"8080:8080"`, on every host
+interface, while `"127.0.0.1:8080:8080"` keeps the container on this machine. Compose passes the
+container only the variables listed under `environment` in `docker-compose.yml`, not your shell's:
+add `ORCHESTRATOR_AUTH_ENABLED` or `LLM_HOME_LAB_NODE_TOKEN` there to set them. A container with
+auth disabled and a node token refuses to start, because `0.0.0.0` is not a loopback address.
+With auth enabled, mount the keys file read-only at `/app/config/api_keys.json`, as the README's
+Docker option shows; the image holds no keys file.
 
 ## Rotating a key
 

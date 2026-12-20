@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -31,6 +32,7 @@ DEFAULT_API_KEYS_FILE = "./config/api_keys.json"
 DEFAULT_ALERT_RULES_FILE = "./config/alert_rules.json"
 DEFAULT_HOST_REGISTRY_DB_PATH = "./data/host_registry.db"
 DEFAULT_STICKY_SESSIONS_DB_PATH = "./data/sticky_sessions.db"
+DEFAULT_BIND_HOST = "127.0.0.1"
 MIN_DEFAULT_MODEL_NODES_ENV = "ORCHESTRATOR_MIN_DEFAULT_MODEL_NODES"
 LEGACY_MIN_CURATION_NODES_ENV = "ORCHESTRATOR_MIN_CURATION_NODES"
 
@@ -254,11 +256,42 @@ def create_default_app() -> FastAPI:
     )
 
 
-app = create_default_app()
+def _is_loopback_address(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # Host names are not resolved here, so they count as non-loopback: the start-up
+        # check errs towards refusing.
+        return False
+
+
+def _checked_bind_host() -> str:
+    host = os.environ.get("ORCHESTRATOR_HOST", DEFAULT_BIND_HOST)
+    if _auth_enabled() or not os.environ.get("LLM_HOME_LAB_NODE_TOKEN"):
+        return host
+    if host.lower() == "localhost":
+        # With auth off and a node token set the listener must stay on loopback, and a hosts
+        # file can point the name localhost somewhere else, so it is bound as 127.0.0.1.
+        # Elsewhere localhost is passed on unchanged, keeping its IPv6 loopback listener.
+        return DEFAULT_BIND_HOST
+    if not _is_loopback_address(host):
+        raise SystemExit(
+            "Refusing to start: ORCHESTRATOR_AUTH_ENABLED is false, "
+            f"ORCHESTRATOR_HOST={host} is not a loopback address, and "
+            "LLM_HOME_LAB_NODE_TOKEN is set. Set ORCHESTRATOR_AUTH_ENABLED=true to serve "
+            "other hosts, or set ORCHESTRATOR_HOST to a loopback address such as "
+            f"{DEFAULT_BIND_HOST} to keep the gateway on this machine."
+        )
+    return host
 
 
 def run() -> None:
     import uvicorn
+
+    # Checked before the app is built, so a refused start opens no database and
+    # registers no host.
+    host = _checked_bind_host()
+    app = create_default_app()
 
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
     log_config["loggers"]["llm_home_lab.api"] = {
@@ -268,7 +301,7 @@ def run() -> None:
     }
     uvicorn.run(
         app,
-        host=os.environ.get("ORCHESTRATOR_HOST", "0.0.0.0"),
+        host=host,
         port=int(os.environ.get("ORCHESTRATOR_PORT", "8080")),
         log_config=log_config,
     )

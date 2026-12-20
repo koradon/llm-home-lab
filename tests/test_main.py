@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -445,3 +448,102 @@ def test_new_name_wins_when_both_are_set(
     assert any(
         "ORCHESTRATOR_MIN_CURATION_NODES is deprecated" in r.getMessage() for r in caplog.records
     )
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The keyword arguments run() passes to uvicorn.run, recorded instead of serving."""
+    import uvicorn
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+    return calls
+
+
+def _start_settings(monkeypatch, *, auth: str, host: str | None, node_token: str | None) -> None:
+    monkeypatch.setenv("ORCHESTRATOR_AUTH_ENABLED", auth)
+    if host is None:
+        monkeypatch.delenv("ORCHESTRATOR_HOST", raising=False)
+    else:
+        monkeypatch.setenv("ORCHESTRATOR_HOST", host)
+    if node_token is None:
+        monkeypatch.delenv("LLM_HOME_LAB_NODE_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("LLM_HOME_LAB_NODE_TOKEN", node_token)
+
+
+def test_gateway_listens_on_loopback_when_orchestrator_host_is_unset(monkeypatch, served):
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth="false", host=None, node_token="node-token")
+
+    run()
+
+    assert [call["host"] for call in served] == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::", "gateway.home"])
+def test_gateway_refuses_to_start_with_auth_off_a_non_loopback_host_and_a_node_token(
+    monkeypatch, served, host
+):
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth="false", host=host, node_token="node-token")
+
+    with pytest.raises(SystemExit) as refused:
+        run()
+
+    message = str(refused.value.code)
+    assert "ORCHESTRATOR_AUTH_ENABLED" in message
+    assert f"ORCHESTRATOR_HOST={host}" in message
+    assert "LLM_HOME_LAB_NODE_TOKEN" in message
+    assert served == []
+
+
+@pytest.mark.parametrize(
+    ("auth", "host", "node_token", "bound"),
+    [
+        ("false", "127.0.0.1", "node-token", "127.0.0.1"),
+        ("false", "localhost", "node-token", "127.0.0.1"),
+        ("true", "localhost", "node-token", "localhost"),
+        ("false", "localhost", None, "localhost"),
+        ("false", "::1", "node-token", "::1"),
+        ("true", "0.0.0.0", "node-token", "0.0.0.0"),
+        ("false", "0.0.0.0", None, "0.0.0.0"),
+    ],
+)
+def test_gateway_starts_on_orchestrator_host_unless_all_three_settings_are_unsafe(
+    monkeypatch, served, auth, host, node_token, bound
+):
+    from llm_home_lab.main import run
+
+    _start_settings(monkeypatch, auth=auth, host=host, node_token=node_token)
+
+    run()
+
+    assert [call["host"] for call in served] == [bound]
+
+
+def test_refused_start_exits_before_opening_any_database(tmp_path):
+    env = {
+        **os.environ,
+        "ORCHESTRATOR_AUTH_ENABLED": "false",
+        "ORCHESTRATOR_HOST": "0.0.0.0",
+        "LLM_HOME_LAB_NODE_TOKEN": "node-token",
+        "ORCHESTRATOR_HOST_REGISTRY_DB_PATH": str(tmp_path / "host_registry.db"),
+        "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH": str(tmp_path / "sticky_sessions.db"),
+        # An unusable port makes a start that slips past the check fail before it listens.
+        "ORCHESTRATOR_PORT": "not-a-port",
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-m", "llm_home_lab.main"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert "Refusing to start" in result.stderr
+    assert list(tmp_path.iterdir()) == []
