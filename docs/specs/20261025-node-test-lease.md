@@ -141,9 +141,11 @@ that node. A queue poll admits only its own waiter; an earlier waiter stays queu
 
 ### Lease runtime attestation and input-token counts
 
-Both operations require a current lease on a llama-server router and use only that node.
-Use the leased base or send `X-LLM-Node-Lease` on the unprefixed route. When both forms
-are present, their tokens must match. API-key authorization uses the unprefixed paths.
+Both operations require a current lease and use only the leased node. The node is either a
+`llama-server` router, or a client node that is `ready` and whose active engine is `llama-cpp`
+or `splash`. Any other node is refused. Use the leased base or send `X-LLM-Node-Lease` on the
+unprefixed route. When both forms are present, their tokens must match. API-key authorization
+uses the unprefixed paths.
 
 - `GET /v1/lease/runtime` returns `lease-runtime-v1` in `schema`, the leased `host_id`,
   `backend_type`, the router's `router_max_resident_models`, `forwards_seed`, `gateway` and
@@ -161,12 +163,23 @@ are present, their tokens must match. API-key authorization uses the unprefixed 
   digests, leaving unavailable digests as JSON `null`. Stock llama-server metadata can
   omit these digests, and the lab obtains missing digests from a separate read-only
   source.
-- `POST /v1/lease/input-tokens` accepts the text chat-completion payload. It renders with
-  the model's installed chat template and tokenizes the full prompt using the completion
-  path's special-token settings. It returns `host_id`, `model` and integer `input_tokens`.
-  The gateway returns `409 model_not_resident` for a model that is unloaded, loading,
-  failed or sleeping. Rendering and tokenization run with router autoload disabled and
-  without inference.
+- On a Splash client node, `active_engine` is `splash`, `backend_type` is `client` and
+  `llama_server` is `null`. A `splash` object reports the Splash build, maximum context
+  tokens, KV capacity and format, batch width, memory budget and pressure, and thermal
+  state. `models` has one entry for the Splash alias, with `identity` set to the Splash model
+  name and the model's `pins` from the node.
+- `POST /v1/lease/input-tokens` accepts the text chat-completion payload. On a llama-server
+  router, it renders with the model's installed chat template and tokenizes the full prompt
+  using the completion path's special-token settings. Rendering and tokenization run with
+  router autoload disabled and without inference. On a Splash node, the count is Splash's own
+  native token count for the requested alias, and it does not load a model or run inference.
+  Either way it returns `host_id`, `model` and integer `input_tokens`, and takes no generation
+  slot.
+- The gateway returns `409 model_not_resident` for a model that is unloaded, loading, failed
+  or sleeping on a router, or for a model that is not the resident Splash model. It returns
+  `400 model_not_available` for a model the leased node does not enable.
+- A lease that ends before the upstream count returns `409 lease_ended`, and the count is not
+  sent.
 
 Missing or invalid lease tokens return 403. A lease that expires during a request returns
 409 and stops further backend calls. The responses omit upstream paths, raw metadata and
