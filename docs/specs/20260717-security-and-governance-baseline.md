@@ -197,7 +197,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
 
 - Method-specific rules per prefix were not added: the `chat` and `operator` roles cover the
   need for a client that may `GET /v1/nodes` but not `DELETE /v1/nodes/{id}`. See
-  [ADR 0032](../adr/0031-chat-and-operator-roles-for-api-keys.md).
+  [ADR 0031](../adr/0031-chat-and-operator-roles-for-api-keys.md).
 - The `chat` role checks method and path only, not the body: a chat key can still reserve a node
   with `vacate` or `allow_empty_routing`.
 - Whether the key file needs encryption at rest is deferred: `key_sha256` entries keep keys out
