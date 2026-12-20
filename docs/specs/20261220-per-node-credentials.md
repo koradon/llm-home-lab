@@ -35,12 +35,11 @@ Each provisioned `node_id` has two distinct bearer credentials, neither reused f
 ## Behavior
 
 Keep `Authorization: Bearer` in both directions and keep the announce request and success response
-payloads unchanged. An accepted announce creates or refreshes a client-discovered entry and returns
-`202 Accepted`.
-A well-formed announce with missing, invalid, wrong-purpose, or wrong-node credentials returns
-`403` (`invalid_bearer`). With a valid credential, announcing a `node_id` registered as static
-returns `409` (`node_not_client_discovered`), as it does today. Neither refusal changes the
-registry or triggers an outbound probe.
+payloads unchanged. An accepted announce returns `202 Accepted` and creates or refreshes a
+client-discovered entry. A well-formed announce with missing, invalid, wrong-purpose, or wrong-node
+credentials returns `403` (`invalid_bearer`). With a valid credential, announcing a `node_id`
+registered as static returns `409` (`node_not_client_discovered`), as it does today. Neither refusal
+changes the registry or triggers an outbound probe.
 
 A node refusing authentication is distinct from an unreachable node: an auth refusal alone does
 not trigger a route switch or retry with another credential. Credential values never appear in

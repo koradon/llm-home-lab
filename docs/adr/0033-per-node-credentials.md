@@ -23,9 +23,9 @@ and give announcing a node its own authorization scope.
 
 Propose the third option. Each pair authorizes one node in two distinct directions. Node identity
 is independent of route selection: LAN and Tailscale may reach the same node, but neither an address
-nor an announce provisions its identity. Keep the existing `409` (`node_not_client_discovered`)
-for a valid announce targeting a static registration, so `202` always means a client-discovered
-entry was created or refreshed.
+nor an announce provisions its identity. Credential scoping does not replace transport protection.
+Keep the existing `409` (`node_not_client_discovered`) for a valid announce targeting a static
+registration, so `202` always means a client-discovered entry was created or refreshed.
 
 ### Consequences
 
