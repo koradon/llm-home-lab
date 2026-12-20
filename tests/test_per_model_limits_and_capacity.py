@@ -468,6 +468,8 @@ async def test_filtered_capacity_rechecks_state_after_inventory(change):
     ) as client:
         await client.post("/v1/nodes/register", json=_node_payload())
         await client.get("/health/ready")
+        # The health poll reads the inventory too; only the capacity read below opens the gate.
+        backend.started.clear()
         capacity = asyncio.create_task(client.get("/v1/capacity", params={"model": "model"}))
         await backend.started.wait()
         if change == "lease":
@@ -533,6 +535,8 @@ async def test_capacity_isolates_stalled_inventory_and_keeps_replaced_host():
         for name in ("slow", "good"):
             await client.post("/v1/nodes/register", json=_node_payload(name))
         await client.get("/health/ready")
+        # The health poll reads the inventory too; only the capacity read below opens the gate.
+        good.started.clear()
         capacity = asyncio.create_task(client.get("/v1/capacity", params={"model": "model"}))
         await good.started.wait()
         await client.patch("/v1/nodes/good", json={"position": 1})

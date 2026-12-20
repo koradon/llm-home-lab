@@ -221,6 +221,8 @@ async def test_a_lease_taken_over_during_inventory_lookup_stops_counting():
     ) as client:
         await client.post("/v1/nodes/register", json=_node_payload("host-a"))
         await client.get("/health/ready")
+        # The health poll reads the inventory too; only the capacity read below opens the gate.
+        backend.started.clear()
         lease = await client.post("/v1/node-leases", json={"holder": "ada", "host_id": "host-a"})
         assert lease.status_code == 201
         token = lease.json()["token"]

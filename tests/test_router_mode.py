@@ -1240,6 +1240,82 @@ async def test_completed_swap_invalidates_loaded_observation_during_discovery():
         assert primary.completions == ["cold"]
 
 
+async def test_a_silent_autoload_router_holds_a_chat_for_another_node_at_most_its_health_timeout():
+    # An autoload router's inventory is still read live on the chat path, because a swap may
+    # have started since the last poll; the read is bounded by the router's health timeout.
+    class _SilentRouter:
+        health_timeout = 0.2
+
+        def __init__(self) -> None:
+            self.inventory_reads = 0
+
+        async def check_health(self) -> BackendHealth:
+            return BackendHealth(healthy=True, detail="ok")
+
+        async def list_model_states(self, *, raise_on_timeout: bool = False):
+            self.inventory_reads += 1
+            await asyncio.Event().wait()
+
+    class _ServingNode:
+        def __init__(self) -> None:
+            self.completions: list[str] = []
+
+        async def list_models(self) -> list[str]:
+            return ["resident"]
+
+        async def complete(self, request: ChatCompletionRequest) -> BackendResponse:
+            self.completions.append(request.model)
+            return BackendResponse(request.model, "ok", "stop", 1, 1)
+
+    silent = _SilentRouter()
+    serving = _ServingNode()
+    policy = RoutingPolicy(rules=[PolicyRule(name="flat", score_fn=lambda c, ctx: 0.0)])
+    app = create_app(
+        registry=HostRegistry(new_registry_db_path()),
+        router=RoutingEngine(policy),
+        health_monitor=HealthMonitor(),
+        scheduling_queue=SchedulingQueue(),
+        backend_factories={"fake": lambda caps: silent if "node-a" in caps.base_url else serving},
+        metrics_registry=MetricsRegistry(),
+        alert_evaluator=AlertEvaluator([]),
+        key_store=_permissive_key_store(),
+        external_load_probe=inert_external_load_probe(),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway", headers=AUTH_HEADERS
+    ) as client:
+        assert (
+            await client.post(
+                "/v1/nodes/register",
+                json=_node_payload(
+                    "node-a",
+                    "http://node-a:8081",
+                    backend_type="fake",
+                    swap_mode="router",
+                    model_limits={"cold": {"autoload": True}},
+                ),
+            )
+        ).status_code == 200
+        assert (
+            await client.post(
+                "/v1/nodes/register",
+                json=_node_payload("node-b", "http://node-b:8081", backend_type="fake"),
+            )
+        ).status_code == 200
+
+        response = await asyncio.wait_for(
+            client.post(
+                "/v1/chat/completions",
+                json={"model": "resident", "messages": [{"role": "user", "content": "hi"}]},
+            ),
+            timeout=2,
+        )
+
+    assert response.status_code == 200
+    assert serving.completions == ["resident"]
+    assert silent.inventory_reads == 1
+
+
 def test_backend_503_loading_response_on_router_maps_to_model_loading_without_failure():
     with _FakeRouterServer(
         models={"hy-mt2": {"value": "loading"}},

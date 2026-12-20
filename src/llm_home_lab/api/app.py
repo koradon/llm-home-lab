@@ -259,6 +259,20 @@ class _ClientNodeState:
     status_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
+@dataclass(frozen=True)
+class _ModelInventory:
+    """The models a static host last reported as servable.
+
+    `source` is the (backend_type, base_url, swap_mode) the read went to; an entry for any
+    other source is not this host's inventory any more. `loaded` is None when the host has
+    never told. `read_at` is on the gateway's monotonic clock.
+    """
+
+    source: tuple[str, str, str]
+    loaded: list[str] | None
+    read_at: float
+
+
 class NodeRegistrationRequest(BaseModel):
     host_id: str
     backend_type: str
@@ -589,6 +603,7 @@ def create_app(
     route_clock: Callable[[], float] | None = None,
     silence_clock: Callable[[], float] | None = None,
     silence_sleep: Callable[[float], Awaitable[None]] | None = None,
+    model_inventory_ttl_s: float = 2.0,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -710,10 +725,14 @@ def create_app(
             del router_models[stale_id]
         for stale_id in set(client_states) - live_ids:
             del client_states[stale_id]
+        for stale_id in set(model_inventories) - live_ids:
+            del model_inventories[stale_id]
         router_models_available.intersection_update(live_ids)
 
     router_models: dict[str, list[RouterModelState]] = {}
     router_models_available: set[str] = set()
+    model_inventories: dict[str, _ModelInventory] = {}
+    model_inventory_reads: dict[str, asyncio.Task[None]] = {}
     client_states: dict[str, _ClientNodeState] = {}
     automatic_tasks: set[asyncio.Task[None]] = set()
     automatic_holder = f"gateway-autoswap-{uuid.uuid4().hex}"
@@ -1539,12 +1558,113 @@ def create_app(
         if state is not None and state.automatic is not None:
             state.automatic.last_used = time.monotonic()
 
+    def _inventory_source(capabilities: HostCapabilities) -> tuple[str, str, str]:
+        return (capabilities.backend_type, capabilities.base_url, capabilities.swap_mode)
+
+    def _servable_models(states: list[RouterModelState]) -> list[str]:
+        return [
+            entry.id
+            for entry in states
+            if not entry.failed and entry.state in ("loaded", "sleeping")
+        ]
+
+    def _inventory_readers(host: HostInfo, backend: ChatBackend) -> tuple[Any, Any]:
+        """The backend's router-state and model-list reads; either is None when absent."""
+        list_states = (
+            getattr(backend, "list_model_states", None)
+            if host.capabilities.swap_mode == "router"
+            else None
+        )
+        return list_states, getattr(backend, "list_models", None)
+
+    def _remember_model_inventory(host: HostInfo, loaded: list[str] | None) -> None:
+        source = _inventory_source(host.capabilities)
+        previous = model_inventories.get(host.host_id)
+        if loaded is None and previous is not None and previous.source == source:
+            # A failed read says nothing about what is loaded. The last answer stays, still
+            # stale, so the next chat starts another read.
+            return
+        model_inventories[host.host_id] = _ModelInventory(source, loaded, time.monotonic())
+
+    async def _read_model_inventory(host: HostInfo, backend: ChatBackend) -> list[str] | None:
+        timeout = getattr(backend, "health_timeout", 10.0)
+        list_states, list_models = _inventory_readers(host, backend)
+        epoch = host.router_inventory_epoch
+        try:
+            if list_states is not None:
+                states = await asyncio.wait_for(list_states(raise_on_timeout=True), timeout=timeout)
+                if host.router_inventory_epoch is epoch:
+                    _sync_router_models(host, states)
+                return None if states is None else _servable_models(states)
+            if list_models is None:
+                return None
+            loaded: list[str] | None = await asyncio.wait_for(list_models(), timeout=timeout)
+            return loaded
+        except (TimeoutError, BackendTimeoutError):
+            if list_states is not None and host.router_inventory_epoch is epoch:
+                _sync_router_models(host, None)
+            return None
+        except Exception:
+            # A failed read counts as an unknown inventory, as a transport error does. The read
+            # may run as a background task nobody awaits, where an error raised here would only
+            # surface when the task is garbage-collected.
+            health_logger.exception("Model inventory read failed for host %s", host.host_id)
+            return None
+
+    def _refresh_model_inventory(host: HostInfo, backend: ChatBackend) -> asyncio.Task[None]:
+        """Start one read of the host's inventory, or join the read already running."""
+        loop = asyncio.get_running_loop()
+        running = model_inventory_reads.get(host.host_id)
+        # A read started on another event loop (each request of a test client without a
+        # lifespan runs on its own loop) can never finish on this one.
+        if running is not None and not running.done() and running.get_loop() is loop:
+            return running
+
+        async def refresh() -> None:
+            _remember_model_inventory(host, await _read_model_inventory(host, backend))
+
+        task = loop.create_task(refresh())
+        model_inventory_reads[host.host_id] = task
+
+        def forget(done: asyncio.Task[None]) -> None:
+            if model_inventory_reads.get(host.host_id) is done:
+                del model_inventory_reads[host.host_id]
+
+        task.add_done_callback(forget)
+        return task
+
+    async def _cached_model_inventory(host: HostInfo, backend: ChatBackend) -> list[str] | None:
+        """What a static host serves, as a chat sees it, without waiting on a silent host.
+
+        The health poller keeps each healthy host's inventory read. A chat answers from that
+        record; one older than `model_inventory_ttl_s` is refreshed in the background. A host
+        the monitor marks unhealthy is never read for a chat. A healthy host with no record
+        yet is read inside the chat, bounded by the host's health timeout, so cancelling the
+        chat's discovery cancels that read as it always has.
+        """
+        if _inventory_readers(host, backend) == (None, None):
+            return None
+        source = _inventory_source(host.capabilities)
+        entry = model_inventories.get(host.host_id)
+        if entry is not None and entry.source != source:
+            entry = None
+        if not health_monitor.is_healthy(host.host_id, _health_now()):
+            return None if entry is None else entry.loaded
+        if entry is None:
+            loaded = await _read_model_inventory(host, backend)
+            _remember_model_inventory(host, loaded)
+            return loaded
+        if time.monotonic() - entry.read_at >= model_inventory_ttl_s:
+            _refresh_model_inventory(host, backend)
+        return entry.loaded
+
     async def _model_capable_hosts(
         model: str,
         hosts: Sequence[HostInfo] | None = None,
         *,
         require_known: bool = False,
         observations: dict[str, object] | None = None,
+        cached_inventory: bool = False,
     ) -> tuple[list[HostInfo], bool]:
         observed = {} if observations is None else observations
 
@@ -1568,20 +1688,15 @@ def create_app(
                     backend = _backend_for(host.host_id, host.capabilities)
                 except NodeUnroutableError:
                     return None, False
-                list_states = (
-                    getattr(backend, "list_model_states", None)
-                    if host.capabilities.swap_mode == "router"
-                    else None
-                )
-                if list_states is not None:
+                list_states, list_models = _inventory_readers(host, backend)
+                inventory_timeout = getattr(backend, "health_timeout", 10.0)
+                if cached_inventory and not _router_autoload_models(host):
+                    loaded = await _cached_model_inventory(host, backend)
+                elif list_states is not None:
                     try:
-                        if require_known:
-                            states = await asyncio.wait_for(
-                                list_states(raise_on_timeout=True),
-                                timeout=getattr(backend, "health_timeout", 10.0),
-                            )
-                        else:
-                            states = await list_states(raise_on_timeout=True)
+                        states = await asyncio.wait_for(
+                            list_states(raise_on_timeout=True), timeout=inventory_timeout
+                        )
                     except (TimeoutError, BackendTimeoutError):
                         if not conflicting_work and host.router_inventory_epoch is epoch:
                             _sync_router_models(host, None)
@@ -1594,31 +1709,20 @@ def create_app(
                         if not conflicting_work and host.router_inventory_epoch is epoch:
                             _sync_router_models(host, states)
                         if states is not None:
-                            loaded = [
-                                entry.id
-                                for entry in states
-                                if not entry.failed and entry.state in ("loaded", "sleeping")
-                            ]
+                            loaded = _servable_models(states)
                             known_unloaded = any(
                                 entry.id == model and entry.state == "unloaded" and not entry.failed
                                 for entry in states
                             )
-                else:
-                    list_models = getattr(backend, "list_models", None)
-                    if list_models is not None:
-                        try:
-                            if require_known:
-                                loaded = await asyncio.wait_for(
-                                    list_models(), timeout=getattr(backend, "health_timeout", 10.0)
-                                )
-                            else:
-                                loaded = await list_models()
-                        except (TimeoutError, BackendTimeoutError):
-                            if require_known:
-                                health_logger.warning(
-                                    "Model inventory timed out for host %s", host.host_id
-                                )
-                                return None, False
+                elif list_models is not None:
+                    try:
+                        loaded = await asyncio.wait_for(list_models(), timeout=inventory_timeout)
+                    except (TimeoutError, BackendTimeoutError):
+                        if require_known:
+                            health_logger.warning(
+                                "Model inventory timed out for host %s", host.host_id
+                            )
+                            return None, False
             current = next((h for h in registry.hosts() if h.host_id == host.host_id), None)
             if current is None:
                 return None, False
@@ -2006,6 +2110,10 @@ def create_app(
             states = await list_states() if list_states is not None else None
             if host.router_inventory_epoch is epoch:
                 _sync_router_models(host, states)
+            if list_states is not None and host.capabilities.allowed_models is None:
+                _remember_model_inventory(
+                    host, None if states is None else _servable_models(states)
+                )
             slot_models: list[str] = []
             if states is not None:
                 slot_models = [entry.id for entry in states if entry.state == "loaded"]
@@ -2032,6 +2140,14 @@ def create_app(
             external_loads[host.host_id] = await external_load_probe.probe(
                 host.host_id, route_target.url, now
             )
+            if (
+                health.healthy
+                and host.capabilities.allowed_models is None
+                and _inventory_readers(host, backend) != (None, None)
+            ):
+                # Not awaited: /health/ready answers on health alone, and a host whose inventory
+                # stalls must not hold the poll tick of every other host.
+                _refresh_model_inventory(host, backend)
         return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
 
     async def _probe_all_hosts() -> list[dict[str, object]]:
@@ -2093,6 +2209,14 @@ def create_app(
             for switch in switches:
                 switch.cancel()
             await asyncio.gather(*switches, return_exceptions=True)
+            reads = [
+                read
+                for read in model_inventory_reads.values()
+                if read.get_loop() is asyncio.get_running_loop()
+            ]
+            for read in reads:
+                read.cancel()
+            await asyncio.gather(*reads, return_exceptions=True)
 
     app = FastAPI(lifespan=_lifespan)
     app.state.registry = registry
@@ -3223,7 +3347,7 @@ def create_app(
         probed_hosts = {host.host_id: host for host in registry.hosts()}
         observations: dict[str, object] = {}
         model_hosts, budget_blocked = await _model_capable_hosts(
-            request.model, observations=observations
+            request.model, observations=observations, cached_inventory=True
         )
         lease_now = _lease_now()
         pinned = lease_book.require(token, lease_now) if token else None
@@ -3425,7 +3549,10 @@ def create_app(
                                 host,
                                 asyncio.create_task(
                                     _model_capable_hosts(
-                                        request.model, hosts=[host], observations=observations
+                                        request.model,
+                                        hosts=[host],
+                                        observations=observations,
+                                        cached_inventory=True,
                                     )
                                 ),
                             )

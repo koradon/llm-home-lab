@@ -90,6 +90,8 @@ implement the same `ChatBackend` port against an OpenAI-compatible chat endpoint
 - Router mode (`swap_mode: "router"`): `GET /models` is queried instead and filtered to models in
   `"loaded"` or `"sleeping"` state (excluding `"unloaded"`, `"loading"`, and `"failed"` entries).
   A non-2xx response or transport error returns `None`.
+- Both reads use `health_timeout`, not the completion timeout, so a node that stops answering
+  holds a listing for at most that long.
 
 **Router mode (`swap_mode: "router"`)**:
 

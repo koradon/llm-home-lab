@@ -78,7 +78,7 @@ class LMStudioBackend:
         # /api/v0/models endpoint reports a "loaded"/"not-loaded" state per model, which is the
         # only reliable signal for "won't trigger a new load."
         try:
-            response = await self._client.get("/api/v0/models")
+            response = await self._client.get("/api/v0/models", timeout=self.health_timeout)
         except httpx.TimeoutException as exc:
             raise BackendTimeoutError("model inventory timed out") from exc
         except httpx.TransportError:

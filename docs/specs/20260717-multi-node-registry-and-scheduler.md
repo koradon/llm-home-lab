@@ -116,6 +116,28 @@ for.
   `allowed_models` is `None` and (`list_models()` isn't implemented, OR it returns `None`, OR it
   returns a list containing the requested model). Any other case excludes that host for this
   request.
+- Every inventory read (`list_models()`, or a router host's `list_model_states()`) is bounded by
+  the backend's `health_timeout`, both in the backend's own HTTP call and by the gateway with
+  `asyncio.wait_for`; a read that times out or fails counts as "can't verify" (`None`).
+- A chat request answers model capability from the inventory the background health poller keeps,
+  not from a fresh read per request, so a host that stops answering its inventory call never
+  delays a chat that another host can serve:
+  - the poller refreshes each healthy host's inventory on its tick without holding the tick for
+    it (a router host's inventory comes from the poll's own `list_model_states()` read);
+  - an entry older than a short TTL (`model_inventory_ttl_s`, default 2 s) is still used, and the
+    chat starts one background refresh per host;
+  - a failed or timed-out refresh keeps the last answer, so one slow read does not turn a known
+    inventory into "can't verify";
+  - a host the health monitor marks unhealthy is never read on the chat path; its last answer,
+    or "can't verify" when it never answered, stands;
+  - a host with no entry yet (first chat after registration or a restart) is read once inline,
+    bounded by its health timeout;
+  - an entry recorded for an earlier `backend_type`, `base_url` or `swap_mode` of the host is
+    discarded.
+- A router host with on-demand (`autoload`) models is still read live on every chat, bounded by
+  `wait_for` with its health timeout, because the autoload decision depends on the router's
+  current catalog epoch. Node leases and the capacity endpoint also read live, with the same
+  bound.
 - If **no registered host** is model-capable for the requested model, the gateway rejects the
   request with `400` (a `ModelNotAvailableError`) — a distinct, client-error case from the existing
   `NoAvailableBackendError`/`503` ("hosts exist but are unhealthy or full right now"). Model

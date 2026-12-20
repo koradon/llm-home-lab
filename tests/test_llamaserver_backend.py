@@ -350,6 +350,28 @@ async def test_list_models_returns_the_loaded_model_id():
     assert models == ["/models/qwen2.5-coder-14b-instruct-q4_k_m.gguf"]
 
 
+async def test_list_models_applies_the_health_timeout_even_when_the_gap_timeout_is_unbounded():
+    # A host that accepts the connection and then stalls must not hold the model inventory
+    # read for the whole generation gap timeout.
+    captured_timeout = {}
+
+    def handler(request):
+        captured_timeout.update(request.extensions["timeout"])
+        return httpx.Response(200, json={"data": []})
+
+    transport = httpx.MockTransport(handler)
+    backend = LlamaCPPServerBackend(
+        base_url="http://llamaserver.local:8080",
+        timeout=None,
+        health_timeout=4.0,
+        transport=transport,
+    )
+
+    await backend.list_models()
+
+    assert captured_timeout["read"] == 4.0
+
+
 async def test_list_models_returns_none_on_a_non_2xx_response():
     def handler(request):
         return httpx.Response(500, text="internal error")
