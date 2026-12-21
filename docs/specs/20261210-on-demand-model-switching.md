@@ -45,6 +45,11 @@ can load the model on a free node when ordinary routing has no loaded match.
   model. Each additional node follows the same dwell, idle return, plain-string check, and
   lease rules as the first switch.
 - Dispatch a queued request to whichever matching node becomes ready first.
+- When deciding whether to switch a node, do not count an offline static node whose model list
+  the gateway cannot read, such as a closed LM Studio registered without `allowed_models`. Wait
+  for that node only when no client node can switch to the model. A static node that is online,
+  or whose `allowed_models` or last read model list includes the model, still counts as serving
+  it.
 
 ## Gateway settings
 

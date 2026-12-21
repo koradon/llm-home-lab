@@ -17,10 +17,12 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from registry_test_helpers import inert_external_load_probe
 
 from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.base import BackendChunk, BackendHealth, BackendResponse
 from llm_home_lab.backends.client import NodeClientBackend
+from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.models import LEASE_HEADER_NAME
 from llm_home_lab.leases.runner import EXIT_REFUSED, run_leased
@@ -450,6 +452,7 @@ def _make_gateway(
     api_key: str = "gw-admin-key",
     health_monitor: HealthMonitor | None = None,
     client_backend_factory: Callable[[HostCapabilities], NodeClientBackend] | None = None,
+    lmstudio_transport: httpx.AsyncBaseTransport | None = None,
     **app_options: Any,
 ) -> tuple[TestClient, HostRegistry]:
     db_path = str(tmp_path / "registry.db")
@@ -484,6 +487,10 @@ def _make_gateway(
         "client": client_backend_factory or make_client_backend,
         "llamaserver": lambda caps: static_backend or _StaticFakeBackend(["gemma-4-e4b"]),
     }
+    if lmstudio_transport is not None:
+        factories["lmstudio"] = lambda caps: LMStudioBackend(
+            base_url=caps.base_url, timeout=10.0, transport=lmstudio_transport
+        )
     app = create_app(
         registry=registry,
         router=RoutingEngine(policy),
@@ -1358,6 +1365,49 @@ def test_one_request_switches_a_single_node(tmp_path: Path) -> None:
         assert all(
             node.active_model == "gemma-4-e4b" for node in servers.values() if not node.switch_calls
         )
+
+
+def test_an_offline_lm_studio_without_a_model_list_does_not_block_a_switch(
+    tmp_path: Path,
+) -> None:
+    """Bug fix: a closed LM Studio, registered the way LMSTUDIO_BASE_URL registers it, kept every
+    on-demand request waiting for it until a 503 instead of switching an idle node."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("[Errno 61] Connection refused", request=request)
+
+    lmstudio_url = "http://localhost:1234"
+    servers = _client_nodes("node-a", "node-b")
+    for node in servers.values():
+        # A switch that never starts then fails in seconds, not after the default budget.
+        node.drain_timeout_s = node.cold_warmup_timeout_s = 2
+    client, registry = _make_gateway(
+        tmp_path,
+        servers,
+        lmstudio_transport=httpx.MockTransport(refuse),
+        health_monitor=HealthMonitor(failure_threshold=1),
+        health_poll_interval=0.05,
+        external_load_probe=inert_external_load_probe(),
+        dispatch_poll_interval=0.01,
+        dispatch_wait_timeout=2,
+        min_model_dwell_s=0,
+    )
+    with client:
+        _announce_all(client, servers)
+        registry.register(
+            lmstudio_url,
+            HostCapabilities(backend_type="lmstudio", context_window=131072, base_url=lmstudio_url),
+            HostCapacity(max_concurrent_requests=1),
+            at=datetime.now(UTC),
+        )
+        health = client.app.state.health_monitor
+        _wait_until(lambda: not health.is_healthy(lmstudio_url, datetime.now(UTC)))
+
+        response = client.post("/v1/chat/completions", json=_chat())
+
+        assert response.status_code == 200
+        switched = [node.node_id for node in servers.values() if node.switch_calls]
+        assert switched == [response.headers["x-backend-id"]]
 
 
 def _recording_factory(

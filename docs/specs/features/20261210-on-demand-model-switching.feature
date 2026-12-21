@@ -12,6 +12,13 @@ Feature: Load a client-backed model on demand
       | streaming     |
       | non-streaming |
 
+  Scenario: An offline server with an unreadable model list does not block a switch
+    Given a static server registered without an allowed-model list is offline
+    And a free client-backed node has weights for a cold model
+    When a chat request names that model
+    Then the gateway switches one node to the model
+    And the request receives a completion
+
   Scenario: The cold model misses the queue deadline
     Given an installed model does not become ready within the drain and load budget
     When a chat request waits through that budget
