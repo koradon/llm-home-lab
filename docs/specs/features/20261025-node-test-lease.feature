@@ -155,6 +155,25 @@ Feature: Node test lease
     When a holder reserves with vacate and no node, with a model, or with allow_empty_routing
     Then the reservation is rejected as invalid
 
+  Scenario: A lost vacate reply is settled by the node's status, not by a second vacate
+    Given node-b stops its engine for the holder and its reply to the vacate is lost
+    When a holder reserves node-b with vacate
+    Then the gateway sends no second vacate
+    And the lease is granted because node-b reports state vacant for the holder
+
+  Scenario: A lost vacate reply on a vacate node-b never took refuses the lease
+    Given the reply to the vacate is lost before node-b acts on it
+    When a holder reserves node-b with vacate
+    Then the reservation is refused and node-b has no lease
+    And node-b keeps its model
+
+  Scenario: A lost vacate reply with an unreadable status is settled by the next heartbeat
+    Given the reply to the vacate is lost and node-b's status cannot be read
+    When a holder reserves node-b with vacate
+    Then the lease is granted with ready false and state vacate_unconfirmed
+    And the next heartbeat keeps the lease when node-b is vacant for the holder
+    And otherwise answers lease_ended
+
   Scenario: A borrowed node that starts its model again ends the lease
     Given node-b is lent with its engine stopped
     When node-b forgets the holder and starts its default model

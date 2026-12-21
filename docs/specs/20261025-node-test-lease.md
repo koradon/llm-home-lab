@@ -115,7 +115,25 @@ serves again, and after a lease that ended without a release, until that holder'
 A vacate in that window is refused by the node with `held_by_other`, which the gateway passes on
 with reason `held`; a node in the middle of a move answers `transition_in_progress`, passed on as
 `switching`. Both are waitable, so `llm-home-lab-run --wait` keeps retrying. Other node refusals
-carry no reason.
+carry no reason. A refused connection, a connect timeout and a pool timeout prove the vacate was
+never sent, so they refuse the lease at once.
+
+Any other failure of the vacate, such as a read timeout or a dropped connection, or a `200`/`202`
+answer whose body is not a status, is a lost reply: the node may have stopped its engine. The
+gateway never sends the vacate again. It reads the node's status once and decides from it:
+
+- `vacant` or `draining` for the lease's holder: the node took the vacate. The lease stays, and
+  the `201` answer carries that status as above.
+- Any other status, including the same holder name with an engine running (left from an earlier
+  lease): the node did not take it. The lease is dropped and refused with `409`, naming the
+  state and holder the node reports.
+- The status cannot be read either: the lease stays with `ready: false` and `state:
+  "vacate_unconfirmed"`. The next heartbeat that reads the node keeps it when the node holds
+  the lease's holder, and otherwise ends it with `409` `lease_ended`.
+
+The vacate, the read that settles a lost reply, and each heartbeat of a vacate lease, from its
+read to its renewal, record the node's status only while holding the node's status lock, so a
+poll that read the node earlier never overwrites the status they recorded.
 
 Release and force-release call the node's release, as for any client lease. The node program
 starts its default model again on release, and on its own when the holder's ttl runs out.

@@ -9,8 +9,9 @@ stopped").
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_client_discovery import (
+    NODE_TOKEN,
     FakeNodeClientServer,
     _announce_all,
     _chat,
@@ -25,8 +27,15 @@ from test_client_discovery import (
     _make_gateway,
 )
 
+from llm_home_lab.backends.client import ClientStatusSnapshot, NodeClientBackend
 from llm_home_lab.leases.models import LEASE_HEADER_NAME
 from llm_home_lab.leases.runner import OrchestratorLeaseApi, main, run_leased
+from llm_home_lab.registry.models import HostCapabilities
+
+NODE_A = "http://node-a.example:8081"
+NODE_B = "http://node-b.example:8081"
+VACATE = "/v1/node/vacate"
+STATUS = "/v1/node/status"
 
 
 def _through(client: TestClient) -> httpx.MockTransport:
@@ -316,6 +325,341 @@ def test_the_wrapper_rejects_a_vacate_it_could_not_honour(flags: list[str]) -> N
         main([*flags, "--", "true"])
 
     assert raised.value.code == 2
+
+
+# A lost reply to the node's vacate. Source: the defect where a vacate the node took, whose
+# reply never came back, dropped the lease with a 409 and left the node with its engine stopped
+# and no lease until its holder ttl ran out. The gateway reads the node's status and holder
+# once, never sends the vacate again, and keeps the lease only when the node holds its engine
+# stopped, or is stopping it, for the lease's holder.
+
+_UNREADABLE_BODY = "unreadable-body"
+_LOST_REPLIES: dict[str, type[httpx.TransportError] | str] = {
+    "read-timeout": httpx.ReadTimeout,
+    "connection-dropped": httpx.RemoteProtocolError,
+    # The node answers 202, so it acted, but the body is not a status.
+    "unreadable-body": _UNREADABLE_BODY,
+}
+
+
+class _LossyVacateNode(FakeNodeClientServer):
+    """The fake node, whose reply to the next vacate is lost after it did, or did not, act."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.vacate_posts = 0
+        self.lost_vacate_reply: type[httpx.TransportError] | str | None = None
+        self.acts_before_the_loss = True
+        self.after_the_loss: Callable[[], None] | None = None
+        self.status_unreadable = False
+        self.unreachable: type[httpx.TransportError] | None = None
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == VACATE:
+            self.vacate_posts += 1
+        if self.unreachable is not None:
+            raise self.unreachable("node unreachable", request=request)
+        if path == STATUS and self.status_unreadable:
+            raise httpx.ReadTimeout("status unreadable", request=request)
+        loss = self.lost_vacate_reply
+        if path != VACATE or loss is None:
+            return super()._handle(request)
+        self.lost_vacate_reply = None
+        reply = super()._handle(request) if self.acts_before_the_loss else None
+        if self.after_the_loss is not None:
+            self.after_the_loss()
+        if isinstance(loss, str):
+            assert reply is not None
+            return httpx.Response(reply.status_code, content=b"<html>upstream reset</html>")
+        raise loss("reply lost", request=request)
+
+
+def _lossy_pair(**node_options: Any) -> tuple[dict[str, FakeNodeClientServer], _LossyVacateNode]:
+    borrowed = _LossyVacateNode(node_id="node-b", **node_options)
+    return {NODE_A: FakeNodeClientServer(node_id="node-a"), NODE_B: borrowed}, borrowed
+
+
+def _vacate_lease(client: TestClient) -> httpx.Response:
+    return client.post(
+        "/v1/node-leases", json={"holder": "bench", "host_id": "node-b", "vacate": True}
+    )
+
+
+def _lease_on_node_b(client: TestClient) -> object:
+    nodes = {n["host_id"]: n for n in client.get("/v1/nodes").json()["nodes"]}
+    return nodes["node-b"]["lease"]
+
+
+@pytest.mark.parametrize("loss", list(_LOST_REPLIES.values()), ids=list(_LOST_REPLIES))
+def test_a_lost_vacate_reply_after_the_engine_stopped_keeps_the_lease_without_a_resend(
+    tmp_path: Path, loss: type[httpx.TransportError] | str
+) -> None:
+    servers, borrowed = _lossy_pair()
+    borrowed.lost_vacate_reply = loss
+
+    with _gateway(tmp_path, servers) as client:
+        created = _vacate_lease(client)
+
+        lease = _lease_on_node_b(client)
+
+    assert created.status_code == 201
+    assert created.json()["ready"] is True
+    assert created.json()["state"] == "vacant"
+    assert borrowed.vacate_posts == 1
+    assert isinstance(lease, dict)
+    assert lease["holder"] == "bench"
+    assert (borrowed.state, borrowed.holder) == ("vacant", "bench")
+
+
+def test_a_lost_vacate_reply_while_the_engine_stops_keeps_the_lease_until_it_is_vacant(
+    tmp_path: Path,
+) -> None:
+    servers, borrowed = _lossy_pair(vacate_polls_until_vacant=2)
+    borrowed.lost_vacate_reply = httpx.ReadTimeout
+
+    with _gateway(tmp_path, servers) as client:
+        created = _vacate_lease(client)
+
+        beat = client.post(
+            "/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: created.json()["token"]}
+        )
+
+    assert created.status_code == 201
+    assert created.json()["ready"] is False
+    assert created.json()["state"] == "draining"
+    assert beat.json()["ready"] is True
+    assert beat.json()["state"] == "vacant"
+    assert [call["holder"] for call in borrowed.vacate_calls] == ["bench", "bench"]
+
+
+def _rotate_the_node_token(node: _LossyVacateNode) -> None:
+    node.token = "rotated-node-secret"
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        lambda node: None,
+        lambda node: setattr(node, "holder", "bench"),
+        lambda node: setattr(node, "after_the_loss", lambda: _rotate_the_node_token(node)),
+    ],
+    ids=["no-holder", "same-holder-name-with-its-model-loaded", "credentials-refused-after"],
+)
+def test_a_lost_vacate_reply_the_node_never_acted_on_refuses_the_lease_without_a_resend(
+    tmp_path: Path, arrange: Callable[[_LossyVacateNode], None]
+) -> None:
+    servers, borrowed = _lossy_pair()
+    borrowed.lost_vacate_reply = httpx.ReadTimeout
+    borrowed.acts_before_the_loss = False
+
+    with _gateway(tmp_path, servers) as client:
+        arrange(borrowed)
+
+        refused = _vacate_lease(client)
+
+        lease = _lease_on_node_b(client)
+
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "lease_refused"
+    assert borrowed.vacate_posts == 1
+    assert lease is None
+    assert (borrowed.state, borrowed.active_model) == ("ready", "gemma-4-e4b")
+
+
+@pytest.mark.parametrize("acted", [True, False], ids=["node-acted", "node-never-acted"])
+def test_a_lost_vacate_reply_with_an_unreadable_status_keeps_the_lease_until_a_heartbeat_reads_it(
+    tmp_path: Path, acted: bool
+) -> None:
+    servers, borrowed = _lossy_pair()
+    borrowed.lost_vacate_reply = httpx.ReadTimeout
+    borrowed.acts_before_the_loss = acted
+    borrowed.status_unreadable = True
+
+    with _gateway(tmp_path, servers) as client:
+        created = _vacate_lease(client)
+        posts_before_a_read = borrowed.vacate_posts
+        borrowed.status_unreadable = False
+
+        beat = client.post(
+            "/v1/node-leases/heartbeat", headers={LEASE_HEADER_NAME: created.json()["token"]}
+        )
+
+        lease = _lease_on_node_b(client)
+
+    assert created.status_code == 201
+    assert created.json()["ready"] is False
+    assert created.json()["state"] == "vacate_unconfirmed"
+    assert posts_before_a_read == 1
+    if acted:
+        assert beat.status_code == 200
+        assert beat.json()["ready"] is True
+        assert beat.json()["state"] == "vacant"
+        assert isinstance(lease, dict)
+    else:
+        assert beat.status_code == 409
+        assert beat.json()["error"]["code"] == "lease_ended"
+        assert lease is None
+        assert borrowed.active_model == "gemma-4-e4b"
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectError, httpx.ConnectTimeout], ids=["refused", "connect-timeout"]
+)
+def test_a_vacate_that_never_left_the_gateway_is_refused_at_once(
+    tmp_path: Path, failure: type[httpx.TransportError]
+) -> None:
+    servers, borrowed = _lossy_pair()
+
+    with _gateway(tmp_path, servers) as client:
+        borrowed.unreachable = failure
+
+        refused = _vacate_lease(client)
+
+        borrowed.unreachable = None
+        lease = _lease_on_node_b(client)
+
+    assert refused.status_code == 409
+    assert "node vacate refused" in refused.json()["error"]["message"]
+    assert lease is None
+    assert borrowed.vacate_calls == []
+
+
+class _StatusGate:
+    """Holds one status read of a node, after it has read the node, until the gate opens."""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.held = asyncio.Event()
+        self.opened = asyncio.Event()
+
+    async def pass_through(self) -> None:
+        if self.armed:
+            self.armed = False
+            self.held.set()
+            await self.opened.wait()
+
+
+class _GatedNodeBackend(NodeClientBackend):
+    def __init__(self, *args: Any, gate: _StatusGate, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._gate = gate
+
+    async def get_status(self) -> ClientStatusSnapshot | None:
+        status = await super().get_status()
+        await self._gate.pass_through()
+        return status
+
+
+@asynccontextmanager
+async def _gated_gateway(
+    tmp_path: Path, servers: dict[str, FakeNodeClientServer], gate: _StatusGate
+) -> AsyncIterator[httpx.AsyncClient]:
+    """An in-process gateway whose reads of node-b pass ``gate``, so requests can overlap."""
+
+    def make_backend(caps: HostCapabilities) -> NodeClientBackend:
+        options: dict[str, Any] = {
+            "timeout": 10.0,
+            "bearer_token": NODE_TOKEN,
+            "transport": servers[caps.base_url].transport(),
+        }
+        if caps.base_url == NODE_B:
+            return _GatedNodeBackend(caps.base_url, gate=gate, **options)
+        return NodeClientBackend(caps.base_url, **options)
+
+    client, _ = _make_gateway(tmp_path, servers, client_backend_factory=make_backend)
+    transport = httpx.ASGITransport(app=client.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as gateway:
+        for url, node in servers.items():
+            await gateway.post(
+                "/v1/nodes/announce",
+                json={
+                    "contract_version": "1",
+                    "node_id": node.node_id,
+                    "base_url": url,
+                    "catalog_revision": "rev-0001",
+                    "reason": "startup",
+                },
+                headers={"Authorization": f"Bearer {NODE_TOKEN}"},
+            )
+        await gateway.get("/health/ready")
+        yield gateway
+
+
+async def _behind_an_older_poll(
+    gateway: httpx.AsyncClient,
+    gate: _StatusGate,
+    between: Callable[[], None],
+    send: Callable[[], Any],
+) -> httpx.Response:
+    """Send ``send`` while a poll that already read node-b holds its result, then let both end.
+
+    ``between`` changes the node after the poll's read, so the request reads a newer status.
+    """
+    gate.armed = True
+    poll = asyncio.create_task(gateway.get("/health/ready"))
+    await asyncio.wait_for(gate.held.wait(), timeout=5)
+    between()
+    request = asyncio.create_task(send())
+    await asyncio.sleep(0.2)
+    gate.opened.set()
+    await poll
+    return await request
+
+
+async def _node_b_seen(gateway: httpx.AsyncClient) -> dict[str, Any]:
+    nodes = {n["host_id"]: n for n in (await gateway.get("/v1/nodes")).json()["nodes"]}
+    client_state: dict[str, Any] = nodes["node-b"]["client_state"]
+    return client_state
+
+
+async def test_a_vacate_lease_records_its_node_status_only_under_the_status_lock(
+    tmp_path: Path,
+) -> None:
+    """Source: a poll's older read must not overwrite the status the vacate recorded after it."""
+    servers, _ = _two_nodes()
+    gate = _StatusGate()
+
+    async with _gated_gateway(tmp_path, servers, gate) as gateway:
+        created = await _behind_an_older_poll(
+            gateway,
+            gate,
+            between=lambda: None,
+            send=lambda: gateway.post(
+                "/v1/node-leases", json={"holder": "bench", "host_id": "node-b", "vacate": True}
+            ),
+        )
+
+        seen = await _node_b_seen(gateway)
+
+    assert created.status_code == 201
+    assert (seen["state"], seen["holder"]) == ("vacant", "bench")
+
+
+async def test_a_vacate_heartbeat_records_its_node_status_only_under_the_status_lock(
+    tmp_path: Path,
+) -> None:
+    """Source: a poll's older read must not overwrite the status a vacate heartbeat read later."""
+    servers, borrowed = _two_nodes()
+    gate = _StatusGate()
+
+    async with _gated_gateway(tmp_path, servers, gate) as gateway:
+        created = await gateway.post(
+            "/v1/node-leases", json={"holder": "bench", "host_id": "node-b", "vacate": True}
+        )
+        headers = {LEASE_HEADER_NAME: created.json()["token"]}
+
+        beat = await _behind_an_older_poll(
+            gateway,
+            gate,
+            between=lambda: setattr(borrowed, "swap_used_mb", 4096),
+            send=lambda: gateway.post("/v1/node-leases/heartbeat", headers=headers),
+        )
+
+        seen = await _node_b_seen(gateway)
+
+    assert beat.status_code == 200
+    assert seen["swap_used_mb"] == 4096
 
 
 @contextmanager
