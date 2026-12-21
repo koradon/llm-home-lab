@@ -136,7 +136,20 @@ Feature: Node test lease
     Given node-b runs a node program that has no vacate operation
     When a holder reserves node-b with vacate
     Then the reservation is refused with a hint to update the node program
+    And the refusal is not waitable
     And node-b has no lease
+
+  Scenario: A node not yet free refuses a vacate lease as worth waiting for
+    Given node-b still holds an earlier holder while it reverts, or is starting its default model
+    When a holder reserves node-b with vacate
+    Then the refusal has reason held or switching and waitable true
+    And node-b has no lease
+
+  Scenario: The runner waits while the node still holds an earlier vacate
+    Given an earlier vacate lease on node-b lapsed and node-b still holds that holder
+    When llm-home-lab-run --node node-b --vacate --wait 60 runs a command
+    Then it retries while node-b refuses with held_by_other
+    And the command runs once node-b is vacant for the new holder
 
   Scenario: A vacate lease needs a named node and no model
     When a holder reserves with vacate and no node, with a model, or with allow_empty_routing

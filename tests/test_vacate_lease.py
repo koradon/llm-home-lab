@@ -1,7 +1,10 @@
 """Vacate leases: lend one shared node, engine stopped, to a benchmark that needs the whole machine.
 
 Intent (ADR 0030): a benchmark gets a node with nothing else resident, the other nodes keep
-serving ordinary traffic, and the node returns to its default model when the lease ends.
+serving ordinary traffic, and the node returns to its default model when the lease ends. A node
+that still holds an earlier holder, or is mid-move, refuses a vacate as worth waiting for, so
+``llm-home-lab-run --wait`` keeps waiting (node test lease spec, "Lending a node with its engine
+stopped").
 """
 
 from __future__ import annotations
@@ -185,8 +188,96 @@ def test_a_node_program_without_vacate_is_refused_with_an_update_hint(tmp_path: 
 
     assert refused.status_code == 409
     assert "update the node program" in refused.json()["error"]["message"]
+    assert "waitable" not in refused.json()["error"]
     assert nodes["node-b"]["lease"] is None
     assert old_node.active_model == "gemma-4-e4b"
+
+
+@pytest.mark.parametrize(
+    ("node_holder", "node_state", "reason"),
+    [
+        ("earlier-bench", "releasing", "held"),
+        (None, "switching", "switching"),
+    ],
+    ids=["reverting-for-an-earlier-holder", "starting-its-default-model"],
+)
+def test_a_node_that_is_not_free_yet_refuses_a_vacate_lease_as_worth_waiting_for(
+    tmp_path: Path, node_holder: str | None, node_state: str, reason: str
+) -> None:
+    servers, borrowed = _two_nodes()
+
+    with _gateway(tmp_path, servers) as client:
+        borrowed.holder = node_holder
+        borrowed.state = node_state
+        borrowed.ready = False
+
+        refused = client.post(
+            "/v1/node-leases", json={"holder": "bench", "host_id": "node-b", "vacate": True}
+        )
+
+        nodes = {n["host_id"]: n for n in client.get("/v1/nodes").json()["nodes"]}
+
+    assert refused.status_code == 409
+    assert refused.json()["error"]["reason"] == reason
+    assert refused.json()["error"]["waitable"] is True
+    assert nodes["node-b"]["lease"] is None
+    assert borrowed.holder == node_holder
+
+
+def test_the_wrapper_waits_while_the_node_still_holds_an_earlier_vacate(tmp_path: Path) -> None:
+    servers, borrowed = _two_nodes()
+    logs: list[str] = []
+    seen_by_command: dict[str, Any] = {}
+
+    def node_lets_go_between_attempts(seconds: float) -> None:
+        # The earlier holder's ttl runs out and the node serves its default model again.
+        if borrowed.holder == "earlier-bench":
+            borrowed.holder = None
+            borrowed.state = "ready"
+            borrowed.ready = True
+            borrowed.active_engine = borrowed.default_engine
+            borrowed.active_model = borrowed.default_model
+
+    with _gateway(tmp_path, servers) as client:
+        # An earlier vacate lease lapsed at its ceiling: the gateway lease is gone, while the node
+        # keeps that holder with its engine stopped until the holder's ttl runs out.
+        borrowed.holder = "earlier-bench"
+        borrowed.state = "vacant"
+        borrowed.ready = False
+        borrowed.active_engine = None
+        borrowed.active_model = None
+        api = OrchestratorLeaseApi("http://testserver", None, transport=_through(client))
+
+        class _Benchmark:
+            def __init__(self, command: list[str], env: dict[str, str]) -> None:
+                seen_by_command.update(state=borrowed.state, holder=borrowed.holder)
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def terminate(self) -> None:
+                pass
+
+        exit_code = run_leased(
+            ["benchmark"],
+            api,
+            base_url="http://testserver",
+            holder="bench",
+            host_id="node-b",
+            model=None,
+            ceiling_s=600,
+            vacate=True,
+            wait_s=60.0,
+            switch_timeout_s=10.0,
+            switch_poll_s=0.01,
+            sleep=node_lets_go_between_attempts,
+            popen=_Benchmark,  # type: ignore[arg-type]
+            stderr=logs.append,
+        )
+
+    assert exit_code == 0
+    assert any("waiting (held)" in line for line in logs)
+    assert seen_by_command == {"state": "vacant", "holder": "bench"}
 
 
 @pytest.mark.parametrize(

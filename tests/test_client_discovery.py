@@ -330,6 +330,16 @@ class FakeNodeClientServer:
                     409,
                     json={"error": {"code": "held_by_other", "message": "held by another"}},
                 )
+            if self.state not in ("ready", "vacant", "error"):
+                return httpx.Response(
+                    409,
+                    json={
+                        "error": {
+                            "code": "transition_in_progress",
+                            "message": "a transition is in progress",
+                        }
+                    },
+                )
             if self.state == "vacant":
                 return httpx.Response(200, json=self._status_payload())
             self.holder = holder

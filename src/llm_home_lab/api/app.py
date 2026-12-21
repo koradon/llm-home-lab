@@ -86,6 +86,7 @@ from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
     HOLDER_MAX_LENGTH,
     LEASE_HEADER,
+    REFUSAL_HELD,
     REFUSAL_SWITCHING,
     LeaseEndedError,
     LeaseInvalidError,
@@ -141,6 +142,14 @@ api_logger = logging.getLogger("llm_home_lab.api")
 # A backend uses these when the request itself is unacceptable. Other 4xx stay
 # configuration or catalog failures and keep today's 503 mapping.
 _REQUEST_REJECTION_STATUSES = frozenset({400, 413, 422})
+
+# Node vacate refusals that clear by themselves. A node keeps its last holder until its default
+# model serves again, and after a lease that lapsed without a release, until that holder's ttl
+# runs out, so a vacate in that window meets held_by_other although the gateway lease is free.
+_WAITABLE_NODE_VACATE_REFUSALS = {
+    "held_by_other": REFUSAL_HELD,
+    "transition_in_progress": REFUSAL_SWITCHING,
+}
 
 AUTH_EXEMPT_PATHS = {"/health/live", "/health/ready"}
 
@@ -2750,7 +2759,10 @@ def create_app(
                     f"{host.host_id} cannot stop its engine: its llm-home-lab-client has no "
                     "vacate operation; update the node program"
                 ) from exc
-            raise LeaseRefusedError(f"node vacate refused on {host.host_id}: {exc}") from exc
+            raise LeaseRefusedError(
+                f"node vacate refused on {host.host_id}: {exc}",
+                reason=_WAITABLE_NODE_VACATE_REFUSALS.get(exc.code),
+            ) from exc
         except BackendError as exc:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"node vacate refused on {host.host_id}: {exc}") from exc

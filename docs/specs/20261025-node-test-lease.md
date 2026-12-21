@@ -110,7 +110,12 @@ restarted), it is starting its default model; the heartbeat drops the lease and 
 
 The lease is refused with `409` and dropped when the node is not run by `llm-home-lab-client`,
 cannot be reached, or refuses. A node program without the operation answers `404`, and the
-refusal says to update the node program.
+refusal says to update the node program. A node keeps its last holder until its default model
+serves again, and after a lease that ended without a release, until that holder's ttl runs out.
+A vacate in that window is refused by the node with `held_by_other`, which the gateway passes on
+with reason `held`; a node in the middle of a move answers `transition_in_progress`, passed on as
+`switching`. Both are waitable, so `llm-home-lab-run --wait` keeps retrying. Other node refusals
+carry no reason.
 
 Release and force-release call the node's release, as for any client lease. The node program
 starts its default model again on release, and on its own when the holder's ttl runs out.
