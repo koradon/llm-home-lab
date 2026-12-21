@@ -3146,7 +3146,6 @@ def create_app(
     async def health_ready() -> JSONResponse:
         reports = health_poller.latest
         if reports is None:
-            # The poller has no complete round to serve: probe on demand.
             reports = await _probe_all_hosts()
         all_healthy = all(report["healthy"] for report in reports)
         return JSONResponse(
