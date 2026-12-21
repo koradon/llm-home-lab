@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -24,6 +24,28 @@ class ExternalLoadStatus:
 
 class LoadProbe(Protocol):
     async def probe(self, host_id: str, base_url: str, at: datetime) -> ExternalLoadStatus: ...
+
+
+class ExternalLoadBook:
+    """The newest external-load reading of each node, keyed by node id.
+
+    Health reads write it and the node list serves it, so a slow node (`lms ps --host` can take
+    its full timeout) never delays that request. A node not read yet has no entry.
+    """
+
+    def __init__(self) -> None:
+        self._loads: dict[str, ExternalLoadStatus] = {}
+
+    def record(self, host_id: str, status: ExternalLoadStatus) -> None:
+        self._loads[host_id] = status
+
+    def get(self, host_id: str) -> ExternalLoadStatus | None:
+        return self._loads.get(host_id)
+
+    def keep(self, host_ids: Collection[str]) -> None:
+        """Forget every node whose id is not in ``host_ids``."""
+        for stale_id in set(self._loads) - set(host_ids):
+            del self._loads[stale_id]
 
 
 def _unavailable(at: datetime) -> ExternalLoadStatus:
