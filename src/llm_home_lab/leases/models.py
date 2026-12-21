@@ -4,6 +4,10 @@ from datetime import datetime, timedelta
 LEASE_HEADER_NAME = "X-LLM-Node-Lease"
 # Starlette stores headers lowercase; this is the lookup key.
 LEASE_HEADER = "x-llm-node-lease"
+# The longest holder an llm-home-lab-client node accepts on a switch, vacate or release
+# (contract v1 holder maxLength, counted in characters). A longer holder taken here would
+# give a lease that the node then refuses.
+HOLDER_MAX_LENGTH = 256
 
 
 @dataclass(frozen=True)

@@ -765,6 +765,24 @@ def test_the_endpoint_reports_reason_and_waitable_and_rejects_the_flag_without_a
     assert held.json()["error"]["waitable"] is True
 
 
+def test_a_holder_longer_than_a_nodes_256_characters_is_refused_and_reserves_nothing():
+    # 256 is the holder maxLength in the llm-home-lab-client node contract v1.
+    client = TestClient(_app(), headers=AUTH_HEADERS)
+    _register(client, "host-a")
+    _register(client, "host-b")
+
+    too_long = client.post("/v1/node-leases", json={"holder": "x" * 257, "host_id": "host-a"})
+    at_limit = client.post("/v1/node-leases", json={"holder": "x" * 256, "host_id": "host-b"})
+    leases = {node["host_id"]: node["lease"] for node in client.get("/v1/nodes").json()["nodes"]}
+
+    assert too_long.status_code == 400
+    assert too_long.json()["error"]["code"] == "invalid_request"
+    assert "at most 256 characters" in too_long.json()["error"]["message"]
+    assert leases["host-a"] is None
+    assert at_limit.status_code == 201
+    assert leases["host-b"]["holder"] == "x" * 256
+
+
 def test_chat_during_a_node_update_is_refused_at_once_as_maintenance():
     client = TestClient(_app(), headers=AUTH_HEADERS)
     _register(client, "host-a", allowed_models=["gemma"])

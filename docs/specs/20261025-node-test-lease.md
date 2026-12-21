@@ -51,7 +51,8 @@ command. The TUI shows the holder and the hard ceiling.
 
 `POST /v1/node-leases` with `{"holder": "...", "host_id": null, "model": null, "ceiling_s": null}`.
 
-`holder` is required and must not be blank. `host_id` reserves that node. Without it, the server
+`holder` is required, must not be blank, and takes at most 256 characters, the most a node run
+by `llm-home-lab-client` accepts. `host_id` reserves that node. Without it, the server
 picks the lowest `host_id` among healthy, unleased nodes that serve `model` (or any healthy
 unleased node when `model` is omitted). An explicit `host_id` may name an offline node. Auto
 selection does not.
@@ -66,7 +67,7 @@ one ttl again, never past the ceiling. When `now` reaches `expires_at` or `hard_
 the lease is gone and the node is back in ordinary routing.
 
 Refusal is `409` `lease_refused`. An unknown `host_id` is `404`. A ceiling above the server
-maximum, or an empty holder, is `400`.
+maximum, an empty holder, or a holder longer than 256 characters is `400`.
 
 A refusal carries `error.reason` (`routing_minimum`, `held`, `switching` or `not_serving`) and
 `error.waitable` (`true` for `held` and `switching`); a refusal the gateway does not classify has
