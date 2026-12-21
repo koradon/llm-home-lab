@@ -68,7 +68,6 @@ from llm_home_lab.backends.base import (
     resend_reason,
 )
 from llm_home_lab.backends.client import (
-    STATE_VACANT,
     ClientCapabilitiesSnapshot,
     ClientModelEntry,
     ClientStatusSnapshot,
@@ -81,6 +80,7 @@ from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotRes
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.backends.route_fallback import RouteFallbackBackend
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
+from llm_home_lab.fleet.node_state import NodeState
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
@@ -105,6 +105,7 @@ from llm_home_lab.observability.activity_log import (
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.registry.external_load import ExternalLoadProbe, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import (
     AddressOrigin,
@@ -779,7 +780,7 @@ def create_app(
             state.last_ready_model = pair
 
     def _vacated_for(status: ClientStatusSnapshot, holder: str) -> bool:
-        return status.state == STATE_VACANT and status.holder == holder
+        return status.state == NodeState.VACANT and status.holder == holder
 
     def _lent_with_engine_stopped(host_id: str, status: ClientStatusSnapshot) -> bool:
         lease = lease_book.view(host_id, _lease_now())
@@ -812,7 +813,7 @@ def create_app(
         if state.capabilities is not None and status.active_engine and status.active_model:
             entry = state.capabilities.find_engine_model(status.active_engine, status.active_model)
             if entry is not None:
-                return entry.weights_present and entry.matches(model)
+                return entry.weights_present and entry.ref.matches(model)
         return status.active_model == model
 
     def _auto_target(host: HostInfo, model: str) -> tuple[ClientModelEntry, int, int] | None:
@@ -940,7 +941,7 @@ def create_app(
                     await _sync_client_host(registry.get(host.host_id))
                     status = state.status
                     if status is not None:
-                        if status.holder != automatic_holder or status.state == "error":
+                        if status.holder != automatic_holder or status.state == NodeState.ERROR:
                             return
                         if status.ready and (status.active_engine, status.active_model) == (
                             entry.engine,
@@ -974,7 +975,7 @@ def create_app(
                 operation.last_used = time.monotonic()
                 operation.ready = True
 
-            model_names = {entry.id, *entry.aliases}
+            model_names = entry.ref.names
             while _same_client(host, state):
                 now = time.monotonic()
                 status = state.status
@@ -1070,7 +1071,7 @@ def create_app(
         pending = {
             host_id
             for host_id, state in client_states.items()
-            if state.automatic is not None and state.automatic.entry.matches(model)
+            if state.automatic is not None and state.automatic.entry.ref.matches(model)
         }
         attempted.update(pending)
         if pending:
@@ -1089,7 +1090,7 @@ def create_app(
             policy = state.capabilities.policy
             if previous is not None and (
                 not previous.ready
-                or scheduling_queue.has_waiters_for({previous.entry.id, *previous.entry.aliases})
+                or scheduling_queue.has_waiters_for(previous.entry.ref.names)
                 or (entry.engine, entry.id) == (policy.default_engine, policy.default_model)
             ):
                 continue
@@ -1106,8 +1107,7 @@ def create_app(
                 continue
             entry = state.capabilities.find_model(model)
             if entry is not None:
-                names.add(entry.id)
-                names.update(entry.aliases)
+                names |= entry.ref.names
         return names
 
     def _nodes_committed_to(model: str) -> int:
@@ -1115,7 +1115,7 @@ def create_app(
         for host in registry.hosts():
             state = client_states.get(host.host_id)
             operation = None if state is None else state.automatic
-            if operation is not None and operation.entry.matches(model):
+            if operation is not None and operation.entry.ref.matches(model):
                 count += 1
             elif _client_serves(host, model):
                 count += 1
@@ -1125,7 +1125,7 @@ def create_app(
         slots = 0
         for state in client_states.values():
             operation = state.automatic
-            if operation is None or operation.ready or not operation.entry.matches(model):
+            if operation is None or operation.ready or not operation.entry.ref.matches(model):
                 continue
             slots += max(1, operation.entry.parallel)
         return slots
@@ -1360,11 +1360,7 @@ def create_app(
         )
         # A node lent with its engine stopped cannot serve, but it is not a fault: recording it
         # unhealthy would show the borrowed node as offline for the whole lease.
-        switching = state.automatic is not None and status.state in (
-            "draining",
-            "switching",
-            "releasing",
-        )
+        switching = state.automatic is not None and status.state.is_in_transition
         if not switching and not _lent_with_engine_stopped(host.host_id, status):
             _health_of(host).record_probe(host.host_id, status.ready, now)
         return {"id": host.host_id, "healthy": status.ready, "detail": status.state}
@@ -1391,7 +1387,9 @@ def create_app(
                     "tool_calling": entry.tool_calling,
                     "estimated_ram_gb": entry.estimated_ram_gb,
                     "ram_measured": entry.ram_measured,
-                    "state": "loaded" if is_active else "unloaded",
+                    "state": (
+                        RouterModelStatus.LOADED if is_active else RouterModelStatus.UNLOADED
+                    ),
                     "healthy": _is_host_model_healthy(host, entry.id, at),
                     "in_flight": host.in_flight_by_model.get(entry.id, 0),
                     "max_concurrent_requests": host.effective_max_concurrent_requests(entry.id),
@@ -1444,13 +1442,13 @@ def create_app(
         if host.capabilities.swap_mode != "router":
             return False
         entry = _router_model_map(host.host_id).get(model)
-        return entry is not None and (entry.failed or entry.state == "failed")
+        return entry is not None and (entry.failed or entry.state == RouterModelStatus.FAILED)
 
     def _is_router_model_loading(host: HostInfo, model: str) -> bool:
         if host.capabilities.swap_mode != "router":
             return False
         entry = _router_model_map(host.host_id).get(model)
-        return entry is not None and entry.state == "loading"
+        return entry is not None and entry.state == RouterModelStatus.LOADING
 
     def _is_host_model_healthy(host: HostInfo, model: str | None, at: datetime) -> bool:
         if model is None or host.capabilities.swap_mode != "router":
@@ -1601,11 +1599,7 @@ def create_app(
         return (capabilities.backend_type, capabilities.base_url, capabilities.swap_mode)
 
     def _servable_models(states: list[RouterModelState]) -> list[str]:
-        return [
-            entry.id
-            for entry in states
-            if not entry.failed and entry.state in ("loaded", "sleeping")
-        ]
+        return [entry.id for entry in states if not entry.failed and entry.state.is_servable]
 
     def _inventory_readers(host: HostInfo, backend: ChatBackend) -> tuple[Any, Any]:
         """The backend's router-state and model-list reads; either is None when absent."""
@@ -1750,7 +1744,9 @@ def create_app(
                         if states is not None:
                             loaded = _servable_models(states)
                             known_unloaded = any(
-                                entry.id == model and entry.state == "unloaded" and not entry.failed
+                                entry.id == model
+                                and entry.state == RouterModelStatus.UNLOADED
+                                and not entry.failed
                                 for entry in states
                             )
                 elif list_models is not None:
@@ -1836,7 +1832,7 @@ def create_app(
         return any(
             entry.id != model
             and entry.id in autoload_models
-            and entry.state == "loading"
+            and entry.state == RouterModelStatus.LOADING
             and not entry.failed
             for entry in router_models.get(host.host_id, ())
         )
@@ -1940,7 +1936,7 @@ def create_app(
             return
         probe_timeout = getattr(backend, "health_timeout", 10.0)
         for entry in states:
-            if entry.failed or entry.state != "loaded":
+            if entry.failed or entry.state != RouterModelStatus.LOADED:
                 continue
             current = next((h for h in registry.hosts() if h.host_id == host.host_id), None)
             if (
@@ -2155,9 +2151,13 @@ def create_app(
                 )
             slot_models: list[str] = []
             if states is not None:
-                slot_models = [entry.id for entry in states if entry.state == "loaded"]
+                slot_models = [
+                    entry.id for entry in states if entry.state == RouterModelStatus.LOADED
+                ]
                 if not slot_models:
-                    slot_models = [entry.id for entry in states if entry.state == "sleeping"]
+                    slot_models = [
+                        entry.id for entry in states if entry.state == RouterModelStatus.SLEEPING
+                    ]
             probe_models_fn = getattr(external_load_probe, "probe_models", None)
             if probe_models_fn is not None:
                 external_loads[host.host_id] = await probe_models_fn(
@@ -3439,7 +3439,7 @@ def create_app(
                         if (
                             cstate is not None
                             and cstate.status is not None
-                            and cstate.status.state in ("draining", "switching", "releasing")
+                            and cstate.status.state.is_in_transition
                         ):
                             raise ModelLoadingError(
                                 f"model {request.model!r} is switching on {ph.host_id}; "

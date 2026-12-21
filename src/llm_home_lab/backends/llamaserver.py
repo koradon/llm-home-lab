@@ -21,11 +21,11 @@ from llm_home_lab.backends.base import (
 )
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
 from llm_home_lab.chat.models import ChatCompletionRequest
+from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.registry.models import SwapMode
 
 logger = logging.getLogger(__name__)
 
-_SERVABLE_ROUTER_STATES = frozenset({"loaded", "sleeping"})
 MODEL_PIN_FIELDS = ("weights", "tokenizer", "chat_template", "launch_config")
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 
@@ -158,7 +158,7 @@ class LlamaCPPServerBackend:
             if state.id in pins_by_model:
                 raise BackendError("llama-server returned duplicate model identities")
             pins = _observed_model_pins(entry)
-            if state.state == "loaded" and not state.failed:
+            if state.state == RouterModelStatus.LOADED and not state.failed:
                 try:
                     child = await self._read_control(
                         "GET", "/props", params={"model": state.id, "autoload": "false"}
@@ -185,7 +185,7 @@ class LlamaCPPServerBackend:
         if states is None:
             raise BackendError("llama-server model inventory unavailable")
         matches = [state for state in states if state.id == request.model]
-        if len(matches) != 1 or matches[0].state != "loaded" or matches[0].failed:
+        if len(matches) != 1 or matches[0].state != RouterModelStatus.LOADED or matches[0].failed:
             raise ModelNotResidentError("requested model is not resident on the leased router")
 
         params = {"autoload": "false"}
@@ -265,11 +265,7 @@ class LlamaCPPServerBackend:
             states = await self.list_model_states(raise_on_timeout=True)
             if states is None:
                 return None
-            return [
-                entry.id
-                for entry in states
-                if not entry.failed and entry.state in _SERVABLE_ROUTER_STATES
-            ]
+            return [entry.id for entry in states if not entry.failed and entry.state.is_servable]
 
         # A single-model llama-server process serves one model for its whole lifetime, so
         # unlike LM Studio there's no JIT-loading guard to enforce here — /v1/models always
@@ -397,19 +393,23 @@ def _parse_router_model_state(entry: object) -> RouterModelState | None:
     exit_code: int | None = None
     if isinstance(raw_status, dict):
         raw_value = raw_status.get("value")
-        value = raw_value.lower() if isinstance(raw_value, str) and raw_value else "unloaded"
-        failed = bool(raw_status.get("failed", False)) or value == "failed"
+        value = (
+            RouterModelStatus(raw_value.lower())
+            if isinstance(raw_value, str) and raw_value
+            else RouterModelStatus.UNLOADED
+        )
+        failed = bool(raw_status.get("failed", False)) or value == RouterModelStatus.FAILED
         raw_exit = raw_status.get("exit_code")
         if isinstance(raw_exit, int) and not isinstance(raw_exit, bool):
             exit_code = raw_exit
     elif isinstance(raw_status, str):
-        value = raw_status.lower() or "unloaded"
-        failed = value == "failed"
+        value = RouterModelStatus(raw_status.lower() or RouterModelStatus.UNLOADED)
+        failed = value == RouterModelStatus.FAILED
     else:
-        value = "unloaded"
+        value = RouterModelStatus.UNLOADED
         failed = False
 
-    state = "failed" if (failed and value not in _SERVABLE_ROUTER_STATES) else value
+    state = RouterModelStatus.FAILED if (failed and not value.is_servable) else value
     return RouterModelState(id=model_id, state=state, failed=failed, exit_code=exit_code)
 
 

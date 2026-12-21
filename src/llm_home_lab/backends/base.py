@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from llm_home_lab.chat.models import ChatCompletionRequest
+from llm_home_lab.placement.router_model import RouterModelStatus
 
 
 class BackendError(Exception):
@@ -123,9 +124,13 @@ class BackendHealth:
 @dataclass
 class RouterModelState:
     id: str
-    state: str
+    state: RouterModelStatus
     failed: bool = False
     exit_code: int | None = None
+
+    def __post_init__(self) -> None:
+        # Callers may pass the wire text; the field always holds the enum so its predicates work.
+        self.state = RouterModelStatus(self.state)
 
 
 class ChatBackend(Protocol):

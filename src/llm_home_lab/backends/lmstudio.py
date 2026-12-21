@@ -19,6 +19,10 @@ from llm_home_lab.chat.models import ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
 
+# LM Studio's own model state in /api/v0/models, beside "not-loaded"; it is not a router model
+# status.
+_LMSTUDIO_LOADED = "loaded"
+
 
 class LMStudioBackend:
     def __init__(
@@ -90,7 +94,11 @@ class LMStudioBackend:
         if response.status_code // 100 != 2:
             return None
 
-        return [entry["id"] for entry in response.json()["data"] if entry.get("state") == "loaded"]
+        return [
+            entry["id"]
+            for entry in response.json()["data"]
+            if entry.get("state") == _LMSTUDIO_LOADED
+        ]
 
     async def complete(self, request: ChatCompletionRequest) -> BackendResponse:
         # Talks to LM Studio via streaming even for a non-streaming caller: httpx's read timeout
