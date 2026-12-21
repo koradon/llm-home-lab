@@ -27,11 +27,12 @@ Feature: Per-node credentials
     And neither changes the registry nor probes the announced address
 
     Examples:
-      | credential                                |
-      | no announce credential                    |
-      | an unrecognized credential                |
-      | the other node's announce credential      |
-      | the announcing node's inbound node token  |
+      | credential                                   |
+      | no announce credential                       |
+      | an unrecognized credential                   |
+      | the other node's announce credential         |
+      | the announcing node's inbound node token     |
+      | a valid operator API key scoped to announce  |
 
   Scenario Outline: Node operations require the correct node token
     Given a node is configured with a node token and a separate announce credential
@@ -44,12 +45,13 @@ Feature: Per-node credentials
       | a token provisioned for another node |
 
   Scenario: Changing route does not change the node token
-    Given a node has authenticated, encrypted LAN and Tailscale routes
+    Given a node has LAN and Tailscale routes that both verify its provisioned identity over encrypted transport
     When the gateway makes a status request after switching from LAN to Tailscale
     Then the gateway uses the same node token for the same node ID
 
   Scenario Outline: An authentication refusal does not trigger a route or credential change
-    Given a node uses a protected LAN route and has an eligible Tailscale route
+    Given the gateway has verified the node's identity on its active protected LAN route
+    And the node has an eligible Tailscale route
     When the node refuses authentication with HTTP <status> on a gateway status request over LAN
     Then the active route stays on LAN
     And the gateway does not retry the request using a different credential
@@ -60,10 +62,25 @@ Feature: Per-node credentials
       | 403    |
 
   Scenario: A remote LAN route cannot carry a bearer without transport protection
-    Given a node has a LAN route without authenticated encryption and a protected Tailscale route
+    Given a node has a LAN route without authenticated encryption and an eligible Tailscale route
     When the gateway makes a status request to that node
-    Then the gateway sends the request over the protected route
+    Then the gateway sends the request over the Tailscale route
     And does not send the node token on the LAN route
+
+  Scenario: The gateway skips a protected route with a mismatched peer identity
+    Given a node's LAN route authenticates a different peer identity than the one provisioned for that node
+    And the node has an eligible Tailscale route
+    When the gateway makes a status request to that node
+    Then the gateway treats the LAN route as unavailable and sends the request over Tailscale
+    And does not send the node token on the LAN route
+
+  Scenario: An ineligible explicit LAN address does not hide an eligible saved base URL
+    Given a node's explicit LAN address cannot provide the required transport protection
+    And its saved base URL for the same LAN host verifies the node's provisioned identity over encrypted transport
+    And the node has an eligible Tailscale route
+    When the gateway makes a status request to that node
+    Then the gateway sends the request to the saved base URL
+    And does not send the node token to the explicit LAN address
 
   Scenario: Rotating an announce credential does not change other credentials
     Given two client-managed nodes have distinct credential pairs
