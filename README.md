@@ -540,8 +540,9 @@ it runs; register more hosts if you need to run many long generations at once.
   `llm-ask`) so operators can tell workers apart.
 - `POST /v1/node-leases`, `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`,
   `POST /v1/node-leases/force-release` — reserve a node for a real-LLM check. See below.
-- `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` — read-only runtime attestation and rendered
-  prompt token counts on a leased `llama-server` router. See
+- `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` — read-only runtime attestation and prompt
+  token counts on a leased node: a `llama-server` router, or a ready client node running Splash
+  or llama-cpp. Splash nodes report Splash's own runtime and token counts. See
   [the node test lease spec](docs/specs/20261025-node-test-lease.md#lease-runtime-attestation-and-input-token-counts).
 - `GET /metrics` — Prometheus text. With auth on it needs a client key whose
   `allowed_path_prefixes` include `/metrics` and whose role allows it (`operator`, or no role), or
