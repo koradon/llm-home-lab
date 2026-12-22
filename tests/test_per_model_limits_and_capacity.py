@@ -774,7 +774,8 @@ async def test_queued_discovery_can_exceed_poll_interval():
             return ["model"]
 
     backend = DelayedInventory()
-    app = _app(backend_factory=lambda caps: backend, dispatch_wait_timeout=0.5)
+    # Both limits only bound a hung test: a loaded runner must not reach the dispatch timeout.
+    app = _app(backend_factory=lambda caps: backend, dispatch_wait_timeout=10)
     payload = {"model": "model", "messages": [{"role": "user", "content": "hi"}]}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", headers=AUTH_HEADERS
@@ -786,7 +787,10 @@ async def test_queued_discovery_can_exceed_poll_interval():
         first = asyncio.create_task(client.post("/v1/chat/completions", json=payload))
         await backend.reached_expected.wait()
         second = asyncio.create_task(client.post("/v1/chat/completions", json=payload))
-        await asyncio.sleep(0.03)
+        # The patch must find the chat already queued, or admission reads the inventory instead.
+        async with asyncio.timeout(10):
+            while app.state.scheduling_queue.depth() < 1:
+                await asyncio.sleep(0.005)
         await client.patch("/v1/nodes/mini-3", json={"allowed_models": None})
         backend.release_event.set()
         assert (await first).status_code == 200
