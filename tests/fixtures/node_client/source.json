@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/koradon/llm-home-lab-client.git",
+  "commit": "062d1a0f86e54ae9ea69f76c16c9a7c93cce91cb",
+  "files": {
+    "contract/openapi-v1.json": "4fe904bcddce8a3b6bbbfaad08baa63e04c7f861472b17a7b89e91793e003735",
+    "tests/fixtures/node_capabilities.200.json": "51609434fb221882890707cbec931ce52f902a57430c07b6038dbdb5ad32d631",
+    "tests/fixtures/node_capabilities.403.json": "64d45c160ba19ba1eeb70cee4e34681be08b20c5b90ef470274b458ac22a4bb9",
+    "tests/fixtures/node_release.202.json": "7617e29af53b29f0a35826ce35eb8fcbce769e37bf786d32f8043613eea8c44c",
+    "tests/fixtures/node_release.204.json": "2bd48ffae22792997f55bfac374e1cc401e3dea7b1f27d69efbd0d1e378a8cda",
+    "tests/fixtures/node_release.403.json": "d1a62b19886270649e9bc7cb2053cbefdbd4a139e8234c7b55c3125d295f2716",
+    "tests/fixtures/node_status.200.json": "1aecb955dccb6b61bd7965103ed4a8a03b6f5941e381ca01348b6703c436314c",
+    "tests/fixtures/node_status.idle.json": "febb749e07ba4e4291ef76c40901b4de2dc2df2228cdab572393b2662c4d3c99",
+    "tests/fixtures/node_status.switching.json": "5b34fd97de32296e956f8a27d82bc1ce9fa1f92e4097f27f7ef0152311ce443e",
+    "tests/fixtures/node_status.vacant.json": "2a9da31a96eb80c03f9ca6bd73b451c1c4952188a46bec1e86195c2d5cb538e6",
+    "tests/fixtures/node_switch.200_renew.json": "b5fbba8c92742418915b7545a7daf0d296e291ad40356702ad303aa21e9d179d",
+    "tests/fixtures/node_switch.202.json": "406b06236062d7a60a4266dec5e9ad1c225563acd87815953e0af60212e69fbf",
+    "tests/fixtures/node_switch.404.json": "208542595cff042e71ed88351f3bd0802d90d3da1804ad76bcfd9aeb63ced80e",
+    "tests/fixtures/node_switch.409.json": "3727a7787d62752a5c23df8b53d86c48e66364808929c547e0711d827ca73627",
+    "tests/fixtures/node_switch.412.json": "5066e231d84443594fef1c729c3029a7ffda2eff9c6bfd54dbfe0da98903feea",
+    "tests/fixtures/node_vacate.200_renew.json": "ea9da78c726bce3e0f2e674c784222c90adf0afe12255578b5e47630fdd865a6",
+    "tests/fixtures/node_vacate.202.json": "f31587e51536da23519d4f3e765fd1724088df2f75655661b392ead653158ccf",
+    "tests/fixtures/node_vacate.409.json": "c56938eb26c67247570a4823c050e2dd2632ec15b0955dce533babb83fcd0db8"
+  }
+}

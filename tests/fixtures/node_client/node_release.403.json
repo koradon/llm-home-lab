@@ -1,0 +1,17 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/release"
+  },
+  "status": "403",
+  "request_body": {
+    "holder": "other-holder",
+    "force": false
+  },
+  "response_body": {
+    "error": {
+      "code": "holder_mismatch",
+      "message": "Holder does not match and force is not set."
+    }
+  }
+}

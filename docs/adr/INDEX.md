@@ -38,3 +38,4 @@
 | [0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md](0034-queue-store-writes-off-the-event-loop-and-close-retired-backends.md) | Queue store writes off the event loop and close the backends the gateway stops using | accepted |
 | [0035-target-contexts-for-the-orchestrator.md](0035-target-contexts-for-the-orchestrator.md) | Target contexts for the orchestrator, and the chat request model outside the API layer | accepted |
 | [0036-gateway-clients-read-their-own-key-file.md](0036-gateway-clients-read-their-own-key-file.md) | Gateway clients read their own key file | accepted |
+| [0037-test-the-node-client-adapter-against-a-copy-of-the-client-contract.md](0037-test-the-node-client-adapter-against-a-copy-of-the-client-contract.md) | Test the node client adapter against a copy of the client's contract | accepted |

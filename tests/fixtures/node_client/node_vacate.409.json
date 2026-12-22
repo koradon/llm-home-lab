@@ -1,0 +1,16 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/vacate"
+  },
+  "status": "409",
+  "request_body": {
+    "holder": "other-holder"
+  },
+  "response_body": {
+    "error": {
+      "code": "held_by_other",
+      "message": "node is held by 'lab-gateway'"
+    }
+  }
+}

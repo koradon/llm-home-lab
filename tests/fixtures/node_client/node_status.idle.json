@@ -1,0 +1,24 @@
+{
+  "operation": {
+    "method": "GET",
+    "path": "/v1/node/status"
+  },
+  "status": "200",
+  "response_body": {
+    "contract_version": "1",
+    "catalog_revision": "example-1",
+    "state": "idle",
+    "ready": false,
+    "active_engine": null,
+    "active_model": null,
+    "engine_total_slots": null,
+    "lab_in_flight": 1,
+    "foreign_in_flight": 0,
+    "external_load": false,
+    "memory_pressure": "normal",
+    "swap_used_mb": 0,
+    "holder": null,
+    "holder_expires_at": null,
+    "transition": null
+  }
+}

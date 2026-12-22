@@ -1,0 +1,28 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/vacate"
+  },
+  "status": "200",
+  "request_body": {
+    "holder": "lab-gateway",
+    "ttl_s": 600
+  },
+  "response_body": {
+    "contract_version": "1",
+    "catalog_revision": "163a385953e4",
+    "state": "vacant",
+    "ready": false,
+    "active_engine": null,
+    "active_model": null,
+    "engine_total_slots": null,
+    "lab_in_flight": 0,
+    "foreign_in_flight": 0,
+    "external_load": false,
+    "memory_pressure": "normal",
+    "swap_used_mb": 2934,
+    "holder": "lab-gateway",
+    "holder_expires_at": "2026-12-17T09:20:24Z",
+    "transition": null
+  }
+}

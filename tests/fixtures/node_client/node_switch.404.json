@@ -1,0 +1,21 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/switch"
+  },
+  "status": "404",
+  "request_body": {
+    "engine": "llama-cpp",
+    "model": "not-in-catalog",
+    "holder": "lab-gateway",
+    "ttl_s": 180,
+    "drain_timeout_s": 180,
+    "warmup_timeout_s": 300
+  },
+  "response_body": {
+    "error": {
+      "code": "model_not_found",
+      "message": "Model is not in the catalog."
+    }
+  }
+}

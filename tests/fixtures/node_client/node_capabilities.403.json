@@ -1,0 +1,13 @@
+{
+  "operation": {
+    "method": "GET",
+    "path": "/v1/node/capabilities"
+  },
+  "status": "403",
+  "response_body": {
+    "error": {
+      "code": "unauthorized",
+      "message": "Missing or invalid bearer token."
+    }
+  }
+}
