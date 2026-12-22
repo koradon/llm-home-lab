@@ -80,10 +80,41 @@ instead of calling `include_router`: the FastAPI version in use keeps an include
 nested entry in `app.routes`, which hides each route's path from the route list and the request
 metrics.
 
+## Update (2026-12-22): a node aggregate, capability ports and a node repository
+
+A node now guards its own slots. `Node` in `registry/models.py` (`HostInfo` is its older name)
+reserves a slot only while one is free for the chat's model, and gives back only a slot it
+holds; otherwise it raises `NoFreeSlotError` or `NoSlotHeldError`. Every reservation in the
+gateway already checks for a free slot just before it, so neither error is raised on any path
+that runs today.
+
+`Fleet` in `fleet/fleet.py` keeps the registered nodes in memory and saves their registrations
+through the `NodeRepository` port in `fleet/node_repository.py`. `SqliteNodeRepository` in
+`registry/store.py` (formerly `HostRegistryStore`) is its SQLite adapter, and `HostRegistry` is
+the fleet bound to that adapter, so the gateway and the tests build it as before. The code that
+uses the fleet depends on `Fleet`. Every slot still passes through `Fleet.acquire_slot` and
+`Fleet.release_slot`, which tests override to act at that moment.
+
+The capability ports in `fleet/ports.py` (`ModelSwitcher`, `NodeStatusSource`,
+`InventorySource`, `RouterModelStateSource`, `TokenCounter` and `SplashTokenCounter`) name what
+a backend can do beyond chat. The use cases ask `isinstance(backend, Port)` instead of naming a
+backend class or looking a method up by name, so `llm_home_lab.api` names no backend class. A
+backend offers a port when it has all of the port's methods; `tests/test_capability_ports.py`
+records which adapter offers which.
+
+A chat waiting in the queue no longer only sleeps for the poll interval between looks for a
+node. It waits on the change signals of the fleet and the queue (`fleet/changes.py`): a freed
+slot, a node registering or leaving, and another chat leaving the queue wake it at once. The
+dispatch poll interval stays as the longest wait between looks, because health, model loads,
+switches and lease ends do not signal a change. A waiting chat can start sooner than before,
+never later.
+
 ## Related
 
 - Glossary: [`CONTEXT.md`](../../CONTEXT.md)
 - Issue: https://github.com/koradon/llm-home-lab/issues/182
 - Module: `src/llm_home_lab/chat/models.py`, `src/llm_home_lab/dispatch/dispatch_chat.py`,
-  `src/llm_home_lab/api/routers/`
-- Test: `tests/test_layer_boundaries.py`, `tests/test_dispatch_chat.py`
+  `src/llm_home_lab/api/routers/`, `src/llm_home_lab/fleet/fleet.py`,
+  `src/llm_home_lab/fleet/ports.py`, `src/llm_home_lab/fleet/changes.py`
+- Test: `tests/test_layer_boundaries.py`, `tests/test_dispatch_chat.py`,
+  `tests/test_node_aggregate.py`, `tests/test_capability_ports.py`, `tests/test_queue_wakeup.py`

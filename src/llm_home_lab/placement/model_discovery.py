@@ -6,17 +6,17 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any
 
 from llm_home_lab.backends.base import BackendTimeoutError, ChatBackend, NodeUnroutableError
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
+from llm_home_lab.fleet.fleet import Fleet
+from llm_home_lab.fleet.ports import InventorySource, RouterModelStateSource
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.placement.model_placement import ClientNodeReader, ModelPlacement
 from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog, servable_models
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 
 health_logger = logging.getLogger("llm_home_lab.health")
 
@@ -52,14 +52,16 @@ def router_autoload_models(host: HostInfo) -> set[str]:
     return {model for model, limits in (caps.model_limits or {}).items() if limits.autoload}
 
 
-def inventory_readers(host: HostInfo, backend: ChatBackend) -> tuple[Any, Any]:
-    """The backend's router-state and model-list reads; either is None when absent."""
-    list_states = (
-        getattr(backend, "list_model_states", None)
-        if host.capabilities.swap_mode == "router"
+def inventory_readers(
+    host: HostInfo, backend: ChatBackend
+) -> tuple[RouterModelStateSource | None, InventorySource | None]:
+    """The backend as a router-state source and as a model list; either is None when absent."""
+    state_source = (
+        backend
+        if host.capabilities.swap_mode == "router" and isinstance(backend, RouterModelStateSource)
         else None
     )
-    return list_states, getattr(backend, "list_models", None)
+    return state_source, backend if isinstance(backend, InventorySource) else None
 
 
 class ModelDiscovery:
@@ -69,7 +71,7 @@ class ModelDiscovery:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         client_nodes: ClientNodeDirectory,
         backend_pool: BackendPool,
         router_model_catalog: RouterModelCatalog,
@@ -140,20 +142,24 @@ class ModelDiscovery:
 
     async def read_inventory(self, host: HostInfo, backend: ChatBackend) -> list[str] | None:
         timeout = getattr(backend, "health_timeout", 10.0)
-        list_states, list_models = inventory_readers(host, backend)
+        state_source, model_source = inventory_readers(host, backend)
         epoch = host.router_inventory_epoch
         try:
-            if list_states is not None:
-                states = await asyncio.wait_for(list_states(raise_on_timeout=True), timeout=timeout)
+            if state_source is not None:
+                states = await asyncio.wait_for(
+                    state_source.list_model_states(raise_on_timeout=True), timeout=timeout
+                )
                 if host.router_inventory_epoch is epoch:
                     self._router_model_catalog.sync(host.host_id, states)
                 return None if states is None else servable_models(states)
-            if list_models is None:
+            if model_source is None:
                 return None
-            loaded: list[str] | None = await asyncio.wait_for(list_models(), timeout=timeout)
+            loaded: list[str] | None = await asyncio.wait_for(
+                model_source.list_models(), timeout=timeout
+            )
             return loaded
         except (TimeoutError, BackendTimeoutError):
-            if list_states is not None and host.router_inventory_epoch is epoch:
+            if state_source is not None and host.router_inventory_epoch is epoch:
                 self._router_model_catalog.sync(host.host_id, None)
             return None
         except Exception:
@@ -235,14 +241,15 @@ class ModelDiscovery:
                     backend = self._backend_pool.backend_for(host.host_id, host.capabilities)
                 except NodeUnroutableError:
                     return None, False
-                list_states, list_models = inventory_readers(host, backend)
+                state_source, model_source = inventory_readers(host, backend)
                 inventory_timeout = getattr(backend, "health_timeout", 10.0)
                 if cached_inventory and not router_autoload_models(host):
                     loaded = await self.cached_inventory(host, backend)
-                elif list_states is not None:
+                elif state_source is not None:
                     try:
                         states = await asyncio.wait_for(
-                            list_states(raise_on_timeout=True), timeout=inventory_timeout
+                            state_source.list_model_states(raise_on_timeout=True),
+                            timeout=inventory_timeout,
                         )
                     except (TimeoutError, BackendTimeoutError):
                         if not conflicting_work and host.router_inventory_epoch is epoch:
@@ -263,9 +270,11 @@ class ModelDiscovery:
                                 and not entry.failed
                                 for entry in states
                             )
-                elif list_models is not None:
+                elif model_source is not None:
                     try:
-                        loaded = await asyncio.wait_for(list_models(), timeout=inventory_timeout)
+                        loaded = await asyncio.wait_for(
+                            model_source.list_models(), timeout=inventory_timeout
+                        )
                     except (TimeoutError, BackendTimeoutError):
                         if require_known:
                             health_logger.warning(

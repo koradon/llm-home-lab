@@ -1,9 +1,9 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.registry.external_load import ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import HostNotRegisteredError
-from llm_home_lab.registry.registry import HostRegistry
 
 
 def _unavailable(at: datetime) -> ExternalLoadStatus:
@@ -15,9 +15,7 @@ class MultiBackendLoadProbe:
     # backend_type — so picking the right prober per host has to happen here, via a registry
     # lookup, rather than at that call site (kept that way to avoid touching its many existing
     # callers across the test suite).
-    def __init__(
-        self, registry: HostRegistry, probes_by_backend_type: Mapping[str, LoadProbe]
-    ) -> None:
+    def __init__(self, registry: Fleet, probes_by_backend_type: Mapping[str, LoadProbe]) -> None:
         self._registry = registry
         self._probes_by_backend_type = probes_by_backend_type
 

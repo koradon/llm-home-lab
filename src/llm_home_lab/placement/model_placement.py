@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from llm_home_lab.backends.base import NodeUnroutableError
-from llm_home_lab.backends.client import ClientModelEntry, NodeClientBackend
+from llm_home_lab.backends.client import ClientModelEntry
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import (
     AutomaticSwitch,
@@ -16,6 +16,8 @@ from llm_home_lab.fleet.client_nodes import (
     ClientNodeState,
     is_client_host,
 )
+from llm_home_lab.fleet.fleet import Fleet
+from llm_home_lab.fleet.ports import ModelSwitcher
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.placement.switch_process import ClientSwitchProcess
@@ -26,7 +28,6 @@ from llm_home_lab.placement.switch_rules import (
     first_refusal,
 )
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 
@@ -66,7 +67,7 @@ class ModelPlacement:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         client_nodes: ClientNodeDirectory,
         backend_pool: BackendPool,
         health_monitor: HealthMonitor,
@@ -186,7 +187,7 @@ class ModelPlacement:
             backend = self._backend_pool.backend_for(host.host_id, host.capabilities)
         except NodeUnroutableError:
             return SwitchRefusal.UNROUTABLE
-        if not isinstance(backend, NodeClientBackend):
+        if not isinstance(backend, ModelSwitcher):
             return SwitchRefusal.NOT_A_NODE_CLIENT
         operation = AutomaticSwitch(entry)
         previous = state.automatic

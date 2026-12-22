@@ -30,6 +30,7 @@ from llm_home_lab.dispatch.dispatch_chat import DispatchChat, DispatchSettings
 from llm_home_lab.dispatch.silence_check import NodeChatBook
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
 from llm_home_lab.fleet.client_sync import ClientNodeSync
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.model_slots import ModelSlots
 from llm_home_lab.fleet.node_caches import NodeCaches
 from llm_home_lab.fleet.registration import NodeRegistration
@@ -50,14 +51,13 @@ from llm_home_lab.placement.model_placement import ModelPlacement, PlacementSett
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadProbe, LoadProbe
 from llm_home_lab.registry.models import HostCapabilities
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.scheduling.queue import SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
 
 
 def create_app(
-    registry: HostRegistry,
+    registry: Fleet,
     router: RoutingEngine,
     health_monitor: HealthMonitor,
     scheduling_queue: SchedulingQueue,

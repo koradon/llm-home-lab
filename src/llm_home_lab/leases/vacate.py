@@ -19,6 +19,7 @@ from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, ClientNodeState, is_client_host
 from llm_home_lab.fleet.client_sync import vacated_for
 from llm_home_lab.fleet.node_state import NodeState
+from llm_home_lab.fleet.ports import ModelSwitcher, NodeStatusSource
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import (
     WAITABLE_NODE_REFUSALS,
@@ -85,8 +86,7 @@ class NodeVacate:
         except NodeUnroutableError as exc:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"{host.host_id} cannot be reached: {exc}") from exc
-        vacate_fn = getattr(backend, "vacate_node", None)
-        if vacate_fn is None:
+        if not isinstance(backend, ModelSwitcher):
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"{host.host_id} cannot stop its engine")
         ttl_s = self._ttl_s()
@@ -95,7 +95,7 @@ class NodeVacate:
         # hold of the lock, so a poll that read the node before them cannot overwrite it.
         async with node_state.status_lock:
             try:
-                _, client_status = await vacate_fn(holder=lease.holder, ttl_s=ttl_s)
+                _, client_status = await backend.vacate_node(holder=lease.holder, ttl_s=ttl_s)
             except NodeClientError as exc:
                 lease_book.release(lease.token, now)
                 if exc.status_code == 404:
@@ -145,10 +145,9 @@ class NodeVacate:
         read, the lease stays unconfirmed; the next heartbeat reads the holder and keeps or
         ends it.
         """
-        get_status = getattr(backend, "get_status", None)
         try:
             seen: ClientStatusSnapshot | None = (
-                await get_status() if get_status is not None else None
+                await backend.get_status() if isinstance(backend, NodeStatusSource) else None
             )
         except NodeAuthenticationError as exc:
             # The node checks the same credentials on the vacate, so it did not act on it.
@@ -182,11 +181,10 @@ class NodeVacate:
         The caller holds the node's status lock from the read to the renewal, so neither status
         recorded here is older than one a poll recorded meanwhile.
         """
-        get_status = getattr(backend, "get_status", None)
-        if get_status is None:
+        if not isinstance(backend, NodeStatusSource):
             return self._body(lease, now, include_token=False, ready=True)
         try:
-            client_status: ClientStatusSnapshot | None = await get_status()
+            client_status: ClientStatusSnapshot | None = await backend.get_status()
         except NodeAuthenticationError:
             return self._body(
                 lease, now, include_token=False, ready=False, state="authentication_refused"
@@ -205,11 +203,10 @@ class NodeVacate:
                 f"(state={client_status.state})"
             )
         is_vacant = vacated_for(client_status, lease.holder)
-        vacate_fn = getattr(backend, "vacate_node", None)
-        if is_vacant and vacate_fn is not None:
+        if is_vacant and isinstance(backend, ModelSwitcher):
             ttl_s = self._ttl_s()
             try:
-                _, renewed = await vacate_fn(holder=lease.holder, ttl_s=ttl_s)
+                _, renewed = await backend.vacate_node(holder=lease.holder, ttl_s=ttl_s)
                 node_state.record_status(renewed)
                 client_status = renewed
             except BackendError as exc:

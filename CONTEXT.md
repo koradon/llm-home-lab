@@ -18,13 +18,14 @@ a client node registers itself by announcing.
 _Avoid_: backend, which is the gateway's adapter for talking to a node; server; worker
 
 **Host**:
-The machine a node runs on, with its memory and other telemetry. The registry's code and API
-fields (`host_id`, `HostRegistry`) use host as an older name for the node itself.
+The machine a node runs on, with its memory and other telemetry. Older code and the API's
+fields (`host_id`, `HostInfo`, `HostRegistry`) use host as an older name for the node itself.
 _Avoid_: host for the node in new code and prose
 
 **Slot**:
 Room for one chat at a time on a node for a given model. A node's slot count for a model comes
-from that model's limits, or else from the node's own limit.
+from that model's limits, or else from the node's own limit. A node reserves a slot only while
+one is free, and gives back only a slot it holds.
 _Avoid_: concurrency, capacity unit
 
 **Route**:

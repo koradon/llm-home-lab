@@ -6,6 +6,7 @@ from datetime import datetime
 from llm_home_lab.api.schemas import serialize_addresses, serialize_model_limits
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_status import node_status
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -16,14 +17,13 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 
 
 class NodeListing:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         backend_pool: BackendPool,
         client_nodes: ClientNodeDirectory,
         router_model_catalog: RouterModelCatalog,

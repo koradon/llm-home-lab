@@ -2,7 +2,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime
 
-from llm_home_lab.registry.models import HostCapabilities, HostCapacity, HostInfo
+from llm_home_lab.registry.models import HostCapabilities, HostCapacity, Node
 from llm_home_lab.state.sqlite_base import SqliteStore
 
 _SCHEMA = """
@@ -15,17 +15,19 @@ CREATE TABLE IF NOT EXISTS hosts (
 """
 
 
-class HostRegistryStore(SqliteStore):
+class SqliteNodeRepository(SqliteStore):
+    """The node repository in one SQLite file: one row per node with its registration."""
+
     def __init__(self, db_path: str) -> None:
         super().__init__(db_path, _SCHEMA)
 
-    def load_hosts(self) -> list[HostInfo]:
+    def load_hosts(self) -> list[Node]:
         with self._connection() as conn:
             rows = conn.execute(
                 "SELECT host_id, capabilities, capacity, last_seen FROM hosts"
             ).fetchall()
         return [
-            HostInfo(
+            Node(
                 host_id=host_id,
                 capabilities=HostCapabilities(**json.loads(capabilities_json)),
                 capacity=HostCapacity(**json.loads(capacity_json)),
@@ -80,3 +82,7 @@ class HostRegistryStore(SqliteStore):
     def _delete_row(self, host_id: str) -> None:
         with self._connection() as conn:
             conn.execute("DELETE FROM hosts WHERE host_id = ?", (host_id,))
+
+
+# The older name of the SQLite node repository.
+HostRegistryStore = SqliteNodeRepository
