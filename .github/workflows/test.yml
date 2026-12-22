@@ -37,6 +37,11 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
+    # .python-version pins 3.12, and uv follows it unless UV_PYTHON is set. Passing
+    # --python to `uv sync` alone is not enough: the next plain `uv run` rebuilds
+    # .venv on the pinned 3.12, so the matrix version has to reach every uv step.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +56,16 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --dev
+
+      - name: Confirm the environment runs Python ${{ matrix.python-version }}
+        run: |
+          uv run python - <<'EOF'
+          import sys
+          want = "${{ matrix.python-version }}"
+          got = "%d.%d" % sys.version_info[:2]
+          print(sys.version)
+          sys.exit(None if got == want else f"expected Python {want}, the environment has {got}")
+          EOF
 
       - name: Run tests
         run: uv run pytest --cov=llm_home_lab
