@@ -78,7 +78,8 @@ persists data for.
     - Mirrors `HealthMonitor._record_transition`: emits an `AlertEvent` only on a firing/resolved
       *transition*, not on every evaluation, to avoid log spam from a steadily-firing alert. Each
       transition is logged via a new `llm_home_lab.alerts` logger: `rule=%s severity=%s state=%s
-      value=%s threshold=%s runbook=%s`.
+      value=%s threshold=%s runbook=%s`. A gateway started with `llm-home-lab` writes these
+      lines at `INFO` to standard error.
   - Alert rules are loaded once at startup from a JSON file (path via
     `ORCHESTRATOR_ALERT_RULES_FILE`, default `./config/alert_rules.json`), matching this
     codebase's existing read-env-var-at-startup, no-hot-reload, JSON-config convention

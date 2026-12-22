@@ -59,6 +59,14 @@ line after the response is generated, carrying request id, method, path, status 
 latency. A request arriving with an `X-Request-ID` header reuses that id instead of generating a
 new one, so callers can correlate across services.
 
+**Where request lines go**: the line is an `INFO` entry on the `llm_home_lab.access` logger, in
+the form `request_id=<id> method=<METHOD> path=<path> status=<code> latency_ms=<ms>`. A gateway
+started with `llm-home-lab` writes it to standard error, through the same handler and `INFO:`
+prefix as uvicorn's startup lines. uvicorn's own request line (client address, request line and
+status) stays on standard output beside it. Code that builds the app itself and sets up its own
+logging must give `llm_home_lab.access` a handler at `INFO`, or Python's default `WARNING` level
+drops every request line.
+
 **Chat completion logging**: in addition to the generic request log line, a successful or failed
 backend dispatch logs the backend id/host and outcome, linked by the same request id.
 

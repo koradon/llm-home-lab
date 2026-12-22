@@ -331,7 +331,13 @@ def run() -> None:
     # uvicorn configures only its own loggers. A logger left out here has no handler and
     # inherits the root logger's WARNING level, so its INFO lines are dropped.
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
-    for logger_name in ("llm_home_lab.api", "llm_home_lab.audit"):
+    for logger_name in (
+        "llm_home_lab.access",
+        "llm_home_lab.alerts",
+        "llm_home_lab.api",
+        "llm_home_lab.audit",
+        "llm_home_lab.health",
+    ):
         log_config["loggers"][logger_name] = {
             "handlers": ["default"],
             "level": "INFO",

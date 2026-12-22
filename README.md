@@ -785,6 +785,9 @@ actually loaded/allowed on your nodes.
   `ORCHESTRATOR_MAX_QUEUE_DEPTH` requests; one more gets `429` with `Retry-After`.
 - **Auth**: every client has its own key(s) and is restricted to the endpoints it needs; every
   decision is audit-logged.
+- **Logs**: `llm-home-lab` writes one `request_id=... status=... latency_ms=...` line per
+  request, backend health changes, alerts firing or resolving, and audit decisions to standard
+  error at `INFO`. uvicorn's own per-request lines go to standard output.
 
 Design docs and specs for each piece live in `docs/specs/` and `docs/plans/`, and project
 planning/issue tracking lives in `.plan/` (synced to GitHub via Planhub) if you want the deeper

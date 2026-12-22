@@ -9,8 +9,8 @@ rolling window has dropped below the configured SLO target (default `0.99`).
 
 - A registered host is unreachable or erroring (check `GET /v1/nodes` and `GET /health/ready` for
   per-host health).
-- A backend is returning 5xx responses under load (check the `llm_home_lab.access` log for
-  `status=5xx` lines around the time the alert fired).
+- A backend is returning 5xx responses under load (check the `llm_home_lab.access` lines on the
+  gateway's standard error for `status=5xx` around the time the alert fired).
 - Every model-capable host for some model is unhealthy or over its memory budget, causing requests
   to fail with `503`.
 
