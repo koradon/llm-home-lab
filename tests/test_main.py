@@ -1,8 +1,16 @@
+import hashlib
+import json
 import os
+import re
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -568,3 +576,103 @@ def test_refused_start_exits_before_opening_any_database(tmp_path):
     assert result.returncode == 1
     assert "Refusing to start" in result.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+@contextmanager
+def _started_gateway(cwd: Path, env: dict[str, str]) -> Iterator[tuple[str, list[str]]]:
+    """The gateway run as `python -m llm_home_lab.main`, its base URL and its output lines.
+
+    Stdout and stderr arrive together in the list, which is complete once the block exits.
+    """
+    process = subprocess.Popen(
+        [sys.executable, "-m", "llm_home_lab.main"],
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    lines: list[str] = []
+    ports: list[int] = []
+    listening = threading.Event()
+
+    def read() -> None:
+        assert process.stdout is not None
+        for line in process.stdout:
+            lines.append(line)
+            # Started on port 0, the gateway listens on a free port that uvicorn names here.
+            started = re.search(r"Uvicorn running on http://127\.0\.0\.1:(\d+)", line)
+            if started:
+                ports.append(int(started.group(1)))
+                listening.set()
+        listening.set()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        listening.wait(timeout=60)
+        assert ports, "the gateway did not start:\n" + "".join(lines)
+        yield f"http://127.0.0.1:{ports[0]}", lines
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        reader.join(timeout=30)
+
+
+def test_started_gateway_writes_audit_lines_for_allowed_and_refused_requests(tmp_path):
+    # docs/security-baseline.md#audit-logging: each authorization decision is one
+    # llm_home_lab.audit line in the output of a gateway started by `llm-home-lab`.
+    chat_key = "chat-key-of-the-audit-output-test"
+    keys_file = tmp_path / "api_keys.json"
+    keys_file.write_text(
+        json.dumps(
+            {
+                "clients": [
+                    {
+                        "client_id": "agents",
+                        "role": "chat",
+                        "allowed_path_prefixes": ["/v1/"],
+                        "keys": [
+                            {
+                                "key_sha256": hashlib.sha256(chat_key.encode()).hexdigest(),
+                                "expires_at": None,
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+    keys_file.chmod(0o600)
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("ORCHESTRATOR_", "LMSTUDIO_", "LLM_HOME_LAB_"))
+    }
+    env.update(
+        {
+            "ORCHESTRATOR_AUTH_ENABLED": "true",
+            "ORCHESTRATOR_HOST": "127.0.0.1",
+            "ORCHESTRATOR_PORT": "0",
+            "ORCHESTRATOR_API_KEYS_FILE": str(keys_file),
+            "ORCHESTRATOR_HOST_REGISTRY_DB_PATH": str(tmp_path / "host_registry.db"),
+            "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH": str(tmp_path / "sticky_sessions.db"),
+        }
+    )
+
+    with _started_gateway(tmp_path, env) as (base_url, output):
+        httpx.get(f"{base_url}/v1/nodes", headers={"Authorization": f"Bearer {chat_key}"})
+        httpx.get(f"{base_url}/v1/nodes")
+
+    audit_lines = [line.rstrip() for line in output if " outcome=" in line]
+    assert len(audit_lines) == 2, "".join(output)
+    assert audit_lines[0].endswith(
+        "client_id=agents method=GET path=/v1/nodes outcome=allowed reason=ok"
+    )
+    assert audit_lines[1].endswith(
+        "client_id=unknown method=GET path=/v1/nodes outcome=blocked reason=missing_token"
+    )
