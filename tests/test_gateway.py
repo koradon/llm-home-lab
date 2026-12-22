@@ -15,6 +15,7 @@ from llm_home_lab.backends.base import (
     BackendTimeoutError,
 )
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
+from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
@@ -41,12 +42,14 @@ def _permissive_key_store() -> ApiKeyStore:
     )
 
 
-def _app_for(backend, *, swap_mode="none", context_window=8192):
+def _app_for(
+    backend, *, swap_mode="none", context_window=8192, backend_type="fake", health_monitor=None
+):
     registry = HostRegistry(new_registry_db_path())
     registry.register(
         backend.backend_id,
         HostCapabilities(
-            backend_type="fake",
+            backend_type=backend_type,
             context_window=context_window,
             base_url="unused",
             swap_mode=swap_mode,
@@ -58,9 +61,9 @@ def _app_for(backend, *, swap_mode="none", context_window=8192):
     return create_app(
         registry=registry,
         router=RoutingEngine(policy),
-        health_monitor=HealthMonitor(),
+        health_monitor=health_monitor or HealthMonitor(),
         scheduling_queue=SchedulingQueue(),
-        backend_factories={"fake": lambda caps, b=backend: b},
+        backend_factories={backend_type: lambda caps, b=backend: b},
         metrics_registry=MetricsRegistry(),
         alert_evaluator=AlertEvaluator([]),
         key_store=_permissive_key_store(),
@@ -560,28 +563,49 @@ def test_tool_schemas_and_history_count_toward_context_window():
         assert "context window" in rejected.json()["error"]["message"]
 
 
-def test_non_router_streaming_commits_headers_before_upstream_error():
-    class FailingStreamBackend:
-        backend_id = "failing-stream"
+def _refuse_connection(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("[Errno 61] Connection refused", request=request)
 
-        async def complete(self, request):
-            return BackendResponse(
-                model=request.model,
-                content="unused",
-                finish_reason="stop",
-                prompt_tokens=1,
-                completion_tokens=1,
-            )
 
-        async def stream(self, request):
-            raise BackendResponseError(503, "loading")
-            yield  # pragma: no cover — async generator shape
+def _time_out_connecting(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectTimeout("timed out", request=request)
 
-    client = TestClient(
-        _app_for(FailingStreamBackend()),
-        headers=AUTH_HEADERS,
-        raise_server_exceptions=False,
+
+def _answer_500(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(
+        500, json={"error": {"message": "engine crashed", "type": "server_error"}}
     )
+
+
+def _node(adapter, node_reply):
+    backend = adapter(
+        base_url="http://node.lan:1234",
+        timeout=1.0,
+        transport=httpx.MockTransport(node_reply),
+    )
+    backend.backend_id = "node"
+    return backend
+
+
+@pytest.mark.parametrize(
+    ("adapter", "backend_type"),
+    [(LMStudioBackend, "lmstudio"), (LlamaCPPServerBackend, "llamaserver")],
+)
+@pytest.mark.parametrize(
+    ("node_reply", "status", "code"),
+    [
+        (_refuse_connection, 503, "backend_unavailable"),
+        (_time_out_connecting, 504, "backend_timeout"),
+        (_answer_500, 503, "backend_unavailable"),
+    ],
+)
+def test_a_streaming_chat_gets_an_http_error_when_the_node_fails_before_any_output(
+    adapter, backend_type, node_reply, status, code
+):
+    """Issue #203: these streams were an HTTP 200 with an empty body, read as success."""
+    app = _app_for(_node(adapter, node_reply), backend_type=backend_type)
+    client = TestClient(app, headers=AUTH_HEADERS, raise_server_exceptions=False)
+
     response = client.post(
         "/v1/chat/completions",
         json={
@@ -591,9 +615,30 @@ def test_non_router_streaming_commits_headers_before_upstream_error():
         },
     )
 
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    assert response.headers["x-backend-id"] == "failing-stream"
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_5xx_before_any_output_counts_against_the_node_health(stream):
+    """The backend request error spec: a backend 5xx is recorded as a node health failure."""
+    monitor = HealthMonitor(failure_threshold=1)
+    app = _app_for(
+        _node(LMStudioBackend, _answer_500), backend_type="lmstudio", health_monitor=monitor
+    )
+    client = TestClient(app, headers=AUTH_HEADERS, raise_server_exceptions=False)
+
+    client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "stream": stream,
+        },
+    )
+
+    assert not monitor.is_healthy("node", datetime.now(UTC))
 
 
 class CapturingBackend(FakeBackend):

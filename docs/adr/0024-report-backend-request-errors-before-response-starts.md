@@ -6,6 +6,8 @@ accepted
 
 Amended by [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md): for client-managed nodes a lost reply or a read or write timeout before the first visible output is `502 backend_delivery_uncertain` before any header, after the gateway sent the chat once more ([ADR 0029](0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 
+Amended by the [backend request error reporting spec](../specs/20261210-backend-request-error-reporting.md): an LM Studio or llama.cpp node's `5xx`, connection failure or timeout before the first chunk is also raised before any header. Committing the event-stream headers first, as Option A below kept, gave a streaming caller an HTTP 200 with an empty body, which OpenAI clients read as a successful empty answer.
+
 ## Context and Problem Statement
 
 A streaming chat completion can be rejected by the node before it produces any tokens. Splash answered HTTP 400 with `error.code` `context_length_exceeded` when a prompt was larger than its maximum input. The gateway had already started an HTTP 200 SSE response, then raised `BackendResponseError` from the stream. ASGI turned that into `RuntimeError: Caught handled exception, but response already started`. The caller saw a dropped stream and retried the same prompt.
