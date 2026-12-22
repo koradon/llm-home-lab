@@ -25,6 +25,14 @@ from llm_home_lab.dispatch.errors import (
     ModelLoadingError,
     ModelNotAvailableError,
 )
+from llm_home_lab.dispatch.events import (
+    ChatCompleted,
+    ChatEnded,
+    ChatEndStatus,
+    ChatLost,
+    FailoverSettled,
+    TokenUsage,
+)
 from llm_home_lab.dispatch.outcomes import (
     api_logger,
     completion_is_healthy,
@@ -35,6 +43,7 @@ from llm_home_lab.dispatch.outcomes import (
 from llm_home_lab.dispatch.silence_check import SilenceCheck, watch_for_lost_chat
 from llm_home_lab.dispatch.slot_stream import SlotStream
 from llm_home_lab.dispatch.stream import noting_first_output, stream_chunks
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.changes import wait_for_change
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
 from llm_home_lab.fleet.fleet import Fleet
@@ -43,9 +52,6 @@ from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import LeaseEndedError, LeaseNotHeldError, NodeLease
-from llm_home_lab.observability.activity_log import ActivityLog, ActivityStatus
-from llm_home_lab.observability.completion_log import CompletionLog
-from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.placement.model_discovery import ModelDiscovery, router_autoload_models
 from llm_home_lab.placement.model_placement import ModelPlacement
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -133,17 +139,17 @@ class _ActivityNode:
 
 
 def _hold_activity(
-    sink: Callable[[ActivityStatus], None],
-) -> tuple[Callable[[ActivityStatus], None], Callable[[], None]]:
+    sink: Callable[[ChatEndStatus], None],
+) -> tuple[Callable[[ChatEndStatus], None], Callable[[], None]]:
     """Hold one attempt's activity statuses until it is known that no second send follows.
 
     A failed first send must not close the request's single activity record. Its late
     statuses stay held for good when the attempt is dropped.
     """
-    held: list[ActivityStatus] = []
+    held: list[ChatEndStatus] = []
     released = False
 
-    def record(status: ActivityStatus) -> None:
+    def record(status: ChatEndStatus) -> None:
         if released:
             sink(status)
         else:
@@ -218,9 +224,7 @@ class DispatchChat:
         model_discovery: ModelDiscovery,
         slots: ModelSlots,
         chat_nodes: ChatNodes,
-        metrics_registry: MetricsRegistry,
-        completion_log: CompletionLog,
-        activity_log: ActivityLog,
+        events: EventBus,
         settings: DispatchSettings,
         health_now: Callable[[], datetime],
         lease_now: Callable[[], datetime],
@@ -237,15 +241,13 @@ class DispatchChat:
         self._model_discovery = model_discovery
         self._slots = slots
         self._chat_nodes = chat_nodes
-        self._metrics = metrics_registry
-        self._completion_log = completion_log
-        self._activity_log = activity_log
+        self._events = events
         self._settings = settings
         self._health_now = health_now
         self._lease_now = lease_now
 
     async def __call__(self, call: ChatCall) -> ChatOutcome:
-        """Dispatch the chat and record its one activity entry.
+        """Dispatch the chat and publish its one ``ChatEnded``, which the activity list records.
 
         A send that fails before any output on a client node goes out once more. When no node
         takes the second send, the error the first send met is raised; when a node takes it and
@@ -254,18 +256,20 @@ class DispatchChat:
         activity = _ActivityNode()
         activity_recorded = False
 
-        def _record_activity(status: ActivityStatus, *, node: str | None) -> None:
+        def _record_activity(status: ChatEndStatus, *, node: str | None) -> None:
             nonlocal activity_recorded
             if activity_recorded:
                 return
             activity_recorded = True
-            self._activity_log.record(
-                at=datetime.now(UTC),
-                model=call.request.model,
-                node=node,
-                duration_ms=(time.perf_counter() - call.started) * 1000,
-                status=status,
-                client=call.client_label,
+            self._events.publish(
+                ChatEnded(
+                    at=datetime.now(UTC),
+                    model=call.request.model,
+                    node=node,
+                    duration_ms=(time.perf_counter() - call.started) * 1000,
+                    status=status,
+                    client=call.client_label,
+                )
             )
 
         first = _FirstSend()
@@ -282,7 +286,9 @@ class DispatchChat:
                             # No node took the second send, so the first failure is the answer.
                             activity.node = first.node
                             for succeeded in first.held_failover:
-                                self._metrics.record_failover_outcome(succeeded, datetime.now(UTC))
+                                self._events.publish(
+                                    FailoverSettled(succeeded=succeeded, at=datetime.now(UTC))
+                                )
                             raise first.error from None
                         release()
                         raise
@@ -315,7 +321,7 @@ class DispatchChat:
         self,
         call: ChatCall,
         activity: _ActivityNode,
-        record_activity: Callable[[ActivityStatus], None],
+        record_activity: Callable[[ChatEndStatus], None],
         first: _FirstSend,
     ) -> ChatOutcome:
         admission = await self._admit(call, first.node)
@@ -614,7 +620,7 @@ class DispatchChat:
                         f"model {request.model!r} is currently loading; retry shortly"
                     )
                 if admission.failover_in_play:
-                    self._metrics.record_failover_outcome(False, timeout_now)
+                    self._events.publish(FailoverSettled(succeeded=False, at=timeout_now))
                 raise NoAvailableBackendError(
                     "no host became available before the dispatch timeout"
                 )
@@ -738,7 +744,7 @@ class DispatchChat:
         )
         activity.node = node_id
         if first.error is not None:
-            self._metrics.record_chat_resend(lost_node or "", first.reason)
+            self._events.publish(ChatLost(node_id=lost_node or "", reason=first.reason))
             api_logger.warning(
                 "request_id=%s node=%s model=%s chat lost before any output (%s); "
                 "sending it once more to node=%s",
@@ -780,12 +786,12 @@ class DispatchChat:
         if send.resendable and send.lost_node is None and resend_reason(exc) is not None:
             first.held_failover.append(False)
         else:
-            self._metrics.record_failover_outcome(False, datetime.now(UTC))
+            self._events.publish(FailoverSettled(succeeded=False, at=datetime.now(UTC)))
 
     async def _stream(
         self,
         send: _Send,
-        record_activity: Callable[[ActivityStatus], None],
+        record_activity: Callable[[ChatEndStatus], None],
         first: _FirstSend,
     ) -> ChatOutcome:
         request = send.call.request
@@ -803,8 +809,7 @@ class DispatchChat:
             stream_chunks(
                 send.backend,
                 request,
-                self._metrics,
-                self._completion_log,
+                self._events,
                 lambda: self._health.of(reserved_host),
                 node_id,
                 router_mode=is_router_host,
@@ -875,7 +880,7 @@ class DispatchChat:
                     else:
                         self._health.of(reserved_host).release_model_trial(node_id, request.model)
                 if send.failover_in_play:
-                    self._metrics.record_failover_outcome(False, datetime.now(UTC))
+                    self._events.publish(FailoverSettled(succeeded=False, at=datetime.now(UTC)))
                 raise pending
         elif pending is not None and is_router_host:
             chunks.discard_pending_error()
@@ -883,13 +888,13 @@ class DispatchChat:
             self._health.of(reserved_host).release_model_trial(node_id, request.model)
             raise pending
         if send.failover_in_play:
-            self._metrics.record_failover_outcome(True, datetime.now(UTC))
+            self._events.publish(FailoverSettled(succeeded=True, at=datetime.now(UTC)))
         return StreamedChat(node_id, chunks)
 
     async def _complete(
         self,
         send: _Send,
-        record_activity: Callable[[ActivityStatus], None],
+        record_activity: Callable[[ChatEndStatus], None],
         first: _FirstSend,
     ) -> ChatOutcome:
         request = send.call.request
@@ -964,15 +969,7 @@ class DispatchChat:
             backend_call_latency_ms = (time.perf_counter() - backend_call_start) * 1000
 
             if send.failover_in_play:
-                self._metrics.record_failover_outcome(True, datetime.now(UTC))
-            self._metrics.record_token_usage(
-                node_id,
-                result.prompt_tokens,
-                result.completion_tokens,
-                datetime.now(UTC),
-                model=request.model,
-                cached_tokens=result.cached_tokens,
-            )
+                self._events.publish(FailoverSettled(succeeded=True, at=datetime.now(UTC)))
             log_completion_usage(
                 send.call.request_id,
                 node_id,
@@ -986,16 +983,20 @@ class DispatchChat:
                 bool(result.tool_calls),
                 result.finish_reason,
             )
-            if is_healthy_completion:
-                self._metrics.record_host_completion(
-                    node_id,
-                    backend_call_latency_ms,
-                    result.prompt_tokens,
-                    result.completion_tokens,
-                    datetime.now(UTC),
+            self._events.publish(
+                ChatCompleted(
+                    node_id=node_id,
                     model=request.model,
+                    at=datetime.now(UTC),
+                    latency_ms=backend_call_latency_ms,
+                    healthy=is_healthy_completion,
+                    usage=TokenUsage(
+                        prompt_tokens=result.prompt_tokens,
+                        completion_tokens=result.completion_tokens,
+                        cached_tokens=result.cached_tokens,
+                    ),
                 )
-                self._completion_log.record(node_id, datetime.now(UTC), model=request.model)
+            )
             if is_router_host:
                 self._health.of(reserved_host).record_model_probe(
                     node_id,

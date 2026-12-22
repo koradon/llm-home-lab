@@ -27,6 +27,9 @@ Related), not by a different auth scheme.
   "unknown" if none), so that I can see attempted unauthorized access without reproducing it.
 - As an operator, I want a `ToolStateManager` invocation's audit entry to show which client
   reported it, so that tool-state history is traceable to a caller, not anonymous.
+- As an operator, I want the audit log to show who held which node, and when the gateway moved a
+  node onto another model on its own, so that a node's history does not depend on reading request
+  paths.
 - As an operator, I want to rotate a client's key without an access gap, so that redistributing a
   new key doesn't require perfectly synchronized timing with a restart.
 - As an operator, I want the key file to hold digests of the keys rather than the keys, so that
@@ -112,6 +115,12 @@ Related), not by a different auth scheme.
   required `client_id: str` parameter (breaking change to their signatures — both are still
   unwired from HTTP per the M2 decision, so this only affects direct Python callers) and each
   call logs one `llm_home_lab.audit` entry: `client_id=%s session_id=%s tool_id=%s action=%s`.
+- An accepted announce, an automatic switch whose model answers a plain chat, a granted lease and
+  a lease its holder gives back or an operator forces free each log one `llm_home_lab.audit`
+  entry from the domain event the change publishes (ADR 0035): `event=node_announced`,
+  `model_switched`, `lease_granted` or `lease_released`, with the node id and the holder or model
+  as `%r`-quoted values, and `forced=` on a release. A lease that expires, and a vacate lease the
+  gateway ends itself, log no entry.
 - `llm-ask`, `llm-home-lab-run` and `llm-home-lab-mcp` send `ORCHESTRATOR_API_KEY` when it is
   set and not empty (`llm-home-lab-run`'s `--api-key` first), else the stripped content of
   `$HOME/.config/llm-home-lab/<client id>.key` with their own client id, else no key

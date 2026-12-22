@@ -10,6 +10,7 @@ from datetime import datetime
 from llm_home_lab.backends.base import NodeUnroutableError
 from llm_home_lab.backends.client import ClientModelEntry
 from llm_home_lab.backends.pool import BackendPool
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import (
     AutomaticSwitch,
     ClientNodeDirectory,
@@ -75,6 +76,7 @@ class ModelPlacement:
         scheduling_queue: SchedulingQueue,
         reader: ClientNodeReader,
         settings: PlacementSettings,
+        events: EventBus,
         lease_now: Callable[[], datetime],
         health_now: Callable[[], datetime],
     ) -> None:
@@ -82,6 +84,7 @@ class ModelPlacement:
         self.client_nodes = client_nodes
         self.reader = reader
         self.settings = settings
+        self.events = events
         self._backend_pool = backend_pool
         self._health_monitor = health_monitor
         self._lease_book = lease_book

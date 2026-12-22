@@ -109,12 +109,56 @@ dispatch poll interval stays as the longest wait between looks, because health, 
 switches and lease ends do not signal a change. A waiting chat can start sooner than before,
 never later.
 
+## Update (2026-12-22): domain events for observability
+
+The use cases no longer call the metrics registry, the completion log, the activity log or the
+alert evaluator. Each context publishes what happened as a domain event on one in-process
+`EventBus` (`event_bus.py`), from an `events.py` module of its own, and
+`observability/subscriptions.py` subscribes the observability objects to the events they
+record. `create_app()` builds the bus and the subscriptions; a caller that passes its own bus as
+`events` can subscribe beside them.
+
+| Event | Published by | Recorded by |
+| --- | --- | --- |
+| `NodeAnnounced` | Fleet, once a client node's announce is saved | audit log |
+| `ModelSwitched` | Model Placement, once an automatic switch's model answers a plain chat | audit log |
+| `LeaseGranted` | Leasing, when a lease is taken | audit log |
+| `LeaseReleased` | Leasing, when its holder gives it back or an operator forces it free | audit log |
+| `ChatCompleted` | Chat Dispatch, for each send a node answered | metrics, completion log |
+| `ChatLost` | Chat Dispatch, for a send lost before any output and sent once more | metrics |
+| `FailoverSettled` | Chat Dispatch, when a chat admitted beside an unhealthy node ends | metrics |
+| `ChatEnded` | Chat Dispatch, once per chat request | activity log |
+| `FleetProbed` | Health, after each probe of every node | alert evaluator |
+
+Delivery is synchronous: `publish` returns once every subscriber has run, in the order they
+subscribed, and a subscriber's exception reaches the publisher. Each event is published where
+the direct call it replaces used to be, so the records keep their order and their values; the
+token usage, host completion and completion log records of one answered send now share one
+timestamp. `FailoverSettled`, `ChatEnded` and `FleetProbed` exist only so that the
+failover ratio, the activity list and the alerts keep reading what they read today.
+
+This step changes one behaviour on purpose: the audit log writes a line for each
+`NodeAnnounced`, `ModelSwitched`, `LeaseGranted` and `LeaseReleased`, after the request line of
+the call that caused it. Before, it held only the request lines, a refused announce and tool
+state, so it showed who called a lease route but not which node the lease took or that it was
+granted. The line formats are in the [security baseline](../security-baseline.md#audit-logging).
+A lease that expires, and a vacate lease the gateway ends itself, publish no `LeaseReleased` and
+write no line.
+
+The HTTP middleware still records the request metrics itself, as part of the API layer.
+`tests/test_layer_boundaries.py` also imports each use case package (dispatch, fleet,
+placement, leases and health) in a fresh interpreter and fails if one loads
+`llm_home_lab.observability`. `tests/test_domain_events.py` checks when each event is published
+and the audit line each lifecycle event writes.
+
 ## Related
 
 - Glossary: [`CONTEXT.md`](../../CONTEXT.md)
 - Issue: https://github.com/koradon/llm-home-lab/issues/182
 - Module: `src/llm_home_lab/chat/models.py`, `src/llm_home_lab/dispatch/dispatch_chat.py`,
   `src/llm_home_lab/api/routers/`, `src/llm_home_lab/fleet/fleet.py`,
-  `src/llm_home_lab/fleet/ports.py`, `src/llm_home_lab/fleet/changes.py`
+  `src/llm_home_lab/fleet/ports.py`, `src/llm_home_lab/fleet/changes.py`,
+  `src/llm_home_lab/event_bus.py`, `src/llm_home_lab/observability/subscriptions.py`
 - Test: `tests/test_layer_boundaries.py`, `tests/test_dispatch_chat.py`,
-  `tests/test_node_aggregate.py`, `tests/test_capability_ports.py`, `tests/test_queue_wakeup.py`
+  `tests/test_node_aggregate.py`, `tests/test_capability_ports.py`, `tests/test_queue_wakeup.py`,
+  `tests/test_domain_events.py`

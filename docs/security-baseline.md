@@ -302,6 +302,24 @@ its token.
 caller-supplied `client_id` is a required argument on both methods; there is no "unknown" case
 here since these are trusted Python calls, not untrusted network requests.
 
+The gateway also writes one `llm_home_lab.audit` line when a node, a model or a lease changes
+hands, after the request line of the call that caused it:
+
+```
+event=node_announced node_id=<quoted> base_url=<quoted>
+event=model_switched node_id=<quoted> engine=<quoted> model=<quoted>
+event=lease_granted node_id=<quoted> holder=<quoted> model=<quoted|None> vacate=<True|False>
+event=lease_released node_id=<quoted> holder=<quoted> forced=<True|False>
+```
+
+`node_announced` follows an accepted announce. `model_switched` follows an automatic switch once
+its model answers a plain chat; it has no request line of its own. `lease_granted` follows a
+lease the gateway granted, and `lease_released` follows a holder giving a lease back
+(`forced=False`) or an operator's force release (`forced=True`). A lease that expires, and a
+vacate lease the gateway ends itself, write no line. Each value is quoted as a Python string
+literal, so a line stays one line whatever a node id, holder or model name contains. These lines
+are written whether authentication is on or off.
+
 A gateway started with `llm-home-lab` writes these lines at `INFO` to standard error, through the
 same handler and `INFO:` prefix as uvicorn's own startup lines, so they land wherever its output
 goes (a terminal, a service log, `docker logs`). Code that builds the app itself and sets up its

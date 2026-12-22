@@ -11,6 +11,7 @@ from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.fleet.client_nodes import AutomaticSwitch, ClientNodeState
 from llm_home_lab.fleet.node_state import NodeState
 from llm_home_lab.fleet.ports import ModelSwitcher
+from llm_home_lab.placement.events import ModelSwitched
 from llm_home_lab.placement.switch_rules import SwitchRefusal
 from llm_home_lab.registry.models import HostInfo
 
@@ -84,6 +85,10 @@ class ClientSwitchProcess:
                     return
                 self._operation.last_used = time.monotonic()
                 self._operation.ready = True
+                entry = self._operation.entry
+                self._placement.events.publish(
+                    ModelSwitched(node_id=self._host.host_id, engine=entry.engine, model=entry.id)
+                )
             await self._hold(renew_at)
         except (BackendError, TimeoutError) as exc:
             logger.warning("automatic model switch on %s failed: %s", self._host.host_id, exc)

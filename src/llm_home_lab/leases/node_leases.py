@@ -12,6 +12,7 @@ from llm_home_lab.backends.client import (
     NodeClientError,
 )
 from llm_home_lab.backends.pool import BackendPool
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
 from llm_home_lab.fleet.client_sync import ClientNodeSync
 from llm_home_lab.fleet.fleet import Fleet
@@ -20,6 +21,7 @@ from llm_home_lab.fleet.ports import ModelSwitcher, NodeStatusSource
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
+from llm_home_lab.leases.events import LeaseGranted, LeaseReleased
 from llm_home_lab.leases.models import (
     REFUSAL_SWITCHING,
     WAITABLE_NODE_REFUSALS,
@@ -48,6 +50,7 @@ class NodeLeases:
         client_sync: ClientNodeSync,
         model_discovery: ModelDiscovery,
         vacate: NodeVacate,
+        events: EventBus,
         lease_now: Callable[[], datetime],
         health_now: Callable[[], datetime],
     ) -> None:
@@ -60,6 +63,7 @@ class NodeLeases:
         self._client_sync = client_sync
         self._model_discovery = model_discovery
         self._vacate = vacate
+        self._events = events
         self._lease_now = lease_now
         self._health_now = health_now
 
@@ -156,6 +160,35 @@ class NodeLeases:
     ) -> dict[str, object]:
         """Take a lease on a node, switching a client node to the model the lease asks for or
         stopping its engine for a vacate."""
+        lease, body = await self._take(
+            holder=holder,
+            host_id=host_id,
+            model=model,
+            ceiling_s=ceiling_s,
+            allow_empty_routing=allow_empty_routing,
+            vacate=vacate,
+        )
+        self._events.publish(
+            LeaseGranted(
+                node_id=lease.host_id,
+                holder=lease.holder,
+                model=lease.requested_model,
+                vacate=lease.vacate,
+            )
+        )
+        return body
+
+    async def _take(
+        self,
+        *,
+        holder: str,
+        host_id: str | None,
+        model: str | None,
+        ceiling_s: int | None,
+        allow_empty_routing: bool,
+        vacate: bool,
+    ) -> tuple[NodeLease, dict[str, object]]:
+        """The granted lease and its reply body; a refusal gives the lease back and raises."""
         lease_book = self._lease_book
         hosts = await self._reservable_hosts(model)
         if host_id is not None and self._client_nodes.switch_held(host_id):
@@ -176,9 +209,9 @@ class NodeLeases:
         )
         host = self._registry.get(lease.host_id)
         if lease.vacate:
-            return await self._vacate.start(lease, host, now)
+            return lease, await self._vacate.start(lease, host, now)
         if not is_client_host(host):
-            return self._body(lease, now, include_token=True, ready=True)
+            return lease, self._body(lease, now, include_token=True, ready=True)
 
         target = self._switch_target(host, model)
         if target is None:
@@ -191,7 +224,7 @@ class NodeLeases:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"{host.host_id} cannot be reached: {exc}") from exc
         if not isinstance(backend, ModelSwitcher):
-            return self._body(lease, now, include_token=True, ready=True)
+            return lease, self._body(lease, now, include_token=True, ready=True)
         ttl_s = self._ttl_s()
         try:
             _, client_status = await backend.switch_model(
@@ -215,7 +248,7 @@ class NodeLeases:
             self._client_sync.apply_capabilities(
                 host.host_id, node_state.capabilities, client_status, now
             )
-        return self._body(
+        return lease, self._body(
             lease,
             now,
             include_token=True,
@@ -314,9 +347,13 @@ class NodeLeases:
     async def release(self, token: str) -> None:
         """Give back the lease that ``token`` holds, and the node's holder with it."""
         lease = self._lease_book.release(token, self._lease_now())
+        self._events.publish(
+            LeaseReleased(node_id=lease.host_id, holder=lease.holder, forced=False)
+        )
         await self._release_client_holder(lease.host_id, lease.holder, force=False)
 
     async def force_release(self, host_id: str) -> None:
         """End whichever lease holds the node, and its holder on the node."""
         lease = self._lease_book.force_release(host_id, self._lease_now())
+        self._events.publish(LeaseReleased(node_id=lease.host_id, holder=lease.holder, forced=True))
         await self._release_client_holder(lease.host_id, lease.holder, force=True)

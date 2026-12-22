@@ -5,8 +5,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
 from llm_home_lab.fleet.client_sync import ClientNodeSync
+from llm_home_lab.fleet.events import NodeAnnounced
 from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_caches import NodeCaches
 from llm_home_lab.health.monitor import HealthMonitor
@@ -69,6 +71,7 @@ class NodeRegistration:
         health_monitor: HealthMonitor,
         client_sync: ClientNodeSync,
         caches: NodeCaches,
+        events: EventBus,
     ) -> None:
         self._registry = registry
         self._client_nodes = client_nodes
@@ -76,6 +79,7 @@ class NodeRegistration:
         self._health_monitor = health_monitor
         self._client_sync = client_sync
         self._caches = caches
+        self._events = events
 
     async def register(
         self, host_id: str, capabilities: HostCapabilities, capacity: HostCapacity
@@ -134,6 +138,7 @@ class NodeRegistration:
         host = registry.get(node_id)
         await self._client_sync.sync(host, force_capabilities=True)
         await registry.flush()
+        self._events.publish(NodeAnnounced(node_id=node_id, base_url=base_url))
 
     async def update(
         self,
