@@ -111,6 +111,12 @@ Feature: Security and governance baseline
     When that invocation is recorded
     Then an audit entry is written including that client_id, the session_id, and the tool_id
 
+  Scenario: Node, switch and lease changes are written to the audit trail
+    Given a client node announces itself, the gateway switches a node's model on its own, or a holder takes or gives back a lease
+    When the change has happened
+    Then one audit entry names the event, the node, and the holder or model it concerns
+    And a lease's release entry says whether an operator forced it
+
   Scenario: The gateway listens on loopback unless ORCHESTRATOR_HOST is set
     Given ORCHESTRATOR_HOST is unset
     When the gateway is started with llm-home-lab

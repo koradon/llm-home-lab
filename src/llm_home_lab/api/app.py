@@ -50,6 +50,7 @@ from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.observability.subscriptions import (
     subscribe_activity_log,
     subscribe_alerts,
+    subscribe_audit,
     subscribe_completion_log,
     subscribe_metrics,
 )
@@ -112,6 +113,7 @@ def create_app(
     subscribe_completion_log(events, completion_log)
     subscribe_activity_log(events, activity_log)
     subscribe_alerts(events, alert_evaluator, metrics_registry, registry, scheduling_queue)
+    subscribe_audit(events)
 
     def _lease_now() -> datetime:
         if lease_clock is None:

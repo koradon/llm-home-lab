@@ -120,10 +120,10 @@ record. `create_app()` builds the bus and the subscriptions; a caller that passe
 
 | Event | Published by | Recorded by |
 | --- | --- | --- |
-| `NodeAnnounced` | Fleet, once a client node's announce is saved | nothing yet |
-| `ModelSwitched` | Model Placement, once an automatic switch's model answers a plain chat | nothing yet |
-| `LeaseGranted` | Leasing, when a lease is taken | nothing yet |
-| `LeaseReleased` | Leasing, when its holder gives it back or an operator forces it free | nothing yet |
+| `NodeAnnounced` | Fleet, once a client node's announce is saved | audit log |
+| `ModelSwitched` | Model Placement, once an automatic switch's model answers a plain chat | audit log |
+| `LeaseGranted` | Leasing, when a lease is taken | audit log |
+| `LeaseReleased` | Leasing, when its holder gives it back or an operator forces it free | audit log |
 | `ChatCompleted` | Chat Dispatch, for each send a node answered | metrics, completion log |
 | `ChatLost` | Chat Dispatch, for a send lost before any output and sent once more | metrics |
 | `FailoverSettled` | Chat Dispatch, when a chat admitted beside an unhealthy node ends | metrics |
@@ -137,15 +137,19 @@ token usage, host completion and completion log records of one answered send now
 timestamp. `FailoverSettled`, `ChatEnded` and `FleetProbed` exist only so that the
 failover ratio, the activity list and the alerts keep reading what they read today.
 
-The audit log subscribes to nothing. It keeps its line per request from the HTTP middleware and
-its lines for a refused announce and for tool state; an audit line per event would change what
-the log holds. A lease that expires, and a vacate lease the gateway ends itself, publish no
-`LeaseReleased`.
+This step changes one behaviour on purpose: the audit log writes a line for each
+`NodeAnnounced`, `ModelSwitched`, `LeaseGranted` and `LeaseReleased`, after the request line of
+the call that caused it. Before, it held only the request lines, a refused announce and tool
+state, so it showed who called a lease route but not which node the lease took or that it was
+granted. The line formats are in the [security baseline](../security-baseline.md#audit-logging).
+A lease that expires, and a vacate lease the gateway ends itself, publish no `LeaseReleased` and
+write no line.
 
 The HTTP middleware still records the request metrics itself, as part of the API layer.
 `tests/test_layer_boundaries.py` also imports each use case package (dispatch, fleet,
 placement, leases and health) in a fresh interpreter and fails if one loads
-`llm_home_lab.observability`. `tests/test_domain_events.py` checks when each event is published.
+`llm_home_lab.observability`. `tests/test_domain_events.py` checks when each event is published
+and the audit line each lifecycle event writes.
 
 ## Related
 

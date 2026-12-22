@@ -1,15 +1,22 @@
-"""What metrics, the completion log, the activity log and alerts record from the events the
-other contexts publish (ADR 0035)."""
+"""What metrics, the completion log, the activity log, alerts and the audit log record from
+the events the other contexts publish (ADR 0035)."""
+
+import logging
 
 from llm_home_lab.dispatch.events import ChatCompleted, ChatEnded, ChatLost, FailoverSettled
 from llm_home_lab.event_bus import EventBus
+from llm_home_lab.fleet.events import NodeAnnounced
 from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.health.events import FleetProbed
+from llm_home_lab.leases.events import LeaseGranted, LeaseReleased
 from llm_home_lab.observability.activity_log import ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.placement.events import ModelSwitched
 from llm_home_lab.scheduling.queue import SchedulingQueue
+
+audit_logger = logging.getLogger("llm_home_lab.audit")
 
 
 def subscribe_metrics(bus: EventBus, metrics: MetricsRegistry) -> None:
@@ -80,3 +87,42 @@ def subscribe_alerts(
         alert_evaluator.evaluate(metrics.snapshot(event.at, registry, scheduling_queue), event.at)
 
     bus.subscribe(FleetProbed, on_fleet_probed)
+
+
+def subscribe_audit(bus: EventBus) -> None:
+    # Node ids, holders and models come from callers, so %r keeps each line a single line
+    # whatever they contain.
+    def on_node_announced(event: NodeAnnounced) -> None:
+        audit_logger.info(
+            "event=node_announced node_id=%r base_url=%r", event.node_id, event.base_url
+        )
+
+    def on_model_switched(event: ModelSwitched) -> None:
+        audit_logger.info(
+            "event=model_switched node_id=%r engine=%r model=%r",
+            event.node_id,
+            event.engine,
+            event.model,
+        )
+
+    def on_lease_granted(event: LeaseGranted) -> None:
+        audit_logger.info(
+            "event=lease_granted node_id=%r holder=%r model=%r vacate=%s",
+            event.node_id,
+            event.holder,
+            event.model,
+            event.vacate,
+        )
+
+    def on_lease_released(event: LeaseReleased) -> None:
+        audit_logger.info(
+            "event=lease_released node_id=%r holder=%r forced=%s",
+            event.node_id,
+            event.holder,
+            event.forced,
+        )
+
+    bus.subscribe(NodeAnnounced, on_node_announced)
+    bus.subscribe(ModelSwitched, on_model_switched)
+    bus.subscribe(LeaseGranted, on_lease_granted)
+    bus.subscribe(LeaseReleased, on_lease_released)
