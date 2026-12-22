@@ -84,7 +84,8 @@ Restart the orchestrator after editing the file.
 A role limits a client to a fixed set of routes, matched on the HTTP method and the exact path.
 The orchestrator checks it after the path prefixes.
 
-- **`operator`** reaches every route its prefixes allow.
+- **`operator`** reaches every route its prefixes allow, except `POST /v1/nodes/announce`, which
+  accepts no key from the keys file.
 - **`chat`** reaches only the routes a model-using client needs:
 
   | Method and path | What it is for |
@@ -106,8 +107,10 @@ Any other `role` value stops the orchestrator at startup with an error that name
 misspelt role never leaves a client unrestricted.
 
 A request the role refuses is `403` with `error.code` `role_not_allowed`. A request outside the
-prefixes stays `403` with `error.code` `path_not_allowed`. `POST /v1/nodes/announce` keeps its
-own `403` with `error.code` `invalid_bearer` for any key it does not accept.
+prefixes stays `403` with `error.code` `path_not_allowed`. `POST /v1/nodes/announce` accepts only
+the node token (`LLM_HOME_LAB_NODE_TOKEN`): a key from the keys file, whatever its `role` or
+`allowed_path_prefixes`, gets that route's own `403` with `error.code` `invalid_bearer`, the same
+as a missing or wrong token.
 
 The role checks the method and the path, not the request body: a chat key may still ask for
 `vacate` or `allow_empty_routing` when it reserves a node.
@@ -121,7 +124,8 @@ The role checks the method and the path, not the request body: a chat key may st
 
 Give each agent or app its own `chat` client entry, so the audit log names who sent a request and
 one key can be rotated without touching the others. `llm-home-lab-client` nodes announce
-themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`), not with a key file entry.
+themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`); the gateway refuses a key from
+the keys file there.
 
 ## Metrics scraping
 
@@ -229,7 +233,8 @@ client_id=<id-or-"unknown"> method=<METHOD> path=<path> outcome=<allowed|blocked
 ```
 
 `POST /v1/nodes/announce` follows the same line format with its own checks: a missing or wrong
-node token is `outcome=blocked` with `reason=missing_token` or `invalid_token`, and an announce
+node token is `outcome=blocked` with `reason=missing_token` or `invalid_token`, a key from the
+keys file is logged as a wrong node token (`client_id=unknown reason=invalid_token`), and an announce
 for a node registered with a `discovery` other than `"client"` is refused with `409` and logged as
 `outcome=blocked reason=not_client_discovered node_id=<quoted id>`, after the `allowed` line for
 its token.

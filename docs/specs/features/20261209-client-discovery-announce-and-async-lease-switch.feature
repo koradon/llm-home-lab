@@ -27,6 +27,19 @@ Feature: Client-backed node discovery, announce, and async lease switch
     Then the gateway responds 403 with code invalid_bearer
     And the audit log has one blocked line with reason missing_token or invalid_token
 
+  Scenario Outline: An API key from the keys file is not an announce credential
+    Given a gateway with auth enabled, <node token>, and a keys file entry <entry>
+    When a node posts a valid contract v1 announce with that entry's key
+    Then the gateway responds 403 with code invalid_bearer
+    And the node is not registered and the gateway sends no request to the announced base_url
+    And the audit log has one blocked line with client_id unknown and reason invalid_token
+
+    Examples:
+      | entry                                      | node token                 |
+      | with role operator                         | a shared node bearer token |
+      | without a role, with prefixes ["/v1/"]     | a shared node bearer token |
+      | with role operator                         | no node token              |
+
   Scenario: Offline client node stays persisted with catalog_stale true
     Given an announced client-backed node becomes unreachable
     When the health poller runs

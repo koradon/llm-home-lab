@@ -36,6 +36,7 @@ from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
 from llm_home_lab.scheduling.queue import SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
 from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.security.roles import ClientRole
 from llm_home_lab.tui.app import _DEFAULT_BASE_URLS, _KNOWN_BACKEND_TYPES
 
 NODE_TOKEN = "shared-node-secret"
@@ -450,6 +451,8 @@ def _make_gateway(
     auth_enabled: bool = False,
     node_token: str | None = NODE_TOKEN,
     api_key: str = "gw-admin-key",
+    api_key_role: ClientRole | None = None,
+    api_key_prefixes: tuple[str, ...] = ("/v1/",),
     health_monitor: HealthMonitor | None = None,
     client_backend_factory: Callable[[HostCapabilities], NodeClientBackend] | None = None,
     lmstudio_transport: httpx.AsyncBaseTransport | None = None,
@@ -466,7 +469,8 @@ def _make_gateway(
                 ClientConfig(
                     client_id="admin",
                     keys=[ApiKey(key=api_key, expires_at=None)],
-                    allowed_path_prefixes=["/v1/"],
+                    allowed_path_prefixes=list(api_key_prefixes),
+                    role=api_key_role,
                 )
             ]
         )
@@ -581,6 +585,57 @@ def test_announce_requires_valid_bearer_and_validates_contract_v1(tmp_path: Path
     assert bad_url.status_code == 400
     assert accepted.status_code == 202
     assert accepted.json()["node_id"] == "mini-1"
+
+
+# Only the node token is an announce credential; a key from the keys file is not, whatever
+# its role or prefixes (docs/specs/20261209-client-discovery-announce-and-async-lease-switch.md).
+@pytest.mark.parametrize(
+    ("api_key_role", "api_key_prefixes", "node_token"),
+    [
+        pytest.param(ClientRole.OPERATOR, ("/",), NODE_TOKEN, id="operator-key"),
+        pytest.param(None, ("/v1/",), NODE_TOKEN, id="no-role-key"),
+        pytest.param(ClientRole.OPERATOR, ("/",), None, id="operator-key-without-node-token"),
+    ],
+)
+def test_an_api_key_from_the_keys_file_is_refused_on_announce_and_registers_nothing(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    api_key_role: ClientRole | None,
+    api_key_prefixes: tuple[str, ...],
+    node_token: str | None,
+) -> None:
+    server = FakeNodeClientServer(node_id="mini-1")
+    client, registry = _make_gateway(
+        tmp_path,
+        {"http://mini-1.example:8081": server},
+        auth_enabled=True,
+        node_token=node_token,
+        api_key="gw-operator-key",
+        api_key_role=api_key_role,
+        api_key_prefixes=api_key_prefixes,
+    )
+    body = {
+        "contract_version": "1",
+        "node_id": "mini-1",
+        "base_url": "http://mini-1.example:8081",
+        "catalog_revision": "rev-0001",
+        "reason": "startup",
+    }
+
+    with caplog.at_level(logging.INFO, logger="llm_home_lab.audit"):
+        response = client.post(
+            "/v1/nodes/announce", json=body, headers={"Authorization": "Bearer gw-operator-key"}
+        )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "invalid_bearer"
+    assert registry.hosts() == []
+    assert (server.capabilities_calls, server.status_calls) == (0, 0)
+    assert [
+        record.getMessage() for record in caplog.records if record.name == "llm_home_lab.audit"
+    ] == [
+        "client_id=unknown method=POST path=/v1/nodes/announce outcome=blocked reason=invalid_token"
+    ]
 
 
 _STATIC_NODE_URL = "http://mini-1.example:8080"

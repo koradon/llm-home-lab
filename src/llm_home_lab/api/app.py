@@ -2094,36 +2094,15 @@ def create_app(
                 )
                 request.state.audit_client_id = "node-client"
                 return await call_next(request)
-            identity = None
-            if key_store is not None and token is not None:
-                identity = key_store.authenticate(token, datetime.now(UTC))
-                if (
-                    identity is not None
-                    and key_store.authorize(identity, request.method, path) is Authorization.ALLOWED
-                ):
-                    audit_logger.info(
-                        "client_id=%s method=%s path=%s outcome=%s reason=%s",
-                        identity.client_id,
-                        request.method,
-                        path,
-                        "allowed",
-                        "ok",
-                    )
-                    request.state.audit_client_id = identity.client_id
-                    return await call_next(request)
-            if token is None:
-                reason = "missing_token"
-            elif identity is None:
-                reason = "invalid_token"
-            else:
-                reason = "path_not_allowed"
+            # The keys file is not consulted here: an API key is not an announce credential
+            # whatever its role or prefixes, so an operator key is refused like any unknown token.
             audit_logger.info(
                 "client_id=%s method=%s path=%s outcome=%s reason=%s",
-                identity.client_id if identity is not None else "unknown",
+                "unknown",
                 request.method,
                 path,
                 "blocked",
-                reason,
+                "missing_token" if token is None else "invalid_token",
             )
             return _error_response(
                 403,

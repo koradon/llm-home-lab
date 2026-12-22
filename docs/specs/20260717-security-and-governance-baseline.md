@@ -57,7 +57,10 @@ Related), not by a different auth scheme.
   (`security/roles.py`): `POST /v1/chat/completions`, `GET /v1/capacity`, `GET /v1/nodes`,
   `GET /v1/alerts`, `GET /v1/activity`, `POST /v1/node-leases`,
   `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`, `GET /v1/lease/runtime` and
-  `POST /v1/lease/input-tokens`. The `operator` role allows every route.
+  `POST /v1/lease/input-tokens`. The `operator` role allows every route. `POST /v1/nodes/announce`
+  is outside API-key authorization: it accepts only the node token, and every key from the keys
+  file gets `403` (`invalid_bearer`) there
+  ([client discovery spec](20261209-client-discovery-announce-and-async-lease-switch.md)).
 - `ApiKeyStore.authenticate(bearer_token, at) -> ClientIdentity | None` — resolves a presented
   token to the `ClientIdentity` (`client_id`, `allowed_path_prefixes`, `role`) owning it, or `None` if no
   non-expired key matches. `at` is caller-supplied (no internal wall-clock read), matching
