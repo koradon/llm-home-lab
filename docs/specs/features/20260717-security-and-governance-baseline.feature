@@ -1,6 +1,7 @@
 Feature: Security and governance baseline
-  Every non-exempt request must present a valid, scoped API key; every authorization decision and
-  every tool-state invocation is recorded in the audit log with its resolved client identity.
+  Every non-exempt request except a node announce must present a valid, scoped API key; every
+  authorization decision and every tool-state invocation is recorded in the audit log with its
+  resolved client identity.
 
   # Related spec: docs/specs/20260717-security-and-governance-baseline.md
 

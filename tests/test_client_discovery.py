@@ -131,6 +131,7 @@ class FakeNodeClientServer:
         self.release_calls: list[dict[str, Any]] = []
         self.vacate_calls: list[dict[str, Any]] = []
         self.chat_calls: list[dict[str, Any]] = []
+        self.requests: list[str] = []
         self.extra_models: list[dict[str, Any]] = []
 
     def transport(self) -> httpx.MockTransport:
@@ -146,6 +147,7 @@ class FakeNodeClientServer:
         return messages[0].get("content") != "Hello"
 
     async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(f"{request.method} {request.url.path}")
         if self._hold_this_chat(request):
             body = json.loads(request.content.decode())
             model = body.get("model")
@@ -594,6 +596,7 @@ def test_announce_requires_valid_bearer_and_validates_contract_v1(tmp_path: Path
     [
         pytest.param(ClientRole.OPERATOR, ("/",), NODE_TOKEN, id="operator-key"),
         pytest.param(None, ("/v1/",), NODE_TOKEN, id="no-role-key"),
+        pytest.param(ClientRole.CHAT, ("/v1/",), NODE_TOKEN, id="chat-key"),
         pytest.param(ClientRole.OPERATOR, ("/",), None, id="operator-key-without-node-token"),
     ],
 )
@@ -630,12 +633,47 @@ def test_an_api_key_from_the_keys_file_is_refused_on_announce_and_registers_noth
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "invalid_bearer"
     assert registry.hosts() == []
-    assert (server.capabilities_calls, server.status_calls) == (0, 0)
+    assert server.requests == []
     assert [
         record.getMessage() for record in caplog.records if record.name == "llm_home_lab.audit"
     ] == [
-        "client_id=unknown method=POST path=/v1/nodes/announce outcome=blocked reason=invalid_token"
+        "client_id=admin method=POST path=/v1/nodes/announce outcome=blocked "
+        "reason=path_not_allowed"
     ]
+
+
+def test_an_operator_key_edits_and_removes_a_node_whose_id_is_announce(tmp_path: Path) -> None:
+    client, registry = _make_gateway(
+        tmp_path,
+        {},
+        auth_enabled=True,
+        api_key="gw-operator-key",
+        api_key_role=ClientRole.OPERATOR,
+        api_key_prefixes=("/",),
+    )
+    operator = {"Authorization": "Bearer gw-operator-key"}
+    registered = client.post(
+        "/v1/nodes/register",
+        json={
+            "host_id": "announce",
+            "backend_type": "llamaserver",
+            "context_window": 32768,
+            "base_url": _STATIC_NODE_URL,
+            "max_concurrent_requests": 4,
+        },
+        headers=operator,
+    )
+    assert registered.status_code == 200
+
+    updated = client.patch(
+        "/v1/nodes/announce", json={"max_concurrent_requests": 2}, headers=operator
+    )
+    capacity_after_update = registry.get("announce").capacity.max_concurrent_requests
+    removed = client.delete("/v1/nodes/announce", headers=operator)
+
+    assert (updated.status_code, capacity_after_update) == (200, 2)
+    assert removed.status_code == 200
+    assert registry.hosts() == []
 
 
 _STATIC_NODE_URL = "http://mini-1.example:8080"

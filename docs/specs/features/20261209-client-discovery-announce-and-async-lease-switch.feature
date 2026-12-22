@@ -32,12 +32,13 @@ Feature: Client-backed node discovery, announce, and async lease switch
     When a node posts a valid contract v1 announce with that entry's key
     Then the gateway responds 403 with code invalid_bearer
     And the node is not registered and the gateway sends no request to the announced base_url
-    And the audit log has one blocked line with client_id unknown and reason invalid_token
+    And the audit log has one blocked line with the entry's client_id and reason path_not_allowed
 
     Examples:
       | entry                                      | node token                 |
       | with role operator                         | a shared node bearer token |
       | without a role, with prefixes ["/v1/"]     | a shared node bearer token |
+      | with role chat                             | a shared node bearer token |
       | with role operator                         | no node token              |
 
   Scenario: Offline client node stays persisted with catalog_stale true

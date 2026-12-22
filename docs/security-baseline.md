@@ -8,6 +8,8 @@ is the practical how-to for operators and contributors.
 
 Every HTTP request except `GET /health/live` and `GET /health/ready` must carry
 `Authorization: Bearer <key>`, `GET /metrics` included (see [Metrics scraping](#metrics-scraping)).
+`POST /v1/nodes/announce` is the exception: it takes the node token, never a key (see
+[Node announce](#node-announce)).
 The orchestrator loads clients and their keys once at startup from a JSON file
 (`ApiKeyStore.from_file`, `src/llm_home_lab/security/key_store.py`), whose path comes from the
 `ORCHESTRATOR_API_KEYS_FILE` env var (default `./config/api_keys.json`). If that file doesn't
@@ -107,10 +109,9 @@ Any other `role` value stops the orchestrator at startup with an error that name
 misspelt role never leaves a client unrestricted.
 
 A request the role refuses is `403` with `error.code` `role_not_allowed`. A request outside the
-prefixes stays `403` with `error.code` `path_not_allowed`. `POST /v1/nodes/announce` accepts only
-the node token (`LLM_HOME_LAB_NODE_TOKEN`): a key from the keys file, whatever its `role` or
-`allowed_path_prefixes`, gets that route's own `403` with `error.code` `invalid_bearer`, the same
-as a missing or wrong token.
+prefixes stays `403` with `error.code` `path_not_allowed`. `POST /v1/nodes/announce` takes no key
+from the keys file, whatever its `role` or `allowed_path_prefixes`; see
+[Node announce](#node-announce).
 
 The role checks the method and the path, not the request body: a chat key may still ask for
 `vacate` or `allow_empty_routing` when it reserves a node.
@@ -126,6 +127,21 @@ Give each agent or app its own `chat` client entry, so the audit log names who s
 one key can be rotated without touching the others. `llm-home-lab-client` nodes announce
 themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`); the gateway refuses a key from
 the keys file there.
+
+## Node announce
+
+`POST /v1/nodes/announce` takes the node token (`LLM_HOME_LAB_NODE_TOKEN`), never a key from the
+keys file:
+
+| Gateway settings | Accepted | Refused with `403` `invalid_bearer` |
+| --- | --- | --- |
+| Auth on, node token set | The node token | Any other bearer, a key of any role included, or none |
+| Auth on, no node token | Nothing | Every announce |
+| Auth off, node token set (loopback only) | The node token | Any other bearer, or none |
+| Auth off, no node token | Every announce, with or without a bearer | Nothing |
+
+`PATCH` and `DELETE` on `/v1/nodes/announce` edit or remove a node whose id is `announce`, and
+take a key like every other node route.
 
 ## Metrics scraping
 
@@ -184,7 +200,9 @@ address to keep the gateway on this machine.
 ## Disabling auth (local testing only)
 
 Set `ORCHESTRATOR_AUTH_ENABLED=false` to turn authentication off entirely — every request is
-admitted with no key required, and no `config/api_keys.json` needed. Useful for quickly testing
+admitted with no key required, and no `config/api_keys.json` needed; while
+`LLM_HOME_LAB_NODE_TOKEN` is set, `POST /v1/nodes/announce` still needs the node token (see
+[Node announce](#node-announce)). Useful for quickly testing
 the orchestrator locally. The orchestrator logs a warning on startup whenever this is set. Do not
 use this on anything reachable beyond your own machine. With the default bind address the
 gateway is reachable only from this machine; see the start-up check above for a non-loopback
@@ -234,7 +252,7 @@ client_id=<id-or-"unknown"> method=<METHOD> path=<path> outcome=<allowed|blocked
 
 `POST /v1/nodes/announce` follows the same line format with its own checks: a missing or wrong
 node token is `outcome=blocked` with `reason=missing_token` or `invalid_token`, a key from the
-keys file is logged as a wrong node token (`client_id=unknown reason=invalid_token`), and an announce
+keys file is `outcome=blocked` with its `client_id` and `reason=path_not_allowed`, and an announce
 for a node registered with a `discovery` other than `"client"` is refused with `409` and logged as
 `outcome=blocked reason=not_client_discovered node_id=<quoted id>`, after the `allowed` line for
 its token.
