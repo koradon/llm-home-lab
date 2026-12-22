@@ -1,0 +1,31 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/release"
+  },
+  "status": "202",
+  "request_body": {
+    "holder": "lab-gateway",
+    "force": false
+  },
+  "response_body": {
+    "contract_version": "1",
+    "catalog_revision": "example-1",
+    "state": "draining",
+    "ready": false,
+    "active_engine": "llama-cpp",
+    "active_model": "gemma-4-e4b",
+    "engine_total_slots": 4,
+    "lab_in_flight": 1,
+    "foreign_in_flight": 0,
+    "external_load": false,
+    "memory_pressure": "normal",
+    "swap_used_mb": 0,
+    "holder": "lab-gateway",
+    "holder_expires_at": "2026-12-08T12:03:00Z",
+    "transition": {
+      "stage": "drain",
+      "elapsed_s": 3.0
+    }
+  }
+}

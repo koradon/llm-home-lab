@@ -1,0 +1,21 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/switch"
+  },
+  "status": "409",
+  "request_body": {
+    "engine": "llama-cpp",
+    "model": "gemma-4-e4b",
+    "holder": "other-holder",
+    "ttl_s": 180,
+    "drain_timeout_s": 180,
+    "warmup_timeout_s": 300
+  },
+  "response_body": {
+    "error": {
+      "code": "holder_conflict",
+      "message": "Node is held by another holder."
+    }
+  }
+}

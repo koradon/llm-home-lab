@@ -1,0 +1,1197 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "llm-home-lab-client node API",
+    "version": "1",
+    "summary": "Node-side HTTP contract, version 1, for the llm-home-lab client.",
+    "description": "Source of truth for contract_version \"1\". /health is public and reports process liveness only, not model readiness. Node operations require a Bearer token. Chat completions and the E4 paths are passthrough operations: they are described here so the contract is complete, and they are served by the local inference engine, not implemented by this client."
+  },
+  "servers": [
+    {
+      "url": "http://node-a.example:8081",
+      "description": "Example node. Documentation placeholder only."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "liveness",
+      "description": "Public process liveness."
+    },
+    {
+      "name": "node",
+      "description": "Node capabilities, status, engine switching, vacating and holder release."
+    },
+    {
+      "name": "announce",
+      "description": "Node announcement to the gateway. Served by the gateway; the node is the client."
+    },
+    {
+      "name": "passthrough",
+      "description": "Forwarded unchanged to the inference engine. Not implemented locally."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "liveness"
+        ],
+        "operationId": "getHealth",
+        "summary": "Process liveness",
+        "description": "Reports that the process is alive. It does not report model readiness; use GET /v1/node/status for that.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The process is alive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/node/capabilities": {
+      "get": {
+        "tags": [
+          "node"
+        ],
+        "operationId": "getNodeCapabilities",
+        "summary": "Node capabilities",
+        "responses": {
+          "200": {
+            "description": "The node's hardware, policy and engines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          }
+        }
+      }
+    },
+    "/v1/node/status": {
+      "get": {
+        "tags": [
+          "node"
+        ],
+        "operationId": "getNodeStatus",
+        "summary": "Node status",
+        "responses": {
+          "200": {
+            "description": "The node's current state, load, holder and transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          }
+        }
+      }
+    },
+    "/v1/node/switch": {
+      "post": {
+        "tags": [
+          "node"
+        ],
+        "operationId": "switchNode",
+        "summary": "Switch the active engine and model",
+        "description": "Requests a switch to the given engine and model on behalf of a holder. A request from the current holder while the same engine and model are active renews the holder TTL and answers 200. Otherwise the switch is accepted and answers 202. The holder of a vacant node may switch it, which starts the requested engine and model. A drain timeout abandons the switch: lab chat requests still in flight at the drain deadline are stopped, the node keeps or returns to the default engine and model, and the holder is cleared. The holder is a self-declared string, and this operation uses the same shared bearer token as every node operation, so any caller with that token may act as any holder.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The holder's TTL was renewed; the requested engine and model were already active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The switch was accepted and is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "404": {
+            "description": "The engine or model is not known to this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another holder currently holds the node, or a transition is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "A precondition failed, for example the requested model's weights are not present.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is malformed: not JSON, or it fails the switch request schema, for example a timing field outside its range. The node's state does not change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/node/vacate": {
+      "post": {
+        "tags": [
+          "node"
+        ],
+        "operationId": "vacateNode",
+        "summary": "Stop the engine and hold the node with no engine running",
+        "description": "Requests that the node stop its engine on behalf of a holder, so the machine's memory is free for other work while the holder keeps it. The node drains slot-occupying requests, stops the engine and its whole process group, and then reports state vacant with no active engine or model. Passthrough operations answer 503 while no engine runs. The holder TTL starts once the node is vacant. A request from the current holder while the node is vacant renews the holder TTL and answers 200. Otherwise the vacate is accepted and answers 202. The holder of a switched model may vacate without releasing first, and the holder of a vacant node may switch it to a model. A release by the holder, a forced release, or the passing of holder_expires_at starts the default engine and model again. A drain timeout abandons the vacate: lab chat requests still in flight at the drain deadline are stopped, the node keeps or returns to the default engine and model, and the holder is cleared. The holder is a self-declared string, and this operation uses the same shared bearer token as every node operation. The holder is kept in memory only: a restarted node program boots the default engine and model.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VacateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The holder's TTL was renewed; the node was already vacant for this holder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The vacate was accepted; a drain or unload is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "409": {
+            "description": "Another holder currently holds the node, or a transition is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is malformed: not JSON, or it fails the vacate request schema, for example a timing field outside its range. The node's state does not change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/node/release": {
+      "post": {
+        "tags": [
+          "node"
+        ],
+        "operationId": "releaseNode",
+        "summary": "Release the holder",
+        "description": "Releases the node held by the given holder. Answers 202 when a drain or unload has started, which means the release started a revert of a held node. Releasing a vacant node starts the default engine and model and answers 202. Answers 204 when there is no holder to release, including after the holder has lapsed and the node has reverted, and when the node was released immediately. Answers 403 when the holder does not match and force is not set. Any caller with the valid shared bearer token may set force, and the shared secret can force-release a node held by any holder. A forced release does not wait for lab chat requests in flight, during a drain included: the node stops them and returns to the default engine and model. A missing or invalid bearer token gets 403 on every node operation, and a holder mismatch with force not set also gets 403. When holder_expires_at passes, the node reverts to the default model and clears the holder without a release call.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The release was accepted and a drain or unload is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "The node was released."
+          },
+          "403": {
+            "description": "The bearer token is missing or invalid, or the holder does not match and force is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is malformed: not JSON, or it fails the release request schema.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/nodes/announce": {
+      "post": {
+        "tags": [
+          "announce"
+        ],
+        "operationId": "announceNode",
+        "summary": "Announce this node to the gateway",
+        "description": "Served by the llm-home-lab gateway. The node sends this request as a client; the node daemon does not serve this route. The node presents the same shared bearer token it uses for node operations. The gateway rejects a missing or invalid bearer token with 403.",
+        "servers": [
+          {
+            "url": "http://gateway.example:8080",
+            "description": "Gateway. Documentation placeholder only."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Announce"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The announcement was accepted."
+          },
+          "400": {
+            "description": "The announcement is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughChatCompletions",
+        "summary": "Chat completions (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model. A lab chat request may include id_slot, which the node sets to pin the request to a free slot; every other field is forwarded unchanged. The request and response bodies are not defined by this contract. A client-supplied id_slot is removed, and a lab chat forwarded with no free slot, or whose engine does not list its slots within 200 ms, is not pinned: it is counted as foreign while it runs. A task first seen on a pinned slot before the lab task is recorded can be counted as lab until that slot's task changes.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassthroughChatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged. A reply the node stops after it started ends early and is incomplete: at a drain deadline, on a forced release, or when the engine sends nothing for the node's idle read timeout after the reply's first bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress, or the node stopped this request at a drain deadline or on a forced release before the engine's reply started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/props": {
+      "get": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughProps",
+        "summary": "Engine properties (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model.",
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models": {
+      "get": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughModels",
+        "summary": "Engine models (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model.",
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/slots": {
+      "get": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughSlots",
+        "summary": "Engine slots (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model.",
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tokenize": {
+      "post": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughTokenize",
+        "summary": "Tokenize (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassthroughBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/apply-template": {
+      "post": {
+        "tags": [
+          "passthrough"
+        ],
+        "operationId": "passthroughApplyTemplate",
+        "summary": "Apply chat template (passthrough)",
+        "description": "Forwarded unchanged to the active inference engine, except that when the engine is a llama-server router, a request that does not name the active model gets the query parameter autoload=false in place of any value the caller set, so it cannot make the router load a model.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassthroughBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The engine's response, forwarded unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassthroughBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/InvalidBearer"
+          },
+          "502": {
+            "description": "The active engine cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is unavailable: no engine is ready, for example while a switch is in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Bearer token for node operations. /health is public."
+      }
+    },
+    "responses": {
+      "InvalidBearer": {
+        "description": "Missing or invalid Bearer token.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "The request body is larger than 16384 bytes, the most the node reads for a node operation. The node's state does not change.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ContractVersion": {
+        "type": "string",
+        "const": "1"
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          }
+        }
+      },
+      "Hardware": {
+        "type": "object",
+        "required": [
+          "os_version",
+          "chip",
+          "memory_bytes",
+          "wired_limit_mb"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "os_version": {
+            "type": "string"
+          },
+          "chip": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "wired_limit_mb": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Policy": {
+        "type": "object",
+        "description": "The node's defaults for switch and vacate. Each timing value is at most the maximum of the request field it fills; the node clamps a configured value above it.",
+        "required": [
+          "default_engine",
+          "default_model",
+          "default_holder_ttl_s",
+          "drain_timeout_s",
+          "warm_switch_timeout_s",
+          "cold_warmup_timeout_s"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "default_engine": {
+            "type": "string",
+            "default": "llama-cpp"
+          },
+          "default_model": {
+            "type": "string",
+            "default": "gemma-4-e4b"
+          },
+          "default_holder_ttl_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 180
+          },
+          "drain_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 180
+          },
+          "warm_switch_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 300
+          },
+          "cold_warmup_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 1200
+          }
+        }
+      },
+      "Model": {
+        "type": "object",
+        "required": [
+          "id",
+          "presence",
+          "weights_present",
+          "aliases",
+          "context_window",
+          "parallel",
+          "tool_calling",
+          "estimated_ram_gb",
+          "ram_measured"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "presence": {
+            "type": "string",
+            "enum": [
+              "hot",
+              "cold"
+            ]
+          },
+          "weights_present": {
+            "type": "boolean"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context_window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "parallel": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tool_calling": {
+            "type": "boolean"
+          },
+          "estimated_ram_gb": {
+            "type": "number",
+            "minimum": 0
+          },
+          "ram_measured": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Engine": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "models"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "managed",
+              "observed"
+            ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Model"
+            }
+          }
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "required": [
+          "contract_version",
+          "catalog_revision",
+          "node_id",
+          "hardware",
+          "policy",
+          "engines"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_version": {
+            "$ref": "#/components/schemas/ContractVersion"
+          },
+          "catalog_revision": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "hardware": {
+            "$ref": "#/components/schemas/Hardware"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Engine"
+            }
+          }
+        }
+      },
+      "Transition": {
+        "type": "object",
+        "required": [
+          "stage",
+          "elapsed_s"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "drain",
+              "unload",
+              "load",
+              "warmup"
+            ]
+          },
+          "elapsed_s": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": [
+          "contract_version",
+          "catalog_revision",
+          "state",
+          "ready",
+          "active_engine",
+          "active_model",
+          "engine_total_slots",
+          "lab_in_flight",
+          "foreign_in_flight",
+          "external_load",
+          "memory_pressure",
+          "swap_used_mb",
+          "holder",
+          "holder_expires_at",
+          "transition"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_version": {
+            "$ref": "#/components/schemas/ContractVersion"
+          },
+          "catalog_revision": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "switching",
+              "ready",
+              "draining",
+              "releasing",
+              "vacant",
+              "error"
+            ],
+            "description": "vacant: the engine is stopped on behalf of the holder after POST /v1/node/vacate. No engine serves until a release, a forced release or the holder's expiry starts the default again."
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "active_engine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine_total_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "lab_in_flight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "foreign_in_flight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "external_load": {
+            "type": "boolean"
+          },
+          "memory_pressure": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "warning",
+              "critical"
+            ]
+          },
+          "swap_used_mb": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "holder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "holder_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-9]))T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z(?![\\s\\S])"
+          },
+          "transition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Transition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SwitchRequest": {
+        "type": "object",
+        "required": [
+          "engine",
+          "model",
+          "holder"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "holder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "ttl_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "description": "Holder TTL in seconds. Defaults to policy.default_holder_ttl_s."
+          },
+          "drain_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "Drain timeout in seconds. Defaults to policy.drain_timeout_s."
+          },
+          "warmup_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "Warmup timeout in seconds. Defaults to policy.warm_switch_timeout_s, or policy.cold_warmup_timeout_s when the model is cold."
+          }
+        }
+      },
+      "VacateRequest": {
+        "type": "object",
+        "required": [
+          "holder"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "holder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "ttl_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "description": "Holder TTL in seconds, counted from the moment the node is vacant. Defaults to policy.default_holder_ttl_s."
+          },
+          "drain_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "Drain timeout in seconds. Defaults to policy.drain_timeout_s."
+          }
+        }
+      },
+      "ReleaseRequest": {
+        "type": "object",
+        "required": [
+          "holder"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "holder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "force": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "Announce": {
+        "type": "object",
+        "required": [
+          "contract_version",
+          "node_id",
+          "base_url",
+          "catalog_revision",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_version": {
+            "$ref": "#/components/schemas/ContractVersion"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string",
+            "pattern": "^https?://[A-Za-z0-9.-]+(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|0))?(/\\S*)?(?![\\s\\S])"
+          },
+          "catalog_revision": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "PassthroughChatRequest": {
+        "type": "object",
+        "description": "Forwarded unchanged. Only the required messages key is named here; other fields pass through.",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array"
+          },
+          "stream": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PassthroughBody": {
+        "description": "Forwarded unchanged to the inference engine. Any JSON value; not defined by this contract."
+      }
+    }
+  }
+}

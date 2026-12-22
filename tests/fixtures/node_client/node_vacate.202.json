@@ -1,0 +1,30 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/vacate"
+  },
+  "status": "202",
+  "request_body": {
+    "holder": "lab-gateway"
+  },
+  "response_body": {
+    "contract_version": "1",
+    "catalog_revision": "163a385953e4",
+    "state": "draining",
+    "ready": false,
+    "active_engine": "llama-cpp",
+    "active_model": "gemma-4-e4b",
+    "engine_total_slots": 8,
+    "lab_in_flight": 0,
+    "foreign_in_flight": 0,
+    "external_load": false,
+    "memory_pressure": "normal",
+    "swap_used_mb": 2934,
+    "holder": "lab-gateway",
+    "holder_expires_at": null,
+    "transition": {
+      "stage": "drain",
+      "elapsed_s": 0.0
+    }
+  }
+}

@@ -10,3 +10,11 @@ tui:
 
 opencode-install:
     uv run python scripts/install_opencode_provider.py
+
+# List where tests/fixtures/node_client differs from the node client's main branch (exit 1 on drift).
+client-contract-check *args:
+    uv run python scripts/client_contract.py check {{args}}
+
+# Replace tests/fixtures/node_client with the node client's main branch and record its commit.
+client-contract-update *args:
+    uv run python scripts/client_contract.py update {{args}}

@@ -1,0 +1,11 @@
+{
+  "operation": {
+    "method": "POST",
+    "path": "/v1/node/release"
+  },
+  "status": "204",
+  "request_body": {
+    "holder": "lab-gateway",
+    "force": false
+  }
+}

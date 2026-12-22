@@ -1,0 +1,63 @@
+{
+  "operation": {
+    "method": "GET",
+    "path": "/v1/node/capabilities"
+  },
+  "status": "200",
+  "response_body": {
+    "contract_version": "1",
+    "catalog_revision": "example-1",
+    "node_id": "node-a",
+    "hardware": {
+      "os_version": "15.0",
+      "chip": "Apple M4",
+      "memory_bytes": 17179869184,
+      "wired_limit_mb": 12288
+    },
+    "policy": {
+      "default_engine": "llama-cpp",
+      "default_model": "gemma-4-e4b",
+      "default_holder_ttl_s": 180,
+      "drain_timeout_s": 180,
+      "warm_switch_timeout_s": 300,
+      "cold_warmup_timeout_s": 1200
+    },
+    "engines": [
+      {
+        "name": "llama-cpp",
+        "kind": "managed",
+        "models": [
+          {
+            "id": "gemma-4-e4b",
+            "presence": "hot",
+            "weights_present": true,
+            "aliases": [
+              "gemma-4-e4b-it"
+            ],
+            "context_window": 32768,
+            "parallel": 4,
+            "tool_calling": true,
+            "estimated_ram_gb": 6.5,
+            "ram_measured": true
+          },
+          {
+            "id": "example-large",
+            "presence": "cold",
+            "weights_present": false,
+            "aliases": [],
+            "context_window": 8192,
+            "parallel": 1,
+            "tool_calling": false,
+            "estimated_ram_gb": 20.0,
+            "ram_measured": false
+          }
+        ]
+      },
+      {
+        "name": "external",
+        "kind": "observed",
+        "models": []
+      }
+    ]
+  }
+}
