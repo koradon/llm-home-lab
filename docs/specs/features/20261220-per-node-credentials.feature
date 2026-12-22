@@ -67,6 +67,11 @@ Feature: Per-node credentials
     Then the gateway sends the request over the Tailscale route
     And does not send the node token on the LAN route
 
+  Scenario: The node client does not send its announce credential over an unprotected route
+    Given a node's route to a remote gateway lacks authenticated encryption
+    When the node announces to the gateway
+    Then the node does not send its announce credential on that route
+
   Scenario: The gateway skips a protected route with a mismatched peer identity
     Given a node's LAN route authenticates a different peer identity than the one provisioned for that node
     And the node has an eligible Tailscale route
