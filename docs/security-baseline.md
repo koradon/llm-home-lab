@@ -13,8 +13,9 @@ Every HTTP request except `GET /health/live` and `GET /health/ready` must carry
 The orchestrator loads clients and their keys once at startup from a JSON file
 (`ApiKeyStore.from_file`, `src/llm_home_lab/security/key_store.py`), whose path comes from the
 `ORCHESTRATOR_API_KEYS_FILE` env var (default `./config/api_keys.json`). If that file doesn't
-exist, the orchestrator starts anyway with zero configured clients — every non-exempt request is
-`401` until you create the file.
+exist, the orchestrator starts anyway with zero configured clients — every non-exempt request that
+needs an API key is `401` until you create the file. `POST /v1/nodes/announce` does not depend on
+the file: the node token decides it.
 
 **This file is never picked up without a restart.** Editing it (by hand or via the rotation
 script below) has no effect until the orchestrator process restarts, exactly like every other

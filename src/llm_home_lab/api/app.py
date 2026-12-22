@@ -2100,8 +2100,9 @@ def create_app(
                 )
                 request.state.audit_client_id = "node-client"
                 return await call_next(request)
-            # An API key is never an announce credential, whatever its role or prefixes. The keys
-            # file is read only to name a recognized key's client in the audit line.
+            # An API key is never an announce credential, whatever its role or prefixes. The key
+            # store loaded at startup is consulted only to name a recognized key's client in the
+            # audit line.
             identity = (
                 key_store.authenticate(token, datetime.now(UTC))
                 if key_store is not None and token is not None
