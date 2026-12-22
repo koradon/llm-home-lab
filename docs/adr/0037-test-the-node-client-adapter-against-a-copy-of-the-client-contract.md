@@ -29,7 +29,8 @@ node contract and test it against a copy of the client's files:
   contract's schemas and paths, and each copied file with its recorded checksum.
 - `just client-contract-check` lists the files where the copy and the client's main branch
   differ and exits 1 on any difference. `just client-contract-update` takes a new copy and
-  records its commit. Both take `--source` (a repository URL or a local checkout) and `--ref`.
+  records its commit. Both take `--source` (a repository URL or a local checkout) and `--ref`;
+  `update` records the source it was given, so a copy to commit comes from the repository URL.
 
 Nobody edits the copy by hand: a change to the contract arrives through
 `just client-contract-update`, and the gateway tests that then fail show what the gateway must
