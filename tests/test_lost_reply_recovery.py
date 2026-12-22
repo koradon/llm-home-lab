@@ -1371,6 +1371,44 @@ async def test_a_release_cannot_land_between_a_heartbeats_read_and_its_renewal(
     assert node.holder is None
 
 
+async def test_a_heartbeat_queued_before_a_release_does_not_renew_the_ended_lease(
+    tmp_path: Path,
+) -> None:
+    """A heartbeat that passed the lease check before a release ended the lease, and then waited
+    for the status lock, checks the lease again and sends no renewal for it."""
+    node = LossyNode(node_id="node-a")
+    spare = LossyNode(node_id="node-b")
+    networks = {LAN: Network(node), SPARE: Network(spare)}
+    app, _ = _app(tmp_path, networks, Clock(), GatedBackend)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as gateway:
+        await _register_pair(gateway)
+        created = await gateway.post("/v1/node-leases", json={"host_id": "node-a", "holder": "t"})
+        headers = {LEASE_HEADER_NAME: created.json()["token"]}
+        before = len(node.posts)
+        GatedBackend.gate, GatedBackend.held = asyncio.Event(), False
+        first = asyncio.create_task(gateway.post("/v1/node-leases/heartbeat", headers=headers))
+        while not GatedBackend.held:
+            await asyncio.sleep(0.01)
+        second = asyncio.create_task(gateway.post("/v1/node-leases/heartbeat", headers=headers))
+        await asyncio.sleep(0.2)
+        release = asyncio.create_task(gateway.delete("/v1/node-leases", headers=headers))
+        await asyncio.sleep(0.2)
+
+        GatedBackend.gate.set()
+        first_beat = await first
+        second_beat = await second
+        released = await release
+
+    GatedBackend.gate = None
+    assert first_beat.status_code == 200
+    assert second_beat.status_code == 403
+    assert released.json()["node_release"]["outcome"] == "released"
+    assert node.posts[before:].count(SWITCH) == 1
+    assert node.holder is None
+
+
 async def test_a_heartbeats_older_read_never_overwrites_a_newer_poll(tmp_path: Path) -> None:
     """A poll that starts while a heartbeat holds its read waits, so its newer read wins."""
     node = LossyNode(node_id="node-a")
