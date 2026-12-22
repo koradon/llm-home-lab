@@ -50,8 +50,9 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   rules themselves — disabling it makes every request go through normal scoring regardless of
   `session_id`.
 - `create_app` (`src/llm_home_lab/api/app.py`) accepts a `RoutingEngine` and a collection of
-  candidate backends in place of today's single `backend: ChatBackend` parameter, and calls
-  `select_backend` per request instead of always using the one wired-in backend.
+  candidate backends in place of today's single `backend: ChatBackend` parameter, and the
+  `DispatchChat` use case (`src/llm_home_lab/dispatch/dispatch_chat.py`) calls `select_backend`
+  per request instead of always using the one wired-in backend.
 - `ChatCompletionRequest` (`src/llm_home_lab/api/models.py`) gains two optional fields,
   `session_id: str | None` and `task_type: str | None`, so callers can supply routing hints
   without breaking OpenAI wire compatibility (both default to `None` and are ignored by clients

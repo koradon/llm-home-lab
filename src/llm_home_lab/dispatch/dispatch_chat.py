@@ -32,7 +32,7 @@ from llm_home_lab.dispatch.outcomes import (
     log_completion_usage,
     request_rejection,
 )
-from llm_home_lab.dispatch.silence_check import NodeChatBook, SilenceCheck, watch_for_lost_chat
+from llm_home_lab.dispatch.silence_check import SilenceCheck, watch_for_lost_chat
 from llm_home_lab.dispatch.slot_stream import SlotStream
 from llm_home_lab.dispatch.stream import noting_first_output, stream_chunks
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
@@ -75,6 +75,9 @@ class ChatCall:
     request_id: str = ""
     # Who sent the chat, as the activity list names it.
     client_label: str = "unknown"
+    # time.perf_counter() when the chat reached the gateway, which its activity duration counts
+    # from.
+    started: float = field(default_factory=time.perf_counter)
 
 
 @dataclass(frozen=True)
@@ -85,8 +88,9 @@ class CompletedChat:
 
 @dataclass(frozen=True)
 class StreamedChat:
-    """A stream whose first chunk, or a failure after it, is read already; the stream holds
-    its node's slot until it is closed."""
+    """A stream whose first chunk is read already, or which keeps a failure that came before
+    any chunk, so the first body read raises it after the response headers go out; the stream
+    holds its node's slot until it is closed."""
 
     node_id: str
     chunks: SlotStream
@@ -211,7 +215,6 @@ class DispatchChat:
         model_discovery: ModelDiscovery,
         slots: ModelSlots,
         chat_nodes: ChatNodes,
-        node_chats: NodeChatBook,
         metrics_registry: MetricsRegistry,
         completion_log: CompletionLog,
         activity_log: ActivityLog,
@@ -231,7 +234,6 @@ class DispatchChat:
         self._model_discovery = model_discovery
         self._slots = slots
         self._chat_nodes = chat_nodes
-        self._node_chats = node_chats
         self._metrics = metrics_registry
         self._completion_log = completion_log
         self._activity_log = activity_log
@@ -242,10 +244,10 @@ class DispatchChat:
     async def __call__(self, call: ChatCall) -> ChatOutcome:
         """Dispatch the chat and record its one activity entry.
 
-        A send that fails before any output on a client node goes out once more; a second
-        failure, or no node for the second send, raises the error the first send met.
+        A send that fails before any output on a client node goes out once more. When no node
+        takes the second send, the error the first send met is raised; when a node takes it and
+        it fails too, the second send's error is raised.
         """
-        started = time.perf_counter()
         activity = _ActivityNode()
         activity_recorded = False
 
@@ -258,7 +260,7 @@ class DispatchChat:
                 at=datetime.now(UTC),
                 model=call.request.model,
                 node=node,
-                duration_ms=(time.perf_counter() - started) * 1000,
+                duration_ms=(time.perf_counter() - call.started) * 1000,
                 status=status,
                 client=call.client_label,
             )
@@ -745,7 +747,7 @@ class DispatchChat:
         resendable = is_client_host(reserved_host) and not is_router_host
         activity.resendable = resendable
         silence = self._chat_nodes.silence_check(reserved_host) if resendable else None
-        leave_book = self._node_chats.enter(node_id) if resendable else (lambda: None)
+        leave_book = self._chat_nodes.note_sent(node_id) if resendable else (lambda: None)
 
         if is_router_host and not self._health.of(reserved_host).claim_model_trial(
             node_id, request.model, self._health_now()

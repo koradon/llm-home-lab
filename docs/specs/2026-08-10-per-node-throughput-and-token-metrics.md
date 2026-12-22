@@ -37,7 +37,7 @@ through the existing Prometheus → `/metrics` → TUI pipeline used for every o
 - `latency_ms` is the backend-call duration only:
   - Non-streaming: wall time of the `await backend.complete(request)` call.
   - Streaming: wall time of the full `async for chunk in backend.stream(request)` iteration in
-    `_stream_chunks`.
+    `stream_chunks`.
   It excludes any time the request spent queued (`SchedulingQueue`) waiting for a free slot before
   a candidate host was chosen.
 - Per host, `MetricsRegistry` tracks plain running counters — no sample deque, no rolling window:

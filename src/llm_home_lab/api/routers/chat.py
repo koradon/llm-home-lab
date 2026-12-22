@@ -1,6 +1,8 @@
 """The chat completions route: it reads the request's lease, session, id and client, hands
 the chat to the dispatch use case, and answers with its outcome."""
 
+import time
+
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -36,13 +38,16 @@ def _http_request_id(http_request: Request) -> str:
     return http_request.headers.get("x-request-id") or ""
 
 
-def add_chat_routes(router: APIRouter, *, dispatch_chat: DispatchChat) -> None:
+def chat_router(*, dispatch_chat: DispatchChat) -> APIRouter:
+    router = APIRouter()
+
     @router.post("/v1/chat/completions", response_model=None)
     async def chat_completions(
         request: ChatCompletionRequest,
         response: Response,
         http_request: Request,
     ) -> StreamingResponse | JSONResponse | dict[str, object]:
+        started = time.perf_counter()
         outcome = await dispatch_chat(
             ChatCall(
                 request=request,
@@ -53,6 +58,7 @@ def add_chat_routes(router: APIRouter, *, dispatch_chat: DispatchChat) -> None:
                     x_client=http_request.headers.get("X-Client"),
                     user_agent=http_request.headers.get("user-agent"),
                 ),
+                started=started,
             )
         )
         if isinstance(outcome, RejectedChat):
@@ -67,3 +73,5 @@ def add_chat_routes(router: APIRouter, *, dispatch_chat: DispatchChat) -> None:
             media_type="text/event-stream",
             headers={"X-Backend-Id": outcome.node_id},
         )
+
+    return router

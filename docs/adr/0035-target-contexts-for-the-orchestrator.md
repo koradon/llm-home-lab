@@ -72,12 +72,12 @@ interpreter and failing if any of them loads the HTTP layer.
 ## Update (2026-12-22)
 
 `create_app()` is now a composition root of about 330 lines. It builds each context's objects
-and adds the routes each context declares in `api/routers/` (nodes, leases, observability and
-chat). A chat's admission, node choice, queue wait, send and second send live in the
-`DispatchChat` use case in `llm_home_lab.dispatch`, which `tests/test_dispatch_chat.py` drives
-with no HTTP app. The route modules add their routes to the app's own router instead of an
-included `APIRouter`, because the FastAPI version in use keeps an included router as one nested
-entry in `app.routes`, which hides each route's path from the route list and the request
+and one `APIRouter` per context from `api/routers/` (nodes, leases, observability and chat). A
+chat's admission, node choice, queue wait, send and second send live in the `DispatchChat` use
+case in `llm_home_lab.dispatch`, which `tests/test_dispatch_chat.py` drives with no HTTP app.
+`create_app()` copies each context router's routes into the app's own route list, in order,
+instead of calling `include_router`: the FastAPI version in use keeps an included router as one
+nested entry in `app.routes`, which hides each route's path from the route list and the request
 metrics.
 
 ## Related

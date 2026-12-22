@@ -37,7 +37,7 @@ separate, deliberately-deferred #52).
   machine.
 - `GET /v1/nodes` (`src/llm_home_lab/api/node_listing.py`) gains a nested `health` object per host:
   `{"recent_failures": int}`, computed at read time the same way `status` already is (via a
-  small helper alongside `_node_status`), not stored. Chosen as a nested object (rather than a
+  small helper alongside `node_status`), not stored. Chosen as a nested object (rather than a
   flat field) to match `external_load`'s existing nested shape and leave room to add further
   health-derived fields later without another top-level key.
 - TUI (`src/llm_home_lab/tui/app.py`) Nodes table gains a dedicated `errors` column, rendered

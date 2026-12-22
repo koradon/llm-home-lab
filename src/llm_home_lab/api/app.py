@@ -1,5 +1,5 @@
 """The gateway's composition root: it builds each context's services from the app's
-dependencies and adds the routes each context declares."""
+dependencies and serves them through one router per context."""
 
 import asyncio
 import contextlib
@@ -19,10 +19,10 @@ from llm_home_lab.api.lease_runtime import gateway_build
 from llm_home_lab.api.lifetime import RequestLifetimeMiddleware
 from llm_home_lab.api.middleware import LeasePathMiddleware, install_auth, install_request_log
 from llm_home_lab.api.node_listing import NodeListing
-from llm_home_lab.api.routers.chat import add_chat_routes
-from llm_home_lab.api.routers.leases import add_lease_routes
-from llm_home_lab.api.routers.nodes import add_node_listing_routes, add_node_routes
-from llm_home_lab.api.routers.observability import add_observability_routes
+from llm_home_lab.api.routers.chat import chat_router
+from llm_home_lab.api.routers.leases import lease_router
+from llm_home_lab.api.routers.nodes import node_router
+from llm_home_lab.api.routers.observability import observability_router
 from llm_home_lab.backends.base import ChatBackend
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.dispatch.chat_nodes import ChatNodes
@@ -113,7 +113,6 @@ def create_app(
     client_nodes = client_nodes or ClientNodeDirectory()
     router_model_catalog = router_model_catalog or RouterModelCatalog()
     external_loads = ExternalLoadBook()
-    node_chats = NodeChatBook(silence_clock or time.monotonic)
 
     health = RegistrationHealth(registry, health_monitor)
     client_sync = ClientNodeSync(
@@ -203,11 +202,10 @@ def create_app(
             router_model_catalog=router_model_catalog,
             model_placement=model_placement,
             model_discovery=model_discovery,
-            node_chats=node_chats,
+            node_chats=NodeChatBook(silence_clock or time.monotonic),
             silence_clock=silence_clock or time.monotonic,
             silence_sleep=silence_sleep or asyncio.sleep,
         ),
-        node_chats=node_chats,
         metrics_registry=metrics_registry,
         completion_log=completion_log,
         activity_log=activity_log,
@@ -296,38 +294,37 @@ def create_app(
     )
     install_error_handlers(app)
 
-    # Each context declares its routes on the app's own router. An included APIRouter would
-    # sit in app.routes as one nested route in this FastAPI, hiding each route's path from the
-    # route list and from the path template the request metrics are keyed by. The order below
-    # is the order the OpenAPI document lists the paths in.
-    add_node_routes(
-        app.router,
-        backend_types=backend_factories.keys(),
-        registration=registration,
+    context_routers = (
+        node_router(backend_types=backend_factories.keys(), registration=registration),
+        lease_router(
+            node_leases=node_leases,
+            lease_book=lease_book,
+            registry=registry,
+            client_nodes=client_nodes,
+            backend_pool=backend_pool,
+            lease_gateway_build=gateway_build(),
+            lease_now=_lease_now,
+        ),
+        observability_router(
+            listing=listing,
+            registry=registry,
+            scheduling_queue=scheduling_queue,
+            metrics_registry=metrics_registry,
+            alert_evaluator=alert_evaluator,
+            activity_log=activity_log,
+            health_poller=health_poller,
+            fleet_probe=fleet_probe,
+            health_now=_health_now,
+        ),
+        chat_router(dispatch_chat=dispatch_chat),
     )
-    add_lease_routes(
-        app.router,
-        node_leases=node_leases,
-        lease_book=lease_book,
-        registry=registry,
-        client_nodes=client_nodes,
-        backend_pool=backend_pool,
-        lease_gateway_build=gateway_build(),
-        lease_now=_lease_now,
-    )
-    add_node_listing_routes(app.router, listing=listing)
-    add_observability_routes(
-        app.router,
-        registry=registry,
-        scheduling_queue=scheduling_queue,
-        metrics_registry=metrics_registry,
-        alert_evaluator=alert_evaluator,
-        activity_log=activity_log,
-        health_poller=health_poller,
-        fleet_probe=fleet_probe,
-        health_now=_health_now,
-    )
-    add_chat_routes(app.router, dispatch_chat=dispatch_chat)
+    # include_router in this FastAPI keeps an included router as one nested entry in
+    # app.routes, which hides each route's path from the route list and from the path template
+    # the request metrics are keyed by. Each context's routes therefore join the app's own
+    # route list directly, in this order, which is also the order the OpenAPI document lists
+    # their paths in.
+    for context_router in context_routers:
+        app.router.routes.extend(context_router.routes)
 
     app.add_middleware(RequestLifetimeMiddleware)
     app.add_middleware(LeasePathMiddleware)

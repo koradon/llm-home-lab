@@ -7,8 +7,9 @@ client node lost before any output goes once more to another node (ADR 0029).
 """
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -52,10 +53,35 @@ from llm_home_lab.routing.models import NoAvailableBackendError, PolicyRule, Rou
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 PLAIN_MODEL = "gemma-4-e4b"
+# Every wait on the use case or a backend ends here, so a broken dispatch fails the test
+# instead of hanging the run.
+WAIT_LIMIT_S = 5.0
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+async def _bounded(awaitable: Awaitable[object]) -> object:
+    return await asyncio.wait_for(awaitable, WAIT_LIMIT_S)
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(WAIT_LIMIT_S):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+@contextlib.asynccontextmanager
+async def _in_background(
+    coroutine: Coroutine[object, object, object],
+) -> AsyncIterator[asyncio.Task[object]]:
+    task = asyncio.create_task(coroutine)
+    try:
+        yield task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class _HeldBackend:
@@ -95,7 +121,7 @@ class _Fleet:
         self.registry = HostRegistry(str(tmp_path / "registry.db"))
         self.lease_book = NodeLeaseBook()
         health_monitor = HealthMonitor()
-        scheduling_queue = SchedulingQueue()
+        self.scheduling_queue = SchedulingQueue()
         client_nodes = ClientNodeDirectory()
         catalog = RouterModelCatalog()
         external_loads = ExternalLoadBook()
@@ -118,7 +144,7 @@ class _Fleet:
             backend_pool=backend_pool,
             health_monitor=health_monitor,
             lease_book=self.lease_book,
-            scheduling_queue=scheduling_queue,
+            scheduling_queue=self.scheduling_queue,
             reader=reader,
             settings=PlacementSettings(
                 min_model_dwell_s=30.0,
@@ -141,7 +167,6 @@ class _Fleet:
             health_now=_now,
             inventory_ttl_s=2.0,
         )
-        node_chats = NodeChatBook(time.monotonic)
         self.registration = NodeRegistration(
             registry=self.registry,
             client_nodes=client_nodes,
@@ -163,7 +188,7 @@ class _Fleet:
                     rules=[PolicyRule(name="least-loaded", score_fn=lambda c, ctx: -c.latency_ms)]
                 )
             ),
-            scheduling_queue=scheduling_queue,
+            scheduling_queue=self.scheduling_queue,
             lease_book=self.lease_book,
             client_nodes=client_nodes,
             router_model_catalog=catalog,
@@ -179,11 +204,10 @@ class _Fleet:
                 router_model_catalog=catalog,
                 model_placement=placement,
                 model_discovery=discovery,
-                node_chats=node_chats,
+                node_chats=NodeChatBook(time.monotonic),
                 silence_clock=time.monotonic,
                 silence_sleep=asyncio.sleep,
             ),
-            node_chats=node_chats,
             metrics_registry=MetricsRegistry(),
             completion_log=CompletionLog(),
             activity_log=ActivityLog(),
@@ -245,7 +269,7 @@ async def test_a_chat_for_a_model_no_node_serves_is_refused_before_any_send(
     fleet, backends = _plain_fleet(tmp_path, "node-a", allowed_models=["other-model"])
 
     with pytest.raises(ModelNotAvailableError, match="no registered host serves model"):
-        await fleet.dispatch_chat(_call(PLAIN_MODEL))
+        await _bounded(fleet.dispatch_chat(_call(PLAIN_MODEL)))
 
     assert backends["node-a"].calls == 0
 
@@ -256,7 +280,7 @@ async def test_a_leased_chat_stays_on_its_leased_node(tmp_path: Path) -> None:
     for backend in backends.values():
         backend.released.set()
 
-    outcome = await fleet.dispatch_chat(_call(lease_token=token))
+    outcome = await _bounded(fleet.dispatch_chat(_call(lease_token=token)))
 
     assert isinstance(outcome, CompletedChat)
     assert outcome.node_id == "node-b"
@@ -269,7 +293,7 @@ async def test_an_open_chat_stays_off_a_leased_node(tmp_path: Path) -> None:
     for backend in backends.values():
         backend.released.set()
 
-    outcome = await fleet.dispatch_chat(_call())
+    outcome = await _bounded(fleet.dispatch_chat(_call()))
 
     assert isinstance(outcome, CompletedChat)
     assert outcome.node_id == "node-b"
@@ -278,13 +302,14 @@ async def test_an_open_chat_stays_off_a_leased_node(tmp_path: Path) -> None:
 
 async def test_a_chat_goes_to_the_node_with_a_free_slot(tmp_path: Path) -> None:
     fleet, backends = _plain_fleet(tmp_path, "node-a", "node-b")
-    first = asyncio.create_task(fleet.dispatch_chat(_call()))
-    await backends["node-a"].started.wait()
-    backends["node-b"].released.set()
+    async with _in_background(fleet.dispatch_chat(_call())) as first:
+        await _bounded(backends["node-a"].started.wait())
+        backends["node-b"].released.set()
 
-    second = await fleet.dispatch_chat(_call())
-    backends["node-a"].released.set()
-    first_outcome = await first
+        second = await _bounded(fleet.dispatch_chat(_call()))
+
+        backends["node-a"].released.set()
+        first_outcome = await _bounded(first)
 
     assert isinstance(first_outcome, CompletedChat) and isinstance(second, CompletedChat)
     assert (first_outcome.node_id, second.node_id) == ("node-a", "node-b")
@@ -295,16 +320,18 @@ async def test_a_chat_waits_in_the_queue_until_the_busy_node_frees_its_slot(
 ) -> None:
     fleet, backends = _plain_fleet(tmp_path, "node-a")
     backend = backends["node-a"]
-    first = asyncio.create_task(fleet.dispatch_chat(_call()))
-    await backend.started.wait()
+    queue = fleet.scheduling_queue
+    async with _in_background(fleet.dispatch_chat(_call())) as first:
+        await _bounded(backend.started.wait())
+        async with _in_background(fleet.dispatch_chat(_call())) as second:
+            await _until(lambda: queue.depth() == 1)
+            queued_while_busy = (queue.depth(), second.done())
 
-    second = asyncio.create_task(fleet.dispatch_chat(_call()))
-    await asyncio.sleep(0.1)
-    waited = not second.done()
-    backend.released.set()
-    outcomes = [await first, await second]
+            backend.released.set()
+            outcomes = [await _bounded(first), await _bounded(second)]
 
-    assert waited
+    assert queued_while_busy == (1, False)
+    assert queue.depth() == 0
     assert all(isinstance(outcome, CompletedChat) for outcome in outcomes)
     assert [getattr(outcome, "node_id", None) for outcome in outcomes] == ["node-a", "node-a"]
     assert backend.calls == 2
@@ -312,14 +339,16 @@ async def test_a_chat_waits_in_the_queue_until_the_busy_node_frees_its_slot(
 
 async def test_a_chat_is_refused_once_its_wait_for_a_node_runs_out(tmp_path: Path) -> None:
     fleet, backends = _plain_fleet(tmp_path, "node-a", wait_timeout_s=0.05)
-    first = asyncio.create_task(fleet.dispatch_chat(_call()))
-    await backends["node-a"].started.wait()
+    async with _in_background(fleet.dispatch_chat(_call())) as first:
+        await _bounded(backends["node-a"].started.wait())
 
-    with pytest.raises(NoAvailableBackendError, match="before the dispatch timeout"):
-        await fleet.dispatch_chat(_call())
+        with pytest.raises(NoAvailableBackendError, match="before the dispatch timeout"):
+            await _bounded(fleet.dispatch_chat(_call()))
 
-    backends["node-a"].released.set()
-    await first
+        backends["node-a"].released.set()
+        await _bounded(first)
+
+    assert fleet.scheduling_queue.depth() == 0
     assert backends["node-a"].calls == 1
 
 
@@ -344,7 +373,7 @@ async def test_a_chat_a_client_node_lost_before_any_output_goes_once_to_another_
     for url, node in nodes.items():
         await fleet.registration.announce(node.node_id, url, None)
 
-    outcome = await fleet.dispatch_chat(_call(MODEL))
+    outcome = await _bounded(fleet.dispatch_chat(_call(MODEL)))
 
     assert isinstance(outcome, CompletedChat)
     assert outcome.node_id == "node-b"

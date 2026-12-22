@@ -30,8 +30,7 @@ from llm_home_lab.registry.models import HostInfo
 from llm_home_lab.registry.registry import HostRegistry
 
 
-def add_lease_routes(
-    router: APIRouter,
+def lease_router(
     *,
     node_leases: NodeLeases,
     lease_book: NodeLeaseBook,
@@ -40,7 +39,9 @@ def add_lease_routes(
     backend_pool: BackendPool,
     lease_gateway_build: str,
     lease_now: Callable[[], datetime],
-) -> None:
+) -> APIRouter:
+    router = APIRouter()
+
     @router.post("/v1/node-leases", status_code=201)
     async def create_node_lease(payload: NodeLeaseCreateRequest) -> dict[str, object]:
         return await node_leases.create(
@@ -232,3 +233,5 @@ def add_lease_routes(
             return error_response(409, str(exc), "invalid_request_error", "model_not_resident")
         response.headers["Cache-Control"] = "no-store"
         return {"host_id": host.host_id, "model": payload.model, "input_tokens": count}
+
+    return router

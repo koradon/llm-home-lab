@@ -1,5 +1,5 @@
-"""The node routes: an operator registering, changing and removing a node, a client node
-announcing itself, the node list and the free capacity."""
+"""The node routes: an operator registering, changing and removing a node, and a client node
+announcing itself."""
 
 from collections.abc import Collection
 from typing import TYPE_CHECKING
@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 
 from llm_home_lab.api.errors import error_response
 from llm_home_lab.api.middleware import audit_logger
-from llm_home_lab.api.node_listing import NodeListing
 from llm_home_lab.api.schemas import (
     NodeAnnounceRequest,
     NodeRegistrationRequest,
@@ -19,22 +18,18 @@ from llm_home_lab.api.schemas import (
     to_model_limits,
 )
 from llm_home_lab.fleet.registration import AnnounceRefusedError, NodeRegistration
-from llm_home_lab.leases.models import LEASE_HEADER
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity
 
 if TYPE_CHECKING:
-    # add_node_routes builds the real body models per app, which mypy cannot follow; it checks the
+    # node_router builds the real body models per app, which mypy cannot follow; it checks the
     # endpoints against these base models, which differ only in accepting any backend_type.
     NodeRegistrationBody = NodeRegistrationRequest
     NodeUpdateBody = NodeUpdateRequest
 
 
-def add_node_routes(
-    router: APIRouter,
-    *,
-    backend_types: Collection[str],
-    registration: NodeRegistration,
-) -> None:
+def node_router(*, backend_types: Collection[str], registration: NodeRegistration) -> APIRouter:
+    router = APIRouter()
+
     if not TYPE_CHECKING:
         NodeRegistrationBody, NodeUpdateBody = node_request_models(backend_types)
 
@@ -106,13 +101,4 @@ def add_node_routes(
         await registration.deregister(host_id)
         return {"status": "deregistered"}
 
-
-def add_node_listing_routes(router: APIRouter, *, listing: NodeListing) -> None:
-    @router.get("/v1/nodes")
-    async def list_nodes() -> dict[str, list[dict[str, object]]]:
-        return {"nodes": listing.nodes()}
-
-    @router.get("/v1/capacity")
-    async def get_capacity(http_request: Request, model: str | None = None) -> dict[str, int]:
-        total = await listing.capacity(model, http_request.headers.get(LEASE_HEADER))
-        return {"total_max_concurrent_requests": total}
+    return router

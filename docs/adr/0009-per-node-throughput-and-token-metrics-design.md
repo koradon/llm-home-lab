@@ -44,7 +44,7 @@ plan review before this ADR was written:
 - A — Full request duration from arrival, including time spent in `SchedulingQueue` waiting for a
   free slot.
 - B — Backend-call duration only — wall time of `backend.complete(request)` (non-streaming) or the
-  full `_stream_chunks` iteration (streaming).
+  full `stream_chunks` iteration (streaming).
 
 **4. TUI placement**
 - A — New rows in the existing Queue & Tokens panel, alongside `tokens[host_id]`/

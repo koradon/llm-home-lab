@@ -47,6 +47,11 @@ class ChatNodes:
         self._silence_clock = silence_clock
         self._silence_sleep = silence_sleep
 
+    def note_sent(self, node_id: str) -> Callable[[], None]:
+        """Count a chat as sent to the node until the returned call takes it back; the node's
+        silence check expects its status to show every chat counted here."""
+        return self._node_chats.enter(node_id)
+
     def eligible_candidates(
         self,
         hosts: list[HostInfo],

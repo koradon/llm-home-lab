@@ -1,16 +1,18 @@
-"""The observability routes: alerts, recent activity, Prometheus metrics and the health
-checks."""
+"""The observability routes: the node list, the free capacity, alerts, recent activity,
+Prometheus metrics and the health checks."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from llm_home_lab.api.errors import error_response
 from llm_home_lab.api.middleware import METRICS_PATH
+from llm_home_lab.api.node_listing import NodeListing
 from llm_home_lab.health.fleet_probe import FleetProbe
 from llm_home_lab.health.poller import HealthPoller
+from llm_home_lab.leases.models import LEASE_HEADER
 from llm_home_lab.observability.activity_log import MAX_ACTIVITY_AGE_S, ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
@@ -18,9 +20,9 @@ from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 
-def add_observability_routes(
-    router: APIRouter,
+def observability_router(
     *,
+    listing: NodeListing,
     registry: HostRegistry,
     scheduling_queue: SchedulingQueue,
     metrics_registry: MetricsRegistry,
@@ -29,7 +31,18 @@ def add_observability_routes(
     health_poller: HealthPoller,
     fleet_probe: FleetProbe,
     health_now: Callable[[], datetime],
-) -> None:
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/v1/nodes")
+    async def list_nodes() -> dict[str, list[dict[str, object]]]:
+        return {"nodes": listing.nodes()}
+
+    @router.get("/v1/capacity")
+    async def get_capacity(http_request: Request, model: str | None = None) -> dict[str, int]:
+        total = await listing.capacity(model, http_request.headers.get(LEASE_HEADER))
+        return {"total_max_concurrent_requests": total}
+
     @router.get("/v1/alerts")
     async def list_alerts() -> dict[str, list[dict[str, object]]]:
         return {
@@ -104,3 +117,5 @@ def add_observability_routes(
                 "backends": reports,
             },
         )
+
+    return router
