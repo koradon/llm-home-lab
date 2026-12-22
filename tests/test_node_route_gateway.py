@@ -36,16 +36,14 @@ MODEL = "gemma-4-e4b"
 
 
 class CountingServer(FakeNodeClientServer):
-    """The fake node, plus a log of every request that reached it."""
+    """The fake node, plus a switch that fails its control-plane reads."""
 
     def __init__(self, **options: Any) -> None:
         super().__init__(**options)
-        self.requests: list[str] = []
         # Fails only the control-plane reads, so a chat already in flight is untouched.
         self.probes_fail = False
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request.url.path)
         if self.probes_fail and request.url.path.startswith("/v1/node/"):
             raise httpx.ConnectError("probes fail", request=request)
         return super()._handle(request)

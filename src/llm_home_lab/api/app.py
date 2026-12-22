@@ -1804,7 +1804,13 @@ def create_app(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         path = request.url.path
-        if path == "/v1/nodes/announce" and (auth_enabled or node_token is not None):
+        # Only POST: PATCH and DELETE on this path edit or remove a node whose id is "announce"
+        # and go through the API-key checks below like any other node.
+        if (
+            request.method == "POST"
+            and path == "/v1/nodes/announce"
+            and (auth_enabled or node_token is not None)
+        ):
             auth_header = request.headers.get("authorization", "")
             token = (
                 auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else None
@@ -1825,23 +1831,14 @@ def create_app(
                 )
                 request.state.audit_client_id = "node-client"
                 return await call_next(request)
-            identity = None
-            if key_store is not None and token is not None:
-                identity = key_store.authenticate(token, datetime.now(UTC))
-                if (
-                    identity is not None
-                    and key_store.authorize(identity, request.method, path) is Authorization.ALLOWED
-                ):
-                    audit_logger.info(
-                        "client_id=%s method=%s path=%s outcome=%s reason=%s",
-                        identity.client_id,
-                        request.method,
-                        path,
-                        "allowed",
-                        "ok",
-                    )
-                    request.state.audit_client_id = identity.client_id
-                    return await call_next(request)
+            # An API key is never an announce credential, whatever its role or prefixes. The key
+            # store loaded at startup is consulted only to name a recognized key's client in the
+            # audit line.
+            identity = (
+                key_store.authenticate(token, datetime.now(UTC))
+                if key_store is not None and token is not None
+                else None
+            )
             if token is None:
                 reason = "missing_token"
             elif identity is None:

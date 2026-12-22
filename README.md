@@ -438,7 +438,7 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_AUTH_ENABLED` | `true` | Set `false` to disable auth entirely (local testing only) |
 | `ORCHESTRATOR_METRICS_TOKEN` | unset | Bearer token that reads `GET /metrics` and nothing else, for a Prometheus scraper. With auth on, `/metrics` otherwise needs a client key scoped to `/metrics` |
 | `ORCHESTRATOR_HEALTH_POLL_INTERVAL_S` | `5` | Seconds between background health rounds. `GET /health/ready` answers from the latest round |
-| `LLM_HOME_LAB_NODE_TOKEN` | unset | Bearer token the gateway sends to client nodes and accepts on `/v1/nodes/announce`. With it set, the gateway refuses to start with auth disabled on a non-loopback `ORCHESTRATOR_HOST` |
+| `LLM_HOME_LAB_NODE_TOKEN` | unset | Bearer token the gateway sends to client nodes. While auth is on or this token is set, it is the only credential `POST /v1/nodes/announce` accepts, and a key from the keys file gets `403` there; with auth off and no token, announce is open. With it set, the gateway refuses to start with auth disabled on a non-loopback `ORCHESTRATOR_HOST` |
 | `ORCHESTRATOR_STICKY_SESSIONS_DB_PATH` | `./data/sticky_sessions.db` | SQLite database persisting sticky session-to-backend assignments across gateway restarts |
 | `ORCHESTRATOR_STICKY_SESSION_TTL_S` | `86400` | A sticky session binding not used for this long (seconds) is forgotten; each request that uses a binding rewrites it |
 | `ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES` | `10000` | Most sticky session bindings kept, in memory and in the database; the least recently used go first |

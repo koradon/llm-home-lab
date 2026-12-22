@@ -36,6 +36,7 @@ from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
 from llm_home_lab.scheduling.queue import SchedulingQueue
 from llm_home_lab.security.key_store import ApiKeyStore
 from llm_home_lab.security.models import ApiKey, ClientConfig
+from llm_home_lab.security.roles import ClientRole
 from llm_home_lab.tui.app import _DEFAULT_BASE_URLS, _KNOWN_BACKEND_TYPES
 
 NODE_TOKEN = "shared-node-secret"
@@ -130,6 +131,7 @@ class FakeNodeClientServer:
         self.release_calls: list[dict[str, Any]] = []
         self.vacate_calls: list[dict[str, Any]] = []
         self.chat_calls: list[dict[str, Any]] = []
+        self.requests: list[str] = []
         self.extra_models: list[dict[str, Any]] = []
 
     def transport(self) -> httpx.MockTransport:
@@ -145,6 +147,7 @@ class FakeNodeClientServer:
         return messages[0].get("content") != "Hello"
 
     async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request.url.path)
         if self._hold_this_chat(request):
             body = json.loads(request.content.decode())
             model = body.get("model")
@@ -450,6 +453,8 @@ def _make_gateway(
     auth_enabled: bool = False,
     node_token: str | None = NODE_TOKEN,
     api_key: str = "gw-admin-key",
+    api_key_role: ClientRole | None = None,
+    api_key_prefixes: tuple[str, ...] = ("/v1/",),
     health_monitor: HealthMonitor | None = None,
     client_backend_factory: Callable[[HostCapabilities], NodeClientBackend] | None = None,
     lmstudio_transport: httpx.AsyncBaseTransport | None = None,
@@ -466,7 +471,8 @@ def _make_gateway(
                 ClientConfig(
                     client_id="admin",
                     keys=[ApiKey(key=api_key, expires_at=None)],
-                    allowed_path_prefixes=["/v1/"],
+                    allowed_path_prefixes=list(api_key_prefixes),
+                    role=api_key_role,
                 )
             ]
         )
@@ -581,6 +587,93 @@ def test_announce_requires_valid_bearer_and_validates_contract_v1(tmp_path: Path
     assert bad_url.status_code == 400
     assert accepted.status_code == 202
     assert accepted.json()["node_id"] == "mini-1"
+
+
+# Only the node token is an announce credential; a key from the keys file is not, whatever
+# its role or prefixes (docs/specs/20261209-client-discovery-announce-and-async-lease-switch.md).
+@pytest.mark.parametrize(
+    ("api_key_role", "api_key_prefixes", "node_token"),
+    [
+        pytest.param(ClientRole.OPERATOR, ("/",), NODE_TOKEN, id="operator-key"),
+        pytest.param(None, ("/v1/",), NODE_TOKEN, id="no-role-key"),
+        pytest.param(ClientRole.CHAT, ("/v1/",), NODE_TOKEN, id="chat-key"),
+        pytest.param(ClientRole.OPERATOR, ("/",), None, id="operator-key-without-node-token"),
+    ],
+)
+def test_an_api_key_from_the_keys_file_is_refused_on_announce_and_registers_nothing(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    api_key_role: ClientRole | None,
+    api_key_prefixes: tuple[str, ...],
+    node_token: str | None,
+) -> None:
+    server = FakeNodeClientServer(node_id="mini-1")
+    client, registry = _make_gateway(
+        tmp_path,
+        {"http://mini-1.example:8081": server},
+        auth_enabled=True,
+        node_token=node_token,
+        api_key="gw-operator-key",
+        api_key_role=api_key_role,
+        api_key_prefixes=api_key_prefixes,
+    )
+    body = {
+        "contract_version": "1",
+        "node_id": "mini-1",
+        "base_url": "http://mini-1.example:8081",
+        "catalog_revision": "rev-0001",
+        "reason": "startup",
+    }
+
+    with caplog.at_level(logging.INFO, logger="llm_home_lab.audit"):
+        response = client.post(
+            "/v1/nodes/announce", json=body, headers={"Authorization": "Bearer gw-operator-key"}
+        )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "invalid_bearer"
+    assert registry.hosts() == []
+    assert server.requests == []
+    assert [
+        record.getMessage() for record in caplog.records if record.name == "llm_home_lab.audit"
+    ] == [
+        "client_id=admin method=POST path=/v1/nodes/announce outcome=blocked "
+        "reason=path_not_allowed"
+    ]
+
+
+def test_an_operator_key_edits_and_removes_a_node_whose_id_is_announce(tmp_path: Path) -> None:
+    client, registry = _make_gateway(
+        tmp_path,
+        {},
+        auth_enabled=True,
+        api_key="gw-operator-key",
+        api_key_role=ClientRole.OPERATOR,
+        api_key_prefixes=("/",),
+    )
+    operator = {"Authorization": "Bearer gw-operator-key"}
+    registered = client.post(
+        "/v1/nodes/register",
+        json={
+            "host_id": "announce",
+            "backend_type": "llamaserver",
+            "context_window": 32768,
+            "base_url": _STATIC_NODE_URL,
+            "max_concurrent_requests": 4,
+        },
+        headers=operator,
+    )
+    assert registered.status_code == 200
+
+    updated = client.patch(
+        "/v1/nodes/announce", json={"max_concurrent_requests": 2}, headers=operator
+    )
+    capacity_after_update = registry.get("announce").capacity.max_concurrent_requests
+    removed = client.delete("/v1/nodes/announce", headers=operator)
+
+    assert (updated.status_code, capacity_after_update) == (200, 2)
+    assert removed.status_code == 200
+    assert registry.hosts() == []
 
 
 _STATIC_NODE_URL = "http://mini-1.example:8080"

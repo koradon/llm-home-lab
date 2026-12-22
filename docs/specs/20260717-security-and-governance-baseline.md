@@ -57,7 +57,8 @@ Related), not by a different auth scheme.
   (`security/roles.py`): `POST /v1/chat/completions`, `GET /v1/capacity`, `GET /v1/nodes`,
   `GET /v1/alerts`, `GET /v1/activity`, `POST /v1/node-leases`,
   `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`, `GET /v1/lease/runtime` and
-  `POST /v1/lease/input-tokens`. The `operator` role allows every route.
+  `POST /v1/lease/input-tokens`. The `operator` role allows every route. `POST /v1/nodes/announce`
+  is outside API-key authorization (see the node announce behavior below).
 - `ApiKeyStore.authenticate(bearer_token, at) -> ClientIdentity | None` — resolves a presented
   token to the `ClientIdentity` (`client_id`, `allowed_path_prefixes`, `role`) owning it, or `None` if no
   non-expired key matches. `at` is caller-supplied (no internal wall-clock read), matching
@@ -93,6 +94,7 @@ Related), not by a different auth scheme.
   client key whose prefixes cover `/metrics` and whose role allows it (`operator`, or no role;
   it is not a `chat` route), or the separate scrape token below
   ([ADR 0032](../adr/0032-guard-metrics-and-serve-readiness-from-the-poller.md)).
+  `POST /v1/nodes/announce` is outside these rules: it takes the node token, never a key.
 - `create_app` takes an optional `metrics_token: str | None` (`ORCHESTRATOR_METRICS_TOKEN` in
   `main.py`). When set and auth is on, `Authorization: Bearer <metrics_token>` admits
   `GET /metrics` and nothing else, compared in constant time, audited as
@@ -132,6 +134,16 @@ A leased base URL is checked after its `/lease/{token}` prefix is removed.
 exactly as it did before this issue; the only observable difference is one additional audit log
 line with `reason="ok"`.
 
+**Node announce takes the node token, never a key**: while auth is on or `LLM_HOME_LAB_NODE_TOKEN`
+is set, `POST /v1/nodes/announce` accepts only that token. Any other bearer, a recognized key of
+any role or prefixes included, and a request with none are `403` `invalid_bearer`. With auth on
+and no node token, every announce is that `403`. A recognized key is audited with its
+`client_id` and `reason=path_not_allowed`; otherwise `client_id="unknown"` with
+`missing_token` or `invalid_token`. With auth off and no node token, announce is open like every
+other route. `PATCH` and `DELETE` on the same path edit or remove a node whose id is `announce`
+and follow the key rules above
+([client discovery spec](20261209-client-discovery-announce-and-async-lease-switch.md)).
+
 **Health probes are never authenticated**: `/health/live` and `/health/ready` remain reachable
 without a token and are not audited by this mechanism (they still emit their existing
 `access_logger` line from the request-logging middleware).
@@ -148,7 +160,8 @@ code, not an untrusted network client.
 **Auth disabled means every request is admitted unchecked, with no audit trail for it**: when
 `auth_enabled=False`, the middleware short-circuits before touching `key_store` or the audit
 logger — this is a deliberate, all-or-nothing escape hatch for local testing, not a per-path
-exemption mechanism.
+exemption mechanism. The one exception is `POST /v1/nodes/announce` while
+`LLM_HOME_LAB_NODE_TOKEN` is set: it still needs the node token and is audited.
 
 **With auth disabled, a node token keeps the gateway on loopback**: with auth disabled, the
 gateway starts on a loopback address whatever `LLM_HOME_LAB_NODE_TOKEN` holds, and on any other
