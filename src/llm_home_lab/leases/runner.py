@@ -12,7 +12,10 @@ from typing import Protocol
 
 import httpx
 
+from llm_home_lab.client_api_key import ClientKeyError, client_api_key
 from llm_home_lab.leases.models import LEASE_HEADER_NAME
+
+CLIENT_ID = "llm-home-lab-run"
 
 # The wrapped command's exit code is returned unchanged when it runs to completion.
 # These three are used only for the wrapper itself.
@@ -491,8 +494,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--api-key",
-        default=os.environ.get("ORCHESTRATOR_API_KEY"),
-        help="orchestrator API key (default: ORCHESTRATOR_API_KEY)",
+        default=None,
+        help=(
+            "orchestrator API key (default: ORCHESTRATOR_API_KEY, else "
+            f"~/.config/llm-home-lab/{CLIENT_ID}.key); the wrapped command sends its own"
+        ),
     )
     parser.add_argument(
         "--holder",
@@ -577,7 +583,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
-    api = OrchestratorLeaseApi(args.base_url, args.api_key)
+    api_key = args.api_key
+    if not api_key:
+        try:
+            api_key = client_api_key(CLIENT_ID, os.environ)
+        except ClientKeyError as error:
+            parser.error(str(error))
+    api = OrchestratorLeaseApi(args.base_url, api_key)
     try:
         return run_leased(
             command,

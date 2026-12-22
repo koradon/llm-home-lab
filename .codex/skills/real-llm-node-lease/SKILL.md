@@ -21,7 +21,7 @@ uv run --project "$LLM_HOME_LAB_REPO" -- llm-home-lab-run --node "$NODE" -- <com
 The wrapper finds the orchestrator in the environment it inherits:
 
 - `ORCHESTRATOR_BASE_URL` is the origin (`http://localhost:8080`) or that same URL already ending in `/v1`. Pass `--base-url` only when this variable is unset or points at the wrong orchestrator.
-- `ORCHESTRATOR_API_KEY` is the API key. Pass `--api-key` only when it is not already set. The command keeps sending that key the way it already does.
+- `ORCHESTRATOR_API_KEY` is the API key when it is set. Without it, the wrapper reads its own key from `~/.config/llm-home-lab/llm-home-lab-run.key`, and `llm-ask` from `~/.config/llm-home-lab/llm-ask.key`. Never pass `--api-key`: it puts the key in the process list. The command keeps sending its own key the way it already does.
 
 After the reservation, the command's `ORCHESTRATOR_BASE_URL` and `OPENAI_BASE_URL` are the same leased base. Both end in `/v1` and contain `/lease/<token>`. Use that value as the client base. A client that posts `{ORCHESTRATOR_BASE_URL}/chat/completions` and reads `{ORCHESTRATOR_BASE_URL}/capacity` is served by the reserved node. Do not append another `/v1`. Do not send `X-LLM-Node-Lease` unless the client already does. A client that sends that header to the normal origin still reaches the reserved node.
 

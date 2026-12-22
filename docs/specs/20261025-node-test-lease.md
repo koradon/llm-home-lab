@@ -224,7 +224,8 @@ uv run llm-home-lab-run --node gpu-box -- uv run pytest tests/test_live_model.py
 uv run llm-home-lab-run --model google/gemma-4-e4b -- python check.py
 ```
 
-Flags: `--base-url` / `ORCHESTRATOR_BASE_URL`, `--api-key` / `ORCHESTRATOR_API_KEY`,
+Flags: `--base-url` / `ORCHESTRATOR_BASE_URL`, `--api-key` / `ORCHESTRATOR_API_KEY` /
+`~/.config/llm-home-lab/llm-home-lab-run.key`,
 `--holder` / `LLM_HOME_LAB_HOLDER` (default `pid-<pid>`), `--node`, `--model`,
 `--ceiling-seconds`, `--heartbeat-seconds` (default 60), `--wait SECONDS` (default 0) and
 `--allow-empty-routing` (needs `--node`; for node updates, never for agents), `--vacate`
@@ -240,6 +241,11 @@ changes. The command follows `--`.
 On reserve, stderr prints
 `llm-home-lab-run: reserved <host> holder=<holder> until <expires_at> ceiling <hard_expires_at>`.
 On release, stderr prints `llm-home-lab-run: released <host>`. Stdout is the command's own.
+
+The wrapper sends its key only on its own lease requests and adds no key to the child
+environment. A child without `ORCHESTRATOR_API_KEY` finds its own key, such as `llm-ask` in
+`~/.config/llm-home-lab/llm-ask.key`
+([where a client finds its key](../security-baseline.md#where-a-client-finds-its-key)).
 
 The child environment is the parent environment plus:
 
@@ -264,8 +270,8 @@ uv run --project "$LLM_HOME_LAB_REPO" -- llm-home-lab-run --node "$NODE" -- <com
 ```
 
 `LLM_HOME_LAB_REPO` is the llm-home-lab checkout. The wrapper reads `ORCHESTRATOR_BASE_URL`
-and `ORCHESTRATOR_API_KEY` from the environment it inherits. Do not install it with `uv tool`
-or `pipx`.
+and `ORCHESTRATOR_API_KEY` from the environment it inherits, and without that key its own key
+file. Do not install it with `uv tool` or `pipx`.
 
 Exit codes:
 
@@ -318,6 +324,7 @@ See `docs/specs/features/20261025-node-test-lease.feature`.
 
 - ADR: [0013-node-test-lease](../adr/0013-node-test-lease.md)
 - ADR: [0030-lend-a-client-node-with-its-engine-stopped](../adr/0030-lend-a-client-node-with-its-engine-stopped.md)
+- ADR: [0036-gateway-clients-read-their-own-key-file](../adr/0036-gateway-clients-read-their-own-key-file.md)
 - Spec: [TUI operator dashboard](20260719-tui-operator-dashboard.md)
 - Issue: https://github.com/koradon/llm-home-lab/issues/82
 - Lease runtime attestation: [Issue 100](https://github.com/koradon/llm-home-lab/issues/100)

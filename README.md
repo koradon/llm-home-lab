@@ -576,7 +576,9 @@ uv run llm-home-lab-run --node gpu-box --ceiling-seconds 7200 -- uv run pytest t
 
 From another repository's worktree, run the wrapper out of a llm-home-lab checkout. Do not
 install it with `uv tool` or `pipx`. `ORCHESTRATOR_BASE_URL` (origin, or a base that already
-ends in `/v1`) and `ORCHESTRATOR_API_KEY` are read from the environment:
+ends in `/v1`) is read from the environment, and the key from `ORCHESTRATOR_API_KEY` or else
+`~/.config/llm-home-lab/llm-home-lab-run.key`
+([where a client finds its key](docs/security-baseline.md#where-a-client-finds-its-key)):
 
 ```bash
 uv run --project "$LLM_HOME_LAB_REPO" -- llm-home-lab-run --node "$NODE" -- pytest
@@ -600,7 +602,8 @@ force-release, are in
 An API key used both to reserve and to call `/v1/chat/completions` needs a path prefix that
 covers `/v1/node-leases` and `/v1/chat/completions` (a prefix of `/v1/` does). Give such a key
 `"role": "chat"` so it cannot register or remove nodes or force-release a lease
-([roles](docs/security-baseline.md#roles)).
+([roles](docs/security-baseline.md#roles)). With key files and no `ORCHESTRATOR_API_KEY`, the
+wrapper sends its own key and the command it runs sends its own, such as `llm-ask`'s.
 
 ### Borrowing a whole node for a measurement
 
@@ -625,8 +628,10 @@ whose program is older refuses with a hint to update it
 
 `llm-ask` sends one plain-text prompt and prints only the answer, with thinking off by default so
 a call costs roughly 800-2000 tokens instead of risking a runaway reasoning loop. It always
-uses `gemma-4-26B-A4B-it` and reads `ORCHESTRATOR_BASE_URL` (default `http://127.0.0.1:8080/v1`)
-and `ORCHESTRATOR_API_KEY`. A bare gateway origin uses the `/v1` API prefix.
+uses `gemma-4-26B-A4B-it` and reads `ORCHESTRATOR_BASE_URL` (default `http://127.0.0.1:8080/v1`).
+Its key comes from `ORCHESTRATOR_API_KEY`, else from `~/.config/llm-home-lab/llm-ask.key`
+([where a client finds its key](docs/security-baseline.md#where-a-client-finds-its-key)).
+A bare gateway origin uses the `/v1` API prefix.
 Requests go directly to the gateway and ignore proxy environment variables.
 Run it from a checkout with `uv run llm-ask`.
 
@@ -656,8 +661,10 @@ The command accepts plain text and prints the answer text.
 Read-only stdio MCP server for fleet supervisors. It wraps `GET /v1/nodes`, `/v1/capacity`,
 `/v1/alerts`, and `/v1/activity` — no lease, load, or control tools. Install the package from a
 checkout (`uv sync`), then register the server in your MCP harness (Firstmate registers it after
-merge). Uses `ORCHESTRATOR_BASE_URL` (gateway origin, default `http://127.0.0.1:8080`) and
-`ORCHESTRATOR_API_KEY`.
+merge). Uses `ORCHESTRATOR_BASE_URL` (gateway origin, default `http://127.0.0.1:8080`). Its key
+comes from `ORCHESTRATOR_API_KEY`, else from `~/.config/llm-home-lab/llm-home-lab-mcp.key`
+([where a client finds its key](docs/security-baseline.md#where-a-client-finds-its-key)), so the
+harness configuration needs no key.
 
 ```bash
 uv run llm-home-lab-mcp   # stdio — for harnesses that launch the command themselves
@@ -676,8 +683,7 @@ Cursor (user `mcp.json`):
   "command": "uv",
   "args": ["run", "--project", "/path/to/llm-home-lab", "llm-home-lab-mcp"],
   "env": {
-    "ORCHESTRATOR_BASE_URL": "http://127.0.0.1:8080",
-    "ORCHESTRATOR_API_KEY": "your-key"
+    "ORCHESTRATOR_BASE_URL": "http://127.0.0.1:8080"
   }
 }
 ```

@@ -19,3 +19,9 @@ Feature: Fleet view API and MCP
     Given an online host with effective capacity 4 for model "gemma"
     When the MCP capacity tool is called with model "gemma"
     Then it returns total_max_concurrent_requests 4
+
+  Scenario: The MCP server sends the key from its own key file
+    Given ORCHESTRATOR_API_KEY is not set
+    And ~/.config/llm-home-lab/llm-home-lab-mcp.key holds a key
+    When the MCP server reads GET /v1/nodes
+    Then the request carries that key

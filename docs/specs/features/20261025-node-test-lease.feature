@@ -196,3 +196,10 @@ Feature: Node test lease
     When node-b forgets the holder and starts its default model
     Then the next heartbeat answers lease_ended
     And the wrapper stops the command and exits 4
+
+  Scenario: The wrapper and the command it runs each send their own key
+    Given ORCHESTRATOR_API_KEY is not set
+    And key files exist for llm-home-lab-run and llm-ask
+    When llm-home-lab-run runs llm-ask on a reserved node
+    Then the reservation and the release carry the llm-home-lab-run key
+    And the chat on the leased base carries the llm-ask key

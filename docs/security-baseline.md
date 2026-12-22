@@ -129,6 +129,38 @@ one key can be rotated without touching the others. `llm-home-lab-client` nodes 
 themselves with the shared node token (`LLM_HOME_LAB_NODE_TOKEN`); the gateway refuses a key from
 the keys file there.
 
+## Where a client finds its key
+
+`llm-ask`, `llm-home-lab-run` and the fleet view MCP server (`llm-home-lab-mcp`) each look for
+their key in this order:
+
+1. `ORCHESTRATOR_API_KEY`, when it is set and not empty (for `llm-home-lab-run`, `--api-key`
+   comes before it);
+2. their own key file, `~/.config/llm-home-lab/<client>.key`, where `<client>` is `llm-ask`,
+   `llm-home-lab-run` or `llm-home-lab-mcp`;
+3. no key, which a gateway with auth off accepts.
+
+A key file holds one key; surrounding whitespace and the trailing newline are ignored. A key file
+that exists but cannot be read stops the client with an error that names the file and never shows
+its content. Name the client entry in the keys file after the same client, so the audit log and
+the file agree.
+
+The file needs nothing in the environment, so the tools find their keys in agent sessions and
+when an MCP host starts the server, and no key appears on a command line or in an MCP
+configuration. Each tool sends only its own key: inside `llm-home-lab-run -- llm-ask`, the lease
+requests carry the `llm-home-lab-run` key and the chat carries the `llm-ask` key.
+`ORCHESTRATOR_API_KEY` overrides the files for every tool started from that environment,
+including the command the wrapper runs.
+
+To give a tool its key, generate one as [Adding a client](#adding-a-client) shows, put its
+`key_sha256` in a `chat` entry with `["/v1/"]`, and write the key to its file with no other
+reader:
+
+```
+umask 077 && mkdir -p ~/.config/llm-home-lab
+read -rs KEY && printf '%s\n' "$KEY" > ~/.config/llm-home-lab/llm-ask.key && unset KEY
+```
+
 ## Node announce
 
 `POST /v1/nodes/announce` takes the node token (`LLM_HOME_LAB_NODE_TOKEN`), never a key from the
@@ -181,8 +213,9 @@ nodes that announce themselves, must reach the gateway, and keep auth enabled th
 ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
 ```
 
-Each client then sends its own key from the keys file: `just tui` and `llm-home-lab-run` read
-`ORCHESTRATOR_API_KEY`, and OpenCode reads it as the
+Each client then sends its own key from the keys file: `just tui` reads `ORCHESTRATOR_API_KEY`,
+`llm-ask`, `llm-home-lab-run` and the fleet view MCP server read it or their own key file (see
+[Where a client finds its key](#where-a-client-finds-its-key)), and OpenCode reads it as the
 [OpenCode runbook](runbooks/opencode-qwen4-splash.md#one-time-setup) describes. `curl` can read
 the header from standard input, which keeps the key out of the process list:
 
