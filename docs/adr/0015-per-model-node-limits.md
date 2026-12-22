@@ -64,4 +64,4 @@ The TUI preserves it when editing limits for the same model name.
 - Issue: https://github.com/koradon/llm-home-lab/issues/86
 - ADR: [0008-dedicated-capacity-summary-endpoint](0008-dedicated-capacity-summary-endpoint.md)
 - ADR: [0012-forward-generation-parameters-to-backends](0012-forward-generation-parameters-to-backends.md)
-- Modules: `src/llm_home_lab/registry/models.py`, `src/llm_home_lab/api/app.py`, `src/llm_home_lab/scheduling/queue.py`, `src/llm_home_lab/tui/app.py`
+- Modules: `src/llm_home_lab/registry/models.py`, `src/llm_home_lab/api/schemas.py`, `src/llm_home_lab/dispatch/chat_nodes.py`, `src/llm_home_lab/scheduling/queue.py`, `src/llm_home_lab/tui/app.py`

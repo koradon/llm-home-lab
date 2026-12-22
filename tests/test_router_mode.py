@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
 
-from llm_home_lab.api.app import _stream_chunks, create_app
+from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.base import (
     BackendChunk,
     BackendConnectionError,
@@ -25,6 +25,7 @@ from llm_home_lab.backends.base import (
 )
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.chat.models import ChatCompletionRequest
+from llm_home_lab.dispatch.stream import stream_chunks as _stream_chunks
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import LeaseSettings, ReservableHost

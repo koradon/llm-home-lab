@@ -68,4 +68,4 @@ Key contracts:
 - ADR: [0017-proactive-half-open-model-health-recovery](0017-proactive-half-open-model-health-recovery.md) — proactive half-open probing so idle unhealthy router models recover without client traffic
 - Spec: [llamaserver-backend-adapter](../specs/20260804-llamaserver-backend-adapter.md)
 - Spec: [tui-operator-dashboard](../specs/20260719-tui-operator-dashboard.md)
-- Modules: `src/llm_home_lab/registry/models.py`, `src/llm_home_lab/registry/llamaserver_load.py`, `src/llm_home_lab/registry/multi_backend_load_probe.py`, `src/llm_home_lab/backends/llamaserver.py`, `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/api/app.py`, `src/llm_home_lab/tui/app.py`
+- Modules: `src/llm_home_lab/registry/models.py`, `src/llm_home_lab/registry/llamaserver_load.py`, `src/llm_home_lab/registry/multi_backend_load_probe.py`, `src/llm_home_lab/backends/llamaserver.py`, `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/health/fleet_probe.py`, `src/llm_home_lab/placement/model_discovery.py`, `src/llm_home_lab/dispatch/dispatch_chat.py`, `src/llm_home_lab/tui/app.py`

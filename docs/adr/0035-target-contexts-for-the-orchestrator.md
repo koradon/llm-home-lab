@@ -69,9 +69,21 @@ interpreter and failing if any of them loads the HTTP layer.
 - Bad, because each step moves code out of a file other work also changes, so steps have to
   stay small and be rebased often.
 
+## Update (2026-12-22)
+
+`create_app()` is now a composition root of about 330 lines. It builds each context's objects
+and one `APIRouter` per context from `api/routers/` (nodes, leases, observability and chat). A
+chat's admission, node choice, queue wait, send and second send live in the `DispatchChat` use
+case in `llm_home_lab.dispatch`, which `tests/test_dispatch_chat.py` drives with no HTTP app.
+`create_app()` copies each context router's routes into the app's own route list, in order,
+instead of calling `include_router`: the FastAPI version in use keeps an included router as one
+nested entry in `app.routes`, which hides each route's path from the route list and the request
+metrics.
+
 ## Related
 
 - Glossary: [`CONTEXT.md`](../../CONTEXT.md)
 - Issue: https://github.com/koradon/llm-home-lab/issues/182
-- Module: `src/llm_home_lab/chat/models.py`
-- Test: `tests/test_layer_boundaries.py`
+- Module: `src/llm_home_lab/chat/models.py`, `src/llm_home_lab/dispatch/dispatch_chat.py`,
+  `src/llm_home_lab/api/routers/`
+- Test: `tests/test_layer_boundaries.py`, `tests/test_dispatch_chat.py`

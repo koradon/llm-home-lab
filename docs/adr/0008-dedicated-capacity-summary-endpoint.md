@@ -12,9 +12,9 @@ repo) currently requires an operator to manually compute and set
 to be registered with this orchestrator at the time. That number drifts out of date the moment a
 host is added, removed, or goes offline, and nothing keeps it in sync automatically.
 
-`GET /v1/nodes` (`src/llm_home_lab/api/app.py`) already returns each host's
+`GET /v1/nodes` (`src/llm_home_lab/api/node_listing.py`) already returns each host's
 `max_concurrent_requests` and a `status` field (`"online"` / `"offline"` / `"unknown"`) computed
-by `_node_status(host_id, at)`, which reads `HealthMonitor.is_healthy(...)` as fed by the
+by `node_status(registry, health_monitor, host_id, at)`, which reads `HealthMonitor.is_healthy(...)` as fed by the
 background health poller ([ADR-0006](0006-background-health-poller.md)). Host registration is
 permanent ([ADR-0004](0004-persist-node-registry-no-auto-deregistration.md)) — a host never
 disappears from the registry on its own, only `status` reflects live reachability. So the
@@ -35,13 +35,13 @@ or computed once by this orchestrator and exposed directly.
 - **B — Add a dedicated `GET /v1/capacity` endpoint** that returns
   `{"total_max_concurrent_requests": <int>}`, computed server-side as the sum of
   `host.capacity.max_concurrent_requests` over every host for which
-  `_node_status(host.host_id, at) == "online"` — reusing that exact existing helper function, not
+  `node_status(..., host.host_id, at) == "online"` — reusing that exact existing helper function, not
   a re-derivation of it.
 
 ## Decision Outcome
 
 Chosen option: **B**. This orchestrator adds `GET /v1/capacity`, which internally calls the same
-`_node_status(...)` helper `/v1/nodes` already uses to decide what counts as online, so the
+`node_status(...)` helper `/v1/nodes` already uses to decide what counts as online, so the
 definition of "online" for capacity purposes can never drift from the definition used everywhere
 else in this API.
 
@@ -55,7 +55,7 @@ keeps "what counts as online capacity" in exactly one place: this orchestrator.
 ### Consequences
 
 - Good, because there is exactly one authoritative definition of "online capacity"; any future
-  change to `_node_status` or to what counts toward capacity automatically applies to every
+  change to `node_status` or to what counts toward capacity automatically applies to every
   consumer without a coordinated multi-repo change.
 - Good, because consumers (the curation worker today) get a minimal, purpose-built response
   shape (`{"total_max_concurrent_requests": int}`) instead of having to parse the full `/v1/nodes`
@@ -76,10 +76,12 @@ keeps "what counts as online capacity" in exactly one place: this orchestrator.
 - ADR: [0004-persist-node-registry-no-auto-deregistration](0004-persist-node-registry-no-auto-deregistration.md)
   — registration permanence, why `status` (not registry membership) is the "online" signal
 - ADR: [0006-background-health-poller](0006-background-health-poller.md) — how `HealthMonitor` is
-  kept fresh independent of any client, which `_node_status` reads from
+  kept fresh independent of any client, which `node_status` reads from
 - ADR: [0013-node-test-lease](0013-node-test-lease.md) — node leasing; a model-filtered
   `GET /v1/capacity?model=` excludes a leased host except for the lease the caller itself presents
-- Module: `src/llm_home_lab/api/app.py` (`_node_status`, `GET /v1/nodes`)
+- Module: `src/llm_home_lab/fleet/node_status.py` (`node_status`),
+  `src/llm_home_lab/api/node_listing.py` (`NodeListing`, the `GET /v1/nodes` and
+  `GET /v1/capacity` answers), `src/llm_home_lab/api/routers/observability.py` (the routes)
 - Consumer: `facts-service` repo's Procrastinate curation worker (cross-repo, not in this
   repository) — see its issue at
   `tripper/facts-service/.plan/issues/20260810-curation-worker-autoscale-concurrency.md`

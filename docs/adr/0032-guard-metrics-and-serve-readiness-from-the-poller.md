@@ -73,6 +73,7 @@ on-demand round is the only source.
 - Spec: [security and governance baseline](../specs/20260717-security-and-governance-baseline.md)
 - Spec: [health and telemetry baseline](../specs/20260711-health-and-telemetry-baseline.md)
 - Spec: [monitoring, SLOs and alerting](../specs/20260719-monitoring-slos-and-alerting.md)
-- Module: `src/llm_home_lab/api/app.py` (`enforce_auth`, `/health/ready`)
+- Module: `src/llm_home_lab/api/middleware.py` (`enforce_auth`)
+- Module: `src/llm_home_lab/api/routers/observability.py` (`/health/ready`)
 - Module: `src/llm_home_lab/health/poller.py` (`HealthPoller`)
 - Guide: [security baseline](../security-baseline.md)

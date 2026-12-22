@@ -50,8 +50,9 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   rules themselves — disabling it makes every request go through normal scoring regardless of
   `session_id`.
 - `create_app` (`src/llm_home_lab/api/app.py`) accepts a `RoutingEngine` and a collection of
-  candidate backends in place of today's single `backend: ChatBackend` parameter, and calls
-  `select_backend` per request instead of always using the one wired-in backend.
+  candidate backends in place of today's single `backend: ChatBackend` parameter, and the
+  `DispatchChat` use case (`src/llm_home_lab/dispatch/dispatch_chat.py`) calls `select_backend`
+  per request instead of always using the one wired-in backend.
 - `ChatCompletionRequest` (`src/llm_home_lab/api/models.py`) gains two optional fields,
   `session_id: str | None` and `task_type: str | None`, so callers can supply routing hints
   without breaking OpenAI wire compatibility (both default to `None` and are ignored by clients
@@ -192,7 +193,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-policy-r
 - Where per-backend latency estimates come from at this stage: #8 introduces a proper
   health-score model with probe history; until then this engine needs some minimal injected
   latency input (e.g., a rolling average the caller supplies) rather than owning probing itself.
-  Resolved for now: `api/app.py` injects each host's current `in_flight / max_concurrent_requests`
+  Resolved for now: `dispatch/chat_nodes.py` injects each host's current `in_flight / max_concurrent_requests`
   ratio as the `latency_ms` input, so the `prefer-lower-latency` default policy behaves as
   least-connections load balancing instead of always tie-breaking to the alphabetically-first
   backend_id. A real probed latency estimate can replace this later without changing the engine.

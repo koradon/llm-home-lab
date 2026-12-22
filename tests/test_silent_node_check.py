@@ -26,13 +26,13 @@ from fastapi.testclient import TestClient
 from test_client_discovery import NODE_TOKEN, FakeNodeClientServer
 
 from llm_home_lab.api.app import create_app
-from llm_home_lab.api.silence_check import NodeChatBook, SilenceCheck, watch_for_lost_chat
 from llm_home_lab.backends.base import BackendDeliveryUncertainError
 from llm_home_lab.backends.client import (
     ClientStatusSnapshot,
     NodeAuthenticationError,
     NodeClientBackend,
 )
+from llm_home_lab.dispatch.silence_check import NodeChatBook, SilenceCheck, watch_for_lost_chat
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry

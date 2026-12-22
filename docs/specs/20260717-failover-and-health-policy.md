@@ -52,7 +52,7 @@ list.
   sole authority on `is_healthy`.
 - **Failover events**: every healthy→unhealthy or unhealthy→healthy transition is logged via a
   dedicated `llm_home_lab.health` logger (mirroring the `llm_home_lab.access` logger in
-  `src/llm_home_lab/api/app.py`) and appended to a queryable `HealthMonitor.events` list
+  `src/llm_home_lab/api/middleware.py`) and appended to a queryable `HealthMonitor.events` list
   (`FailoverEvent`: `backend_id`, `from_healthy`, `to_healthy`, `at`), so failover activity is
   visible without grepping probe history. The list keeps the newest `max_events` (default
   1,000) transitions; older ones are dropped first.
@@ -136,8 +136,8 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-failover
   the FastAPI lifespan) probes every registered host on a fixed interval, in addition to
   `/health/ready` continuing to probe synchronously for on-demand callers. See
   `docs/adr/0006-background-health-poller.md` and
-  `docs/plans/20260720-background-health-poller.md`. `chat_completions()` and `_stream_chunks()`
-  in `src/llm_home_lab/api/app.py` also call it per real completion, feeding actual request
+  `docs/plans/20260720-background-health-poller.md`. `DispatchChat` and `stream_chunks()`
+  in `src/llm_home_lab/dispatch/` also call it per real completion, feeding actual request
   outcomes rather than just liveness — see
   [completion-quality-health-signal](../plans/20260804-completion-quality-health-signal.md).
   Timestamps are still supplied by the caller either way — `HealthMonitor` itself remains

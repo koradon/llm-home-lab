@@ -93,7 +93,7 @@ Keep scenarios in a sibling Gherkin file:
 
 - ADR: [0005-lms-cli-for-external-node-load-visibility](../adr/0005-lms-cli-for-external-node-load-visibility.md)
 - Spec: [multi-node-registry-and-scheduler](20260717-multi-node-registry-and-scheduler.md) —
-  `GET /v1/nodes`, `_node_status`, and the `/health/ready` per-host loop this probe hooks into.
+  `GET /v1/nodes`, `node_status`, and the `/health/ready` per-host loop this probe hooks into.
 - Spec: [tui-operator-dashboard](20260719-tui-operator-dashboard.md) — dashboard presentation.
 - Idea: [operator-observability-dashboards](../ideas/operator-observability-dashboards.md)
 - Plan: (to be written) `docs/plans/20260720-external-node-load-visibility.md`

@@ -19,7 +19,9 @@ from typing import Any
 from llm_home_lab.backends.base import BackendDeliveryUncertainError
 from llm_home_lab.backends.client import ClientStatusSnapshot, NodeAuthenticationError
 
-logger = logging.getLogger(__name__)
+# Named for the module it came from: the gateway's log setup sends the "llm_home_lab.api" logger
+# tree to its own handler, so these lines keep where they go and their level.
+logger = logging.getLogger("llm_home_lab.api.silence_check")
 
 CHECK_INTERVAL_S = 5.0
 # A status read that outlasts this is a miss, so a dead node costs 5 s per read, not a full

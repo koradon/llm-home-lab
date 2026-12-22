@@ -26,10 +26,10 @@ through the existing Prometheus → `/metrics` → TUI pipeline used for every o
 
 - New `MetricsRegistry.record_host_completion(host_id, latency_ms, prompt_tokens,
   completion_tokens, at)`, called from both completion paths in
-  `src/llm_home_lab/api/app.py` — the non-streaming handler (next to its existing
-  `record_token_usage(...)` call) and `_stream_chunks` (next to its existing
+  `src/llm_home_lab/dispatch/` — the non-streaming path of `DispatchChat` (next to its existing
+  `record_token_usage(...)` call) and `stream_chunks` (next to its existing
   `record_token_usage(...)` call) — **only when the completion is healthy** according to
-  `_completion_is_healthy`:
+  `completion_is_healthy`:
   - Non-empty content with `finish_reason == "stop"`, or
   - At least one tool call with `finish_reason == "tool_calls"` (counted once per completion
     regardless of how many calls it contains).
@@ -37,7 +37,7 @@ through the existing Prometheus → `/metrics` → TUI pipeline used for every o
 - `latency_ms` is the backend-call duration only:
   - Non-streaming: wall time of the `await backend.complete(request)` call.
   - Streaming: wall time of the full `async for chunk in backend.stream(request)` iteration in
-    `_stream_chunks`.
+    `stream_chunks`.
   It excludes any time the request spent queued (`SchedulingQueue`) waiting for a free slot before
   a candidate host was chosen.
 - Per host, `MetricsRegistry` tracks plain running counters — no sample deque, no rolling window:
@@ -114,8 +114,9 @@ Keep scenarios in a sibling Gherkin file:
   — cumulative-counter design over a rolling-window alternative; healthy-only inclusion rule;
   backend-call-only latency definition; Nodes-table placement
 - Module: `src/llm_home_lab/observability/metrics.py` (`MetricsRegistry`)
-- Module: `src/llm_home_lab/api/app.py` (`chat_completions`, `_stream_chunks`,
-  `_completion_is_healthy`)
+- Module: `src/llm_home_lab/dispatch/dispatch_chat.py` (`DispatchChat`),
+  `src/llm_home_lab/dispatch/stream.py` (`stream_chunks`),
+  `src/llm_home_lab/dispatch/outcomes.py` (`completion_is_healthy`)
 - Module: `src/llm_home_lab/tui/app.py` (Nodes table, `compute_token_rates`)
 - Acceptance: `docs/specs/features/2026-08-10-per-node-throughput-and-token-metrics.feature`
 

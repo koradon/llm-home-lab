@@ -23,15 +23,15 @@ once.
 
 ## Requirements
 
-- New route `GET /v1/capacity` in `src/llm_home_lab/api/app.py`, alongside the existing
-  `/v1/nodes` routes.
+- New route `GET /v1/capacity` in `src/llm_home_lab/api/routers/observability.py`, alongside
+  the existing `/v1/nodes` route; both read `src/llm_home_lab/api/node_listing.py`.
 - No request body. For the optional model filter, see [per-model limits](../adr/0015-per-model-node-limits.md).
 - Response body: `{"total_max_concurrent_requests": <int>}`.
 - Without a model filter, the total is computed as the sum of `host.capacity.max_concurrent_requests` over every host in
-  `registry.hosts()` for which `_node_status(host.host_id, at) == "online"`, evaluated at a single
+  `registry.hosts()` for which `node_status(..., host.host_id, at) == "online"`, evaluated at a single
   `at = datetime.now(UTC)` timestamp for the whole request (the same pattern `GET /v1/nodes`
   already uses).
-- This reuses the existing `_node_status` helper directly — it must not re-implement or
+- This reuses the existing `node_status` helper directly — it must not re-implement or
   approximate the online/offline/unknown determination. See
   [ADR-0008](../adr/0008-dedicated-capacity-summary-endpoint.md) for why a shared helper (not
   parallel logic) is required.
@@ -61,7 +61,7 @@ in-memory/registry state.
 **Consistency with `/v1/nodes`.** For an unfiltered request at the same instant, summing `max_concurrent_requests` over
 the hosts `GET /v1/nodes` reports with `"status": "online"` must equal
 `total_max_concurrent_requests` from `GET /v1/capacity` — both derive from the same
-`_node_status` calls.
+`node_status` calls.
 
 **A model-filtered request counts the caller's own live lease.** A model-filtered
 `GET /v1/capacity?model=<name>` excludes any host held by a lease ([per-model
@@ -88,9 +88,9 @@ Keep scenarios in a sibling Gherkin file:
 - ADR: [0008-dedicated-capacity-summary-endpoint](../adr/0008-dedicated-capacity-summary-endpoint.md)
   — why a dedicated endpoint was chosen over client-side aggregation of `/v1/nodes`
 - Spec: [20260717-multi-node-registry-and-scheduler](20260717-multi-node-registry-and-scheduler.md)
-  — `GET /v1/nodes`, host registry, `_node_status`
+  — `GET /v1/nodes`, host registry, `node_status`
 - Spec: [20260717-failover-and-health-policy](20260717-failover-and-health-policy.md) — the
-  online/offline/unknown health model `_node_status` reports
+  online/offline/unknown health model `node_status` reports
 - ADR: [0013-node-test-lease](../adr/0013-node-test-lease.md) — node leasing, `X-LLM-Node-Lease`,
   `lease_book.is_held`
 - Module: `src/llm_home_lab/leases/path.py` (`rewrite_lease_path`) — the `/lease/{token}` path
