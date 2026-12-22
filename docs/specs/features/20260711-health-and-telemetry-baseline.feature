@@ -36,6 +36,11 @@ Feature: Health endpoints and telemetry baseline
     Then exactly one structured log line is emitted for that request
     And the log line includes a request id, method, path, status code, and latency
 
+  Scenario: A gateway started with llm-home-lab writes its request lines to standard error
+    Given the gateway was started with the "llm-home-lab" command
+    When a client calls GET /health/live with an "X-Request-ID" header
+    Then the gateway's standard error holds exactly one request log line with that request id
+
   Scenario: Inbound request id is reused
     When a client calls an endpoint with an "X-Request-ID" header
     Then the response's "X-Request-ID" header matches the inbound value

@@ -55,7 +55,8 @@ list.
   `src/llm_home_lab/api/middleware.py`) and appended to a queryable `HealthMonitor.events` list
   (`FailoverEvent`: `backend_id`, `from_healthy`, `to_healthy`, `at`), so failover activity is
   visible without grepping probe history. The list keeps the newest `max_events` (default
-  1,000) transitions; older ones are dropped first.
+  1,000) transitions; older ones are dropped first. A gateway started with `llm-home-lab`
+  writes these lines at `INFO` to standard error.
 - **Removed hosts**: deregistering a host (`DELETE /v1/nodes/{host_id}`) drops its health state
   and that of its models from `HealthMonitor`; its past events stay in the event list. A health
   check, lease call or chat that started against that registration and finishes later records

@@ -2,9 +2,11 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -623,6 +625,42 @@ def _started_gateway(cwd: Path, env: dict[str, str]) -> Iterator[tuple[str, list
         reader.join(timeout=30)
 
 
+def _gateway_env(tmp_path: Path, settings: dict[str, str]) -> dict[str, str]:
+    """The environment for `_started_gateway`: ``settings`` on 127.0.0.1, port 0 and databases
+    under ``tmp_path``. Gateway settings in the caller's own environment are left out, so a
+    developer's shell cannot change what the started gateway does."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("ORCHESTRATOR_", "LMSTUDIO_", "LLM_HOME_LAB_"))
+    }
+    env.update(
+        {
+            "ORCHESTRATOR_HOST": "127.0.0.1",
+            "ORCHESTRATOR_PORT": "0",
+            "ORCHESTRATOR_HOST_REGISTRY_DB_PATH": str(tmp_path / "host_registry.db"),
+            "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH": str(tmp_path / "sticky_sessions.db"),
+            **settings,
+        }
+    )
+    return env
+
+
+def _wait_for_line(output: list[str], pattern: str, timeout: float = 30) -> str:
+    """The first line of a started gateway's output that matches ``pattern``, waiting for it.
+
+    Lines written by background work, such as the health poller, arrive after the request
+    that caused them has already been answered.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for line in list(output):
+            if re.search(pattern, line):
+                return line.rstrip()
+        time.sleep(0.05)
+    raise AssertionError(f"no line matching {pattern!r} in:\n" + "".join(output))
+
+
 def test_started_gateway_writes_audit_lines_for_allowed_and_refused_requests(tmp_path):
     # docs/security-baseline.md#audit-logging: each authorization decision is one
     # llm_home_lab.audit line in the output of a gateway started by `llm-home-lab`.
@@ -648,20 +686,9 @@ def test_started_gateway_writes_audit_lines_for_allowed_and_refused_requests(tmp
         )
     )
     keys_file.chmod(0o600)
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith(("ORCHESTRATOR_", "LMSTUDIO_", "LLM_HOME_LAB_"))
-    }
-    env.update(
-        {
-            "ORCHESTRATOR_AUTH_ENABLED": "true",
-            "ORCHESTRATOR_HOST": "127.0.0.1",
-            "ORCHESTRATOR_PORT": "0",
-            "ORCHESTRATOR_API_KEYS_FILE": str(keys_file),
-            "ORCHESTRATOR_HOST_REGISTRY_DB_PATH": str(tmp_path / "host_registry.db"),
-            "ORCHESTRATOR_STICKY_SESSIONS_DB_PATH": str(tmp_path / "sticky_sessions.db"),
-        }
+    env = _gateway_env(
+        tmp_path,
+        {"ORCHESTRATOR_AUTH_ENABLED": "true", "ORCHESTRATOR_API_KEYS_FILE": str(keys_file)},
     )
 
     with _started_gateway(tmp_path, env) as (base_url, output):
@@ -675,4 +702,69 @@ def test_started_gateway_writes_audit_lines_for_allowed_and_refused_requests(tmp
     )
     assert audit_lines[1].endswith(
         "client_id=unknown method=GET path=/v1/nodes outcome=blocked reason=missing_token"
+    )
+
+
+def test_started_gateway_writes_one_request_line_per_request(tmp_path):
+    # docs/specs/20260711-health-and-telemetry-baseline.md, "Request logging": every request,
+    # health checks included, is one llm_home_lab.access line carrying its request id, method,
+    # path, status and latency.
+    env = _gateway_env(tmp_path, {"ORCHESTRATOR_AUTH_ENABLED": "true"})
+
+    with _started_gateway(tmp_path, env) as (base_url, output):
+        httpx.get(f"{base_url}/health/live", headers={"X-Request-ID": "request-line-test"})
+
+    request_lines = [line.rstrip() for line in output if "request_id=request-line-test " in line]
+    assert len(request_lines) == 1, "".join(output)
+    assert re.search(
+        r"request_id=request-line-test method=GET path=/health/live status=200 "
+        r"latency_ms=\d+\.\d{2}$",
+        request_lines[0],
+    )
+
+
+def test_started_gateway_writes_health_and_alert_transition_lines(tmp_path):
+    # docs/specs/20260717-failover-and-health-policy.md, "Failover events": each health
+    # transition is one llm_home_lab.health line. docs/specs/20260719-monitoring-slos-and-
+    # alerting.md: each alert firing or resolving is one llm_home_lab.alerts line.
+    committed_alert_rules = Path(__file__).resolve().parent.parent / "config" / "alert_rules.json"
+    availability_rule = next(
+        rule
+        for rule in json.loads(committed_alert_rules.read_text())["rules"]
+        if rule["metric"] == "availability"
+    )
+    # A port released before the gateway starts refuses connections at once. One still held
+    # without listening would not do: macOS drops connections to it until the connect times
+    # out, about 8 s per health probe.
+    with socket.socket() as released:
+        released.bind(("127.0.0.1", 0))
+        lmstudio_url = f"http://127.0.0.1:{released.getsockname()[1]}"
+    env = _gateway_env(
+        tmp_path,
+        {
+            "ORCHESTRATOR_AUTH_ENABLED": "true",
+            "LMSTUDIO_BASE_URL": lmstudio_url,
+            # A path with no program behind it, so the load probe never starts LM Studio's own
+            # `lms` command on a machine that has it.
+            "ORCHESTRATOR_LMS_BINARY_PATH": str(tmp_path / "lms-not-installed"),
+            "ORCHESTRATOR_HEALTH_POLL_INTERVAL_S": "0.2",
+            "ORCHESTRATOR_ALERT_RULES_FILE": str(committed_alert_rules),
+        },
+    )
+
+    # The poller marks the unreachable host unhealthy, the 503 readiness answer that follows
+    # is the only request, and the next poll round finds availability at zero.
+    with _started_gateway(tmp_path, env) as (base_url, output):
+        health_line = _wait_for_line(output, r"backend_id=\S+ from_healthy=")
+        httpx.get(f"{base_url}/health/ready")
+        alert_line = _wait_for_line(output, r"rule=\S+ severity=")
+
+    assert re.search(
+        rf"backend_id={re.escape(lmstudio_url)} from_healthy=True to_healthy=False at=\S+$",
+        health_line,
+    )
+    assert alert_line.endswith(
+        f"rule={availability_rule['name']} severity={availability_rule['severity']} "
+        f"state=firing value=0.00 threshold={availability_rule['threshold_value']:.2f} "
+        f"runbook={availability_rule['runbook_url']}"
     )
