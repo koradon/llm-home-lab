@@ -130,3 +130,16 @@ Feature: Security and governance baseline
     And LLM_HOME_LAB_NODE_TOKEN is set
     When the gateway is started with llm-home-lab
     Then it listens on 127.0.0.1
+
+  Scenario: A client sends the environment key before its own key file
+    Given ORCHESTRATOR_API_KEY is set
+    And ~/.config/llm-home-lab/llm-ask.key holds another key
+    When llm-ask sends a chat
+    Then the request carries the ORCHESTRATOR_API_KEY key
+
+  Scenario: A client with an unreadable key file stops before calling the gateway
+    Given ORCHESTRATOR_API_KEY is not set
+    And ~/.config/llm-home-lab/llm-ask.key cannot be read
+    When llm-ask is run
+    Then it exits 1 with one stderr line naming the key file
+    And the gateway receives no request

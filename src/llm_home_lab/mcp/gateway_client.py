@@ -10,6 +10,9 @@ from typing import Any, cast
 
 import httpx
 
+from llm_home_lab.client_api_key import client_api_key
+
+CLIENT_ID = "llm-home-lab-mcp"
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 MAX_CAPACITY_WORKERS = 8
 
@@ -22,7 +25,7 @@ def gateway_base_url(env: Mapping[str, str] | None = None) -> str:
 
 
 def _auth_headers(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    key = (env or os.environ).get("ORCHESTRATOR_API_KEY", "").strip()
+    key = client_api_key(CLIENT_ID, env or os.environ)
     if not key:
         return {}
     return {"Authorization": f"Bearer {key}"}

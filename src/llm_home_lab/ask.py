@@ -10,6 +10,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from llm_home_lab.client_api_key import ClientKeyError, client_api_key
+
+CLIENT_ID = "llm-ask"
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 MODEL = "gemma-4-26B-A4B-it"
 DEFAULT_MAX_TOKENS = 4096
@@ -34,7 +37,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="llm-ask",
         allow_abbrev=False,
         description="Send one prompt to the local model and print only the answer text. "
-        "Thinking is off by default. Endpoint: ORCHESTRATOR_BASE_URL, key: ORCHESTRATOR_API_KEY.",
+        "Thinking is off by default. Endpoint: ORCHESTRATOR_BASE_URL. Key: ORCHESTRATOR_API_KEY, "
+        f"else ~/.config/llm-home-lab/{CLIENT_ID}.key.",
     )
     parser.add_argument("prompt", nargs="?", help="prompt text (defaults to piped stdin)")
     parser.add_argument("--think", action="store_true", help="enable thinking with a fixed budget")
@@ -134,9 +138,13 @@ def run(
         base = (env.get("ORCHESTRATOR_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
         if not urlsplit(base).path:
             base += "/v1"
-        headers = {"Content-Type": "application/json", "X-Client": "llm-ask"}
-        if env.get("ORCHESTRATOR_API_KEY"):
-            headers["Authorization"] = f"Bearer {env['ORCHESTRATOR_API_KEY']}"
+        headers = {"Content-Type": "application/json", "X-Client": CLIENT_ID}
+        try:
+            key = client_api_key(CLIENT_ID, env)
+        except ClientKeyError as exc:
+            raise AskError(str(exc)) from exc
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         with httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT, trust_env=False) as client:
             response = post_with_retry(
                 client,

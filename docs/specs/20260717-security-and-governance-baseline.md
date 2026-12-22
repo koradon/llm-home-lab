@@ -31,6 +31,9 @@ Related), not by a different auth scheme.
   new key doesn't require perfectly synchronized timing with a restart.
 - As an operator, I want the key file to hold digests of the keys rather than the keys, so that
   what the file holds is not itself a key the orchestrator accepts.
+- As an agent running `llm-ask`, `llm-home-lab-run` or the fleet view MCP server, I want each
+  tool to find its own key without it on a command line or in my environment, so that it works
+  in any session and the audit log tells the tools apart.
 - As a contributor, I want a single baseline document describing how auth/authorization/secrets
   work here, so that I don't have to reverse-engineer the convention from code.
 
@@ -109,6 +112,13 @@ Related), not by a different auth scheme.
   required `client_id: str` parameter (breaking change to their signatures — both are still
   unwired from HTTP per the M2 decision, so this only affects direct Python callers) and each
   call logs one `llm_home_lab.audit` entry: `client_id=%s session_id=%s tool_id=%s action=%s`.
+- `llm-ask`, `llm-home-lab-run` and `llm-home-lab-mcp` send `ORCHESTRATOR_API_KEY` when it is
+  set and not empty (`llm-home-lab-run`'s `--api-key` first), else the stripped content of
+  `$HOME/.config/llm-home-lab/<client id>.key` with their own client id, else no key
+  (`client_api_key.py`, [ADR 0036](../adr/0036-gateway-clients-read-their-own-key-file.md)). A
+  key file that exists but cannot be read stops the client before any request, with an error
+  naming the file and quoting none of its content. `llm-home-lab-run` puts no key in the wrapped
+  command's environment.
 
 ## Behavior
 

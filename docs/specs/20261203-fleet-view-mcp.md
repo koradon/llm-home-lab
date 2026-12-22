@@ -37,12 +37,15 @@ completions plus a stdio MCP server that wraps existing diagnostic endpoints (`/
   - `recent_activity` — wraps `GET /v1/activity` with optional `limit`, `model`, `client`,
     `max_age_s`.
   - `capacity` — wraps `GET /v1/capacity` with optional `model`.
-- Uses `ORCHESTRATOR_BASE_URL` (gateway origin, not `/v1`) and `ORCHESTRATOR_API_KEY`.
+- Uses `ORCHESTRATOR_BASE_URL` (gateway origin, not `/v1`). Sends `ORCHESTRATOR_API_KEY`, else
+  the key in `~/.config/llm-home-lab/llm-home-lab-mcp.key`
+  ([where a client finds its key](../security-baseline.md#where-a-client-finds-its-key)).
 - Official Python `mcp` package (stdio server); no write or lease tools in v1.
 
 ### `llm-ask`
 
 - Sends `X-Client: llm-ask` on chat completion requests; no other behaviour changes.
+- Sends `ORCHESTRATOR_API_KEY`, else the key in `~/.config/llm-home-lab/llm-ask.key`.
 
 ## Acceptance scenarios (BDD)
 
@@ -54,4 +57,5 @@ See `docs/specs/features/20261203-fleet-view-mcp.feature`.
   data sources the TUI already polls.
 - Spec: [2026-08-10-capacity-summary-endpoint](2026-08-10-capacity-summary-endpoint.md) —
   `capacity` MCP tool reuses this contract.
+- ADR: [0036-gateway-clients-read-their-own-key-file](../adr/0036-gateway-clients-read-their-own-key-file.md)
 - Issue: GitHub tracking via planhub sync (`Closes #<issue>` on merge).
