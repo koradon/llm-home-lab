@@ -65,4 +65,5 @@ Key contracts:
 - ADR: [0016-llamaserver-router-mode-awareness](0016-llamaserver-router-mode-awareness.md) — router-mode awareness and per-`(node, model)` half-open health extended by this ADR
 - Spec: [llamaserver-backend-adapter](../specs/20260804-llamaserver-backend-adapter.md)
 - Spec: [failover-and-health-policy](../specs/20260717-failover-and-health-policy.md)
-- Modules: `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/api/app.py`
+- Modules: `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/health/fleet_probe.py`,
+  `src/llm_home_lab/dispatch/dispatch_chat.py`

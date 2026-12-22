@@ -79,7 +79,8 @@ keeps "what counts as online capacity" in exactly one place: this orchestrator.
   kept fresh independent of any client, which `_node_status` reads from
 - ADR: [0013-node-test-lease](0013-node-test-lease.md) — node leasing; a model-filtered
   `GET /v1/capacity?model=` excludes a leased host except for the lease the caller itself presents
-- Module: `src/llm_home_lab/api/app.py` (`_node_status`, `GET /v1/nodes`)
+- Module: `src/llm_home_lab/fleet/node_status.py` (`node_status`),
+  `src/llm_home_lab/api/node_listing.py` (`GET /v1/nodes`, `GET /v1/capacity`)
 - Consumer: `facts-service` repo's Procrastinate curation worker (cross-repo, not in this
   repository) — see its issue at
   `tripper/facts-service/.plan/issues/20260810-curation-worker-autoscale-concurrency.md`

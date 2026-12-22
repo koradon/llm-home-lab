@@ -104,7 +104,7 @@ Related), not by a different auth scheme.
   `client_id="metrics-scraper"`. Any other path presented with it is an unrecognized token (`401`).
 - Every authorization decision on a non-exempt path — allowed or blocked — is logged via a
   dedicated `llm_home_lab.audit` logger, `%s`-formatted single-line `key=value` entries mirroring
-  `access_logger` (`api/app.py`) and `health_logger` (`health/monitor.py`): `client_id=%s
+  `access_logger` (`api/middleware.py`) and `health_logger` (`health/monitor.py`): `client_id=%s
   method=%s path=%s outcome=%s reason=%s` (`client_id="unknown"` when no valid identity was
   resolved; `reason` e.g. `"missing_token"`, `"invalid_token"`, `"path_not_allowed"`,
   `"role_not_allowed"`, `"ok"`).
@@ -195,7 +195,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260717-security
 
 ## Related
 
-- Module: [`api/app.py`](../../src/llm_home_lab/api/app.py) — `access_logger` pattern this spec's
+- Module: [`api/middleware.py`](../../src/llm_home_lab/api/middleware.py) — `access_logger` pattern this spec's
   `audit_logger` mirrors; the five existing endpoints (`/v1/chat/completions`, `/v1/nodes/*`) this
   spec brings under auth.
 - Module: [`health/monitor.py`](../../src/llm_home_lab/health/monitor.py) — `health_logger`

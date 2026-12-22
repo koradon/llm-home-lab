@@ -88,6 +88,14 @@ REFUSAL_SWITCHING = "switching"
 REFUSAL_NOT_SERVING = "not_serving"
 WAITABLE_REFUSALS = frozenset({REFUSAL_HELD, REFUSAL_SWITCHING})
 
+# Node switch and vacate refusals that clear by themselves. A node keeps its last holder until its
+# default model serves again, and after a lease that lapsed without a release, until that holder's
+# ttl runs out, so a lease in that window meets held_by_other although the gateway lease is free.
+WAITABLE_NODE_REFUSALS = {
+    "held_by_other": REFUSAL_HELD,
+    "transition_in_progress": REFUSAL_SWITCHING,
+}
+
 
 class LeaseRefusedError(Exception):
     """A reservation was refused. The message names the current holders."""

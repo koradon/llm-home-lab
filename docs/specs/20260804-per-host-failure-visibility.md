@@ -35,7 +35,7 @@ separate, deliberately-deferred #52).
   probe history, matching `health_score`'s "healthy by default" convention. No new fields on
   `BackendHealthState` and no change to `record_probe`, `is_healthy`, or the failover state
   machine.
-- `GET /v1/nodes` (`src/llm_home_lab/api/app.py`) gains a nested `health` object per host:
+- `GET /v1/nodes` (`src/llm_home_lab/api/node_listing.py`) gains a nested `health` object per host:
   `{"recent_failures": int}`, computed at read time the same way `status` already is (via a
   small helper alongside `_node_status`), not stored. Chosen as a nested object (rather than a
   flat field) to match `external_load`'s existing nested shape and leave room to add further
@@ -88,7 +88,8 @@ Keep scenarios in a sibling Gherkin file:
   for the nested-object field shape on `GET /v1/nodes` (`external_load`), followed here for
   `health`
 - Module: `src/llm_home_lab/health/monitor.py` (`HealthMonitor.failure_count`),
-  `src/llm_home_lab/api/app.py` (`list_nodes`, `_node_status`),
+  `src/llm_home_lab/api/node_listing.py` (`NodeListing.nodes`),
+  `src/llm_home_lab/fleet/node_status.py` (`node_status`),
   `src/llm_home_lab/tui/app.py` (`_render_nodes`)
 - Issue: #51 — surface per-host failure counts in `/v1/nodes` and the TUI (this spec)
 - Issue: #50 — feed real completion outcomes into `HealthMonitor` (Option A, shipped; this

@@ -83,7 +83,8 @@ anything driving real traffic.
   Open Question)
 - Plan: `docs/plans/20260717-failover-and-health-policy.md` (the "accepted limitation" this
   supersedes), `docs/plans/20260720-background-health-poller.md` (implementation)
-- Module: `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/api/app.py` (`/health/ready`)
+- Module: `src/llm_home_lab/health/monitor.py`, `src/llm_home_lab/health/fleet_probe.py`
+  (`FleetProbe.probe_all`), `src/llm_home_lab/api/routers/observability.py` (`/health/ready`)
 
 ## Update (2026-07-30)
 

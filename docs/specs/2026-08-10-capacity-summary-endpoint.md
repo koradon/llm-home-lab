@@ -23,8 +23,8 @@ once.
 
 ## Requirements
 
-- New route `GET /v1/capacity` in `src/llm_home_lab/api/app.py`, alongside the existing
-  `/v1/nodes` routes.
+- New route `GET /v1/capacity` in `src/llm_home_lab/api/routers/nodes.py`, alongside the
+  existing `/v1/nodes` routes.
 - No request body. For the optional model filter, see [per-model limits](../adr/0015-per-model-node-limits.md).
 - Response body: `{"total_max_concurrent_requests": <int>}`.
 - Without a model filter, the total is computed as the sum of `host.capacity.max_concurrent_requests` over every host in

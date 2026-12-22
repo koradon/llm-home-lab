@@ -77,6 +77,15 @@ def resend_reason(exc: BaseException) -> str | None:
     return None
 
 
+def is_loading_response_error(exc: BackendError) -> bool:
+    """True when a router node answered that the requested model is still loading."""
+    return (
+        isinstance(exc, BackendResponseError)
+        and exc.status_code == 503
+        and "loading" in exc.body.lower()
+    )
+
+
 @dataclass
 class BackendResponse:
     model: str

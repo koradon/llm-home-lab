@@ -175,10 +175,11 @@ Keep scenarios in a sibling Gherkin file:
 - Module: [`health/monitor.py`](../../src/llm_home_lab/health/monitor.py) — `HealthMonitor`'s
   caller-supplied-`at`, transition-only-logging pattern this spec's `MetricsRegistry`/
   `AlertEvaluator` both follow.
-- Module: [`api/app.py`](../../src/llm_home_lab/api/app.py) — `log_requests` middleware
-  (`record_request` hooks in here), `chat_completions` (`record_failover_outcome`/
-  `record_token_usage` hook in here), `enforce_auth` (`/metrics` needs a key or the scrape
-  token).
+- Module: [`api/middleware.py`](../../src/llm_home_lab/api/middleware.py) — `log_requests`
+  middleware (`record_request` hooks in here), `enforce_auth` (`/metrics` needs a key or the
+  scrape token).
+- Module: [`dispatch/`](../../src/llm_home_lab/dispatch/) — `DispatchChat` and `stream_chunks`
+  (`record_failover_outcome`/`record_token_usage` hook in here).
 - Module: [`scheduling/queue.py`](../../src/llm_home_lab/scheduling/queue.py) — gains `depth()`.
 - Spec: [multi-node-registry-and-scheduler](20260717-multi-node-registry-and-scheduler.md) —
   `HostRegistry`/`SchedulingQueue` this spec reads saturation and queue depth from.
