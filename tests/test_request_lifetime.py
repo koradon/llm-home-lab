@@ -28,9 +28,20 @@ from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import PolicyRule, RoutingPolicy
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
+# How long a test waits for something a working gateway always does. It bounds a hung test,
+# never the behavior under test, so a loaded runner only makes the test wait longer.
+PATIENCE = 10
+
+# A progressing response writes a chunk every PROGRESS_GAP and lasts longer than its read-gap
+# ceiling in total. The ceiling sits far above the gap so that event loop stalls on a loaded
+# runner never stretch one gap past it.
+PROGRESS_GAP = 0.05
+PROGRESS_CEILING = 1
+PROGRESS_CHUNKS = round(PROGRESS_CEILING / PROGRESS_GAP) + 1
+
 
 async def eventually(predicate):
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(PATIENCE):
         while not predicate():
             await asyncio.sleep(0.005)
 
@@ -107,7 +118,7 @@ class Lab:
                 )
                 await writer.drain()
             if self.mode in ("reset-after", "stream", "progress"):
-                count = 8 if self.mode == "progress" else 1
+                count = PROGRESS_CHUNKS if self.mode == "progress" else 1
                 for _ in range(count):
                     writer.write(
                         b'data: {"choices":[{"delta":{"content":"hello"},'
@@ -115,7 +126,7 @@ class Lab:
                     )
                     await writer.drain()
                     if self.mode == "progress":
-                        await asyncio.sleep(0.05)
+                        await asyncio.sleep(PROGRESS_GAP)
             if self.mode.startswith("reset-"):
                 writer.get_extra_info("socket").setsockopt(
                     socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
@@ -152,7 +163,6 @@ class Lab:
             f"http://127.0.0.1:{fake_port}",
             timeout=self.timeout,
             max_retries=0,
-            health_timeout=0.2,
         )
         now = datetime.now(UTC)
         self.registry.register(
@@ -231,7 +241,7 @@ class Lab:
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
         self.server.should_exit = True
-        await asyncio.wait_for(self.server_task, 3)
+        await asyncio.wait_for(self.server_task, PATIENCE)
         await asyncio.gather(*self.server.server_state.tasks, return_exceptions=True)
         await self.backend._client.aclose()
         self.fake_server.close()
@@ -275,22 +285,28 @@ async def test_eight_silent_exchanges_release_when_clients_close(lab, backend_ty
 
 async def test_eight_client_timeouts_release_silent_exchanges(lab):
     instance = await lab()
-    async with httpx.AsyncClient(timeout=0.5) as client:
-        tasks = [
-            asyncio.create_task(
-                client.post(
-                    f"http://127.0.0.1:{instance.port}/v1/chat/completions",
-                    json={"model": "gemma-4-e4b", "messages": [{"role": "user", "content": "Hi"}]},
-                )
+    # The test expires each caller's timeout once all eight exchanges reached the backend. A
+    # fixed client timeout could expire first on a slow runner, before the gateway passed that
+    # caller's exchange on, and the exchange would then never reach the backend.
+    timeouts = [asyncio.timeout(None) for _ in range(8)]
+
+    async def call(client, timeout):
+        async with timeout:
+            return await client.post(
+                f"http://127.0.0.1:{instance.port}/v1/chat/completions",
+                json={"model": "gemma-4-e4b", "messages": [{"role": "user", "content": "Hi"}]},
             )
-            for _ in range(8)
-        ]
+
+    async with httpx.AsyncClient(timeout=None) as client:
+        tasks = [asyncio.create_task(call(client, timeout)) for timeout in timeouts]
         await eventually(lambda: instance.accepted == 8)
         assert instance.registry.in_flight("fake") == 8
+        for timeout in timeouts:
+            timeout.reschedule(asyncio.get_running_loop().time())
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    assert all(isinstance(result, httpx.ReadTimeout) for result in results)
+    assert all(isinstance(result, TimeoutError) for result in results)
     await instance.assert_released(8)
 
 
@@ -301,7 +317,7 @@ async def test_connected_silent_client_gets_504_and_releases_slot(lab, mode):
     await eventually(lambda: instance.accepted == 1)
     assert (await instance.backend.check_health()).healthy
 
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(PATIENCE):
         response = await reader.read()
 
     assert response.startswith(b"HTTP/1.1 504")
@@ -310,14 +326,14 @@ async def test_connected_silent_client_gets_504_and_releases_slot(lab, mode):
 
 
 async def test_slow_progressing_response_can_exceed_gap_budget_in_total(lab):
-    instance = await lab("progress", timeout=0.15)
+    instance = await lab("progress", timeout=PROGRESS_CEILING)
     reader, _ = await instance.request()
 
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(PATIENCE):
         response = await reader.read()
 
     assert response.startswith(b"HTTP/1.1 200")
-    assert b"hellohellohellohellohellohellohellohello" in response
+    assert b"hello" * PROGRESS_CHUNKS in response
     assert b'"prompt_tokens":60000' in response
     await instance.assert_released(1)
 
@@ -327,7 +343,7 @@ async def test_backend_reset_releases_once_before_or_after_output(lab, mode):
     instance = await lab(mode)
     reader, _ = await instance.request()
 
-    async with asyncio.timeout(3):
+    async with asyncio.timeout(PATIENCE):
         response = await reader.read()
 
     assert response.startswith(b"HTTP/1.1 503")
@@ -340,12 +356,12 @@ async def test_disconnect_cancels_admitted_pool_wait(lab):
     await instance.backend._client.aclose()
     instance.backend._client = httpx.AsyncClient(
         base_url=base_url,
-        timeout=httpx.Timeout(None, connect=0.2),
+        timeout=httpx.Timeout(None, connect=PATIENCE),
         limits=httpx.Limits(max_connections=1),
     )
     hold = asyncio.create_task(instance.backend._client.get("/hold"))
     try:
-        await asyncio.wait_for(instance.holding.wait(), 3)
+        await asyncio.wait_for(instance.holding.wait(), PATIENCE)
         _, writer = await instance.request()
         await eventually(lambda: instance.registry.in_flight("fake") == 1)
 
@@ -369,7 +385,7 @@ async def test_streaming_disconnect_closes_backend_before_releasing_slot(lab, mo
     reader, writer = await instance.request(stream=True)
     await eventually(lambda: instance.accepted == 1)
     if mode == "stream":
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(PATIENCE):
             await reader.readuntil(b"hello")
 
     writer.close()
@@ -464,12 +480,12 @@ async def test_slot_is_not_released_until_response_cleanup_finishes(lab, stream)
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=SlowClose())),
     )
     _, writer = await instance.request(stream=stream)
-    await asyncio.wait_for(reading.wait(), 3)
+    await asyncio.wait_for(reading.wait(), PATIENCE)
 
     try:
         writer.close()
         await writer.wait_closed()
-        await asyncio.wait_for(closing.wait(), 3)
+        await asyncio.wait_for(closing.wait(), PATIENCE)
         assert instance.registry.in_flight("fake") == 1
         assert instance.registry.released == 0
     finally:
@@ -482,14 +498,14 @@ async def test_slot_is_not_released_until_response_cleanup_finishes(lab, stream)
 async def test_connected_pool_wait_has_a_bound_independent_of_read_silence(lab):
     instance = await lab()
     # Keep the production client's finite phase timeouts, but force pool contention.
-    instance.backend._client.timeout = httpx.Timeout(None, connect=0.2, pool=0.15, write=1)
+    instance.backend._client.timeout = httpx.Timeout(None, connect=PATIENCE, pool=0.15, write=1)
     instance.backend._client._transport._pool._max_connections = 1
     hold = asyncio.create_task(instance.backend._client.get("/hold"))
     try:
-        await asyncio.wait_for(instance.holding.wait(), 3)
+        await asyncio.wait_for(instance.holding.wait(), PATIENCE)
         reader, _ = await instance.request()
 
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(PATIENCE):
             response = await reader.read()
 
         assert response.startswith(b"HTTP/1.1 504")
