@@ -155,10 +155,10 @@ api_logger = logging.getLogger("llm_home_lab.api")
 # configuration or catalog failures and keep today's 503 mapping.
 _REQUEST_REJECTION_STATUSES = frozenset({400, 413, 422})
 
-# Node vacate refusals that clear by themselves. A node keeps its last holder until its default
-# model serves again, and after a lease that lapsed without a release, until that holder's ttl
-# runs out, so a vacate in that window meets held_by_other although the gateway lease is free.
-_WAITABLE_NODE_VACATE_REFUSALS = {
+# Node switch and vacate refusals that clear by themselves. A node keeps its last holder until its
+# default model serves again, and after a lease that lapsed without a release, until that holder's
+# ttl runs out, so a lease in that window meets held_by_other although the gateway lease is free.
+_WAITABLE_NODE_REFUSALS = {
     "held_by_other": REFUSAL_HELD,
     "transition_in_progress": REFUSAL_SWITCHING,
 }
@@ -2247,7 +2247,7 @@ def create_app(
                     ) from exc
                 raise LeaseRefusedError(
                     f"node vacate refused on {host.host_id}: {exc}",
-                    reason=_WAITABLE_NODE_VACATE_REFUSALS.get(exc.code),
+                    reason=_WAITABLE_NODE_REFUSALS.get(exc.code),
                 ) from exc
             except BackendDeliveryUncertainError as exc:
                 return await _settle_lost_vacate(lease, host, now, backend, node_state, exc)
@@ -2409,6 +2409,12 @@ def create_app(
             _, client_status = await switch_fn(
                 engine=engine, model=model_id, holder=lease.holder, ttl_s=ttl_s
             )
+        except NodeClientError as exc:
+            lease_book.release(lease.token, now)
+            raise LeaseRefusedError(
+                f"node switch refused on {host.host_id}: {exc}",
+                reason=_WAITABLE_NODE_REFUSALS.get(exc.code),
+            ) from exc
         except BackendError as exc:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"node switch refused on {host.host_id}: {exc}") from exc

@@ -74,6 +74,14 @@ A refusal carries `error.reason` (`routing_minimum`, `held`, `switching` or `not
 neither. `allow_empty_routing` (default `false`) is accepted only with `host_id`, else `400`; that
 one lease skips the routing minimum ([ADR 0028](../adr/0028-per-lease-opt-in-to-empty-routing.md)).
 
+A node run by `llm-home-lab-client` can itself refuse the switch or vacate a lease asks for, and
+the lease is then dropped. Such a node keeps its last holder until its default model serves
+again, and after a lease that ended without a release, until that holder's ttl runs out. A lease
+in that window is refused by the node with `held_by_other`, which the gateway passes on with
+reason `held`; a node in the middle of a move answers `transition_in_progress`, passed on as
+`switching`. Both are waitable, so `llm-home-lab-run --wait` keeps retrying. Other node refusals,
+such as a model whose weights are missing, carry no reason.
+
 `POST /v1/node-leases/heartbeat` and `DELETE /v1/node-leases` require `X-LLM-Node-Lease`. A
 wrong or unknown token is `403`. An ended lease is `409` `lease_ended` on heartbeat and on
 release, and that call drops it.
@@ -110,13 +118,11 @@ restarted), it is starting its default model; the heartbeat drops the lease and 
 
 The lease is refused with `409` and dropped when the node is not run by `llm-home-lab-client`,
 cannot be reached, or refuses. A node program without the operation answers `404`, and the
-refusal says to update the node program. A node keeps its last holder until its default model
-serves again, and after a lease that ended without a release, until that holder's ttl runs out.
-A vacate in that window is refused by the node with `held_by_other`, which the gateway passes on
-with reason `held`; a node in the middle of a move answers `transition_in_progress`, passed on as
-`switching`. Both are waitable, so `llm-home-lab-run --wait` keeps retrying. Other node refusals
-carry no reason. A refused connection, a connect timeout and a pool timeout prove the vacate was
-never sent, so they refuse the lease at once.
+refusal says to update the node program. A node that still holds an earlier holder, or is in
+the middle of a move, refuses with reason `held` or `switching` as under
+[Reservation](#reservation), and `llm-home-lab-run --wait` keeps retrying. A refused connection, a
+connect timeout and a pool timeout prove the vacate was never sent, so they refuse the lease at
+once.
 
 Any other failure of the vacate, such as a read timeout or a dropped connection, or a `200`/`202`
 answer whose body is not a status, is a lost reply: the node may have stopped its engine. The
