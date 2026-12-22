@@ -25,6 +25,7 @@ from test_client_discovery import (
     _chat,
     _client_nodes,
     _make_gateway,
+    _through,
 )
 
 from llm_home_lab.backends.client import ClientStatusSnapshot, NodeClientBackend
@@ -36,21 +37,6 @@ NODE_A = "http://node-a.example:8081"
 NODE_B = "http://node-b.example:8081"
 VACATE = "/v1/node/vacate"
 STATUS = "/v1/node/status"
-
-
-def _through(client: TestClient) -> httpx.MockTransport:
-    """Send the wrapper's real HTTP calls into the in-process gateway."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        headers = {k: v for k, v in request.headers.items() if k.lower() != "host"}
-        response = client.request(
-            request.method, request.url.path, content=request.content, headers=headers
-        )
-        return httpx.Response(
-            response.status_code, content=response.content, headers=response.headers
-        )
-
-    return httpx.MockTransport(handler)
 
 
 def _two_nodes(**node_options: Any) -> tuple[dict[str, FakeNodeClientServer], FakeNodeClientServer]:

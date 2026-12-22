@@ -113,6 +113,23 @@ Feature: Node test lease
     Then it retries every 5 seconds and exits 2 with the last refusal at the deadline
     And a refusal without a reason is not retried
 
+  Scenario: A client node not yet free refuses a model lease as worth waiting for
+    Given node-b still holds an earlier holder while it reverts, or is starting its default model
+    When a holder reserves node-b for a model
+    Then the refusal has reason held or switching and waitable true
+    And node-b has no lease
+
+  Scenario: A node switch refusal that cannot clear is not worth waiting for
+    Given node-b refuses the switch because the model's weights are missing
+    When a holder reserves node-b for that model
+    Then the refusal is not waitable
+
+  Scenario: The runner waits while the node still holds an earlier model lease
+    Given an earlier model lease on node-b was released and node-b still holds that holder
+    When llm-home-lab-run --node node-b --model qwen4-35b-a3b --wait 60 runs a command
+    Then it retries while node-b refuses with held_by_other
+    And the command runs once node-b serves the model for the new holder
+
   Scenario: Ctrl-C while waiting reserves nothing
     Given llm-home-lab-run is waiting for a held node
     When the holder presses Ctrl-C

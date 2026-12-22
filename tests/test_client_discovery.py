@@ -25,7 +25,7 @@ from llm_home_lab.backends.client import NodeClientBackend
 from llm_home_lab.backends.lmstudio import LMStudioBackend
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.models import LEASE_HEADER_NAME
-from llm_home_lab.leases.runner import EXIT_REFUSED, run_leased
+from llm_home_lab.leases.runner import EXIT_REFUSED, OrchestratorLeaseApi, run_leased
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.registry.models import HostCapabilities, HostCapacity
@@ -303,6 +303,9 @@ class FakeNodeClientServer:
             engine = body["engine"]
             model = body["model"]
             holder = body["holder"]
+            refusal = self._refusal_unless_free_for(holder)
+            if refusal is not None:
+                return refusal
             if self.ready and self.active_engine == engine and self.active_model == model:
                 self.holder = holder
                 self.holder_expires_at = "2026-12-09T19:05:00Z"
@@ -330,21 +333,9 @@ class FakeNodeClientServer:
             body = json.loads(request.content.decode())
             self.vacate_calls.append(body)
             holder = body["holder"]
-            if self.holder is not None and self.holder != holder:
-                return httpx.Response(
-                    409,
-                    json={"error": {"code": "held_by_other", "message": "held by another"}},
-                )
-            if self.state not in ("ready", "vacant", "error"):
-                return httpx.Response(
-                    409,
-                    json={
-                        "error": {
-                            "code": "transition_in_progress",
-                            "message": "a transition is in progress",
-                        }
-                    },
-                )
+            refusal = self._refusal_unless_free_for(holder)
+            if refusal is not None:
+                return refusal
             if self.state == "vacant":
                 return httpx.Response(200, json=self._status_payload())
             self.holder = holder
@@ -405,6 +396,24 @@ class FakeNodeClientServer:
             )
 
         return httpx.Response(404, json={"error": {"code": "not_found", "message": path}})
+
+    def _refusal_unless_free_for(self, holder: str) -> httpx.Response | None:
+        """The node program's one guard on a switch and a vacate: another holder, or a move."""
+        if self.holder is not None and self.holder != holder:
+            return httpx.Response(
+                409, json={"error": {"code": "held_by_other", "message": "held by another"}}
+            )
+        if self.state not in ("ready", "vacant", "error"):
+            return httpx.Response(
+                409,
+                json={
+                    "error": {
+                        "code": "transition_in_progress",
+                        "message": "a transition is in progress",
+                    }
+                },
+            )
+        return None
 
     def _become_vacant(self) -> None:
         self.state = "vacant"
@@ -1231,6 +1240,135 @@ def test_a_lease_during_an_automatic_switch_is_refused_as_switching_and_waitable
         assert refusal["waitable"] is True
 
 
+# Issue #202: the node program keeps a holder until its default model serves again, and after a
+# lease that ended without a release, until that holder's ttl runs out. A model lease in that
+# window is free on the gateway but refused by the node, and --wait must keep waiting through it.
+@pytest.mark.parametrize(
+    ("node_holder", "node_state", "reason"),
+    [
+        ("earlier-tester", "releasing", "held"),
+        (None, "switching", "switching"),
+    ],
+    ids=["reverting-for-an-earlier-holder", "starting-its-default-model"],
+)
+def test_a_node_that_is_not_free_yet_refuses_a_model_lease_as_worth_waiting_for(
+    tmp_path: Path, node_holder: str | None, node_state: str, reason: str
+) -> None:
+    servers = _client_nodes("node-a", "node-b")
+    borrowed = servers["http://node-b.example:8081"]
+    client, _ = _make_gateway(tmp_path, servers)
+
+    with client:
+        _announce_all(client, servers)
+        client.get("/health/ready")
+        borrowed.holder = node_holder
+        borrowed.state = node_state
+        borrowed.ready = False
+
+        refused = client.post(
+            "/v1/node-leases",
+            json={"holder": "tester", "host_id": "node-b", "model": "qwen4-35b-a3b"},
+        )
+
+        nodes = {n["host_id"]: n for n in client.get("/v1/nodes").json()["nodes"]}
+
+    assert refused.status_code == 409
+    assert refused.json()["error"]["reason"] == reason
+    assert refused.json()["error"]["waitable"] is True
+    assert nodes["node-b"]["lease"] is None
+    assert borrowed.holder == node_holder
+
+
+def test_a_node_switch_refusal_that_cannot_clear_is_not_worth_waiting_for(tmp_path: Path) -> None:
+    servers = _client_nodes("node-a", "node-b")
+    servers["http://node-b.example:8081"].switch_error = (
+        412,
+        "weights_missing",
+        "weights for 'qwen4-35b-a3b' are not present",
+    )
+    client, _ = _make_gateway(tmp_path, servers)
+
+    with client:
+        _announce_all(client, servers)
+        client.get("/health/ready")
+
+        refused = client.post(
+            "/v1/node-leases",
+            json={"holder": "tester", "host_id": "node-b", "model": "qwen4-35b-a3b"},
+        )
+
+    assert refused.status_code == 409
+    assert "weights_missing" in refused.json()["error"]["message"]
+    assert "waitable" not in refused.json()["error"]
+
+
+def test_the_wrapper_waits_while_the_node_still_holds_an_earlier_model_lease(
+    tmp_path: Path,
+) -> None:
+    servers = _client_nodes("node-a", "node-b")
+    borrowed = servers["http://node-b.example:8081"]
+    client, _ = _make_gateway(tmp_path, servers)
+    logs: list[str] = []
+    seen_by_command: dict[str, Any] = {}
+
+    def node_lets_go_between_attempts(seconds: float) -> None:
+        # The node finishes its revert for the earlier holder and serves its default model again.
+        if borrowed.holder == "earlier-tester":
+            borrowed.holder = None
+            borrowed.state = "ready"
+            borrowed.ready = True
+            borrowed.active_engine = borrowed.default_engine
+            borrowed.active_model = borrowed.default_model
+
+    with client:
+        _announce_all(client, servers)
+        client.get("/health/ready")
+        # An earlier model lease was released: the gateway lease is gone, while the node keeps
+        # that holder as it reverts to its default model.
+        borrowed.holder = "earlier-tester"
+        borrowed.state = "releasing"
+        borrowed.ready = False
+        api = OrchestratorLeaseApi("http://testserver", None, transport=_through(client))
+
+        class _Command:
+            def __init__(self, command: list[str], env: dict[str, str]) -> None:
+                seen_by_command.update(
+                    holder=borrowed.holder,
+                    active_model=borrowed.active_model,
+                    node_id=env["LLM_HOME_LAB_NODE_ID"],
+                )
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def terminate(self) -> None:
+                pass
+
+        exit_code = run_leased(
+            ["opencode", "run"],
+            api,
+            base_url="http://testserver",
+            holder="tester",
+            host_id="node-b",
+            model="qwen4-35b-a3b",
+            ceiling_s=600,
+            wait_s=60.0,
+            switch_timeout_s=10.0,
+            switch_poll_s=0.01,
+            sleep=node_lets_go_between_attempts,
+            popen=_Command,  # type: ignore[arg-type]
+            stderr=logs.append,
+        )
+
+    assert exit_code == 0
+    assert any("waiting (held)" in line for line in logs)
+    assert seen_by_command == {
+        "holder": "tester",
+        "active_model": "qwen4-35b-a3b",
+        "node_id": "node-b",
+    }
+
+
 def test_cold_request_waits_for_drain_and_load_budget_before_503(tmp_path: Path) -> None:
     node = FakeNodeClientServer(switch_polls_until_ready=10_000)
     node.drain_timeout_s = node.cold_warmup_timeout_s = 1
@@ -1391,6 +1529,21 @@ def _client_nodes(*names: str, **node_options: Any) -> dict[str, FakeNodeClientS
 def _announce_all(client: TestClient, servers: Mapping[str, FakeNodeClientServer]) -> None:
     for url, node in servers.items():
         _announce(client, node.node_id, url)
+
+
+def _through(client: TestClient) -> httpx.MockTransport:
+    """Send the wrapper's real HTTP calls into the in-process gateway."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers = {k: v for k, v in request.headers.items() if k.lower() != "host"}
+        response = client.request(
+            request.method, request.url.path, content=request.content, headers=headers
+        )
+        return httpx.Response(
+            response.status_code, content=response.content, headers=response.headers
+        )
+
+    return httpx.MockTransport(handler)
 
 
 def _wait_until(predicate: Callable[[], bool], timeout: float = 8.0) -> None:
