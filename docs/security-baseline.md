@@ -141,6 +141,12 @@ keys file:
 | Auth off, node token set (loopback only) | The node token | Any other bearer, or none |
 | Auth off, no node token | Every announce, with or without a bearer | Nothing |
 
+A valid announce returns `202 Accepted` when it creates or refreshes a client-discovered entry.
+An announce with a valid node token for an operator-managed static entry returns `409` with
+`error.code=node_not_client_discovered` and leaves that entry unchanged. The
+[per-node credential specification](specs/20261220-per-node-credentials.md) proposes replacing the
+shared node token; it does not change the current configuration.
+
 `PATCH` and `DELETE` on `/v1/nodes/announce` edit or remove a node whose id is `announce`, and
 take a key like every other node route.
 
