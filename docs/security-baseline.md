@@ -263,8 +263,11 @@ its token.
 caller-supplied `client_id` is a required argument on both methods; there is no "unknown" case
 here since these are trusted Python calls, not untrusted network requests.
 
-Configure log level/destination the same way as the rest of this app (standard `logging` module
-config) — nothing audit-specific to set up beyond that.
+A gateway started with `llm-home-lab` writes these lines at `INFO` to standard error, through the
+same handler and `INFO:` prefix as uvicorn's own startup lines, so they land wherever its output
+goes (a terminal, a service log, `docker logs`). Code that builds the app itself and sets up its
+own logging must give the `llm_home_lab.audit` logger a handler at `INFO`: without one, Python's
+default `WARNING` level drops every audit line.
 
 ## Secret hygiene
 
