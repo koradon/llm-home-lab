@@ -10,20 +10,20 @@ from fastapi.responses import JSONResponse
 from llm_home_lab.api.errors import error_response
 from llm_home_lab.api.middleware import METRICS_PATH
 from llm_home_lab.api.node_listing import NodeListing
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.health.fleet_probe import FleetProbe
 from llm_home_lab.health.poller import HealthPoller
 from llm_home_lab.leases.models import LEASE_HEADER
 from llm_home_lab.observability.activity_log import MAX_ACTIVITY_AGE_S, ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 
 def observability_router(
     *,
     listing: NodeListing,
-    registry: HostRegistry,
+    registry: Fleet,
     scheduling_queue: SchedulingQueue,
     metrics_registry: MetricsRegistry,
     alert_evaluator: AlertEvaluator,

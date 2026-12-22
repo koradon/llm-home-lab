@@ -2,7 +2,8 @@ from collections import deque
 from collections.abc import Callable, Collection
 from datetime import datetime
 
-from llm_home_lab.registry.registry import HostRegistry
+from llm_home_lab.fleet.changes import ChangeSignal
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.scheduling.models import QueueEntry
 
 DEFAULT_MAX_QUEUE_DEPTH = 256
@@ -17,12 +18,12 @@ class QueueFullError(Exception):
 
 
 def _has_free_capacity(
-    registry: HostRegistry,
+    registry: Fleet,
     available_host_ids: Collection[str] | None = None,
     model: str | None = None,
 ) -> bool:
     return any(
-        host.in_flight < host.effective_max_concurrent_requests(model)
+        host.has_free_slot(model)
         and (available_host_ids is None or host.host_id in available_host_ids)
         for host in registry.hosts()
     )
@@ -37,6 +38,9 @@ class SchedulingQueue:
         self._entry_models: dict[str, str] = {}
         self._tiers: dict[int, dict[str, deque[QueueEntry]]] = {}
         self._rotations: dict[int, deque[str]] = {}
+        # Wakes the waiting requests whenever one leaves the queue, which may put another at
+        # the head of its turn.
+        self.changes = ChangeSignal()
 
     def enqueue(
         self,
@@ -98,6 +102,7 @@ class SchedulingQueue:
         if len(remaining) == len(session_queue):
             return
 
+        self.changes.notify()
         if remaining:
             tier[session_id] = remaining
             return
@@ -109,7 +114,7 @@ class SchedulingQueue:
 
     def dispatch(
         self,
-        registry: HostRegistry,
+        registry: Fleet,
         at: datetime,
         available_host_ids: Collection[str] | None = None,
         request_id: str | None = None,
@@ -142,6 +147,7 @@ class SchedulingQueue:
                     rotation.append(session_id)
                 else:
                     del tier[session_id]
+                self.changes.notify()
                 return entry.request_id
 
         return None

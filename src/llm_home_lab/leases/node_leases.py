@@ -14,7 +14,9 @@ from llm_home_lab.backends.client import (
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
 from llm_home_lab.fleet.client_sync import ClientNodeSync
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_status import node_status
+from llm_home_lab.fleet.ports import ModelSwitcher, NodeStatusSource
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -29,7 +31,6 @@ from llm_home_lab.leases.reply import lease_body
 from llm_home_lab.leases.vacate import NodeVacate
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.registry.models import HostInfo, HostNotRegisteredError
-from llm_home_lab.registry.registry import HostRegistry
 
 health_logger = logging.getLogger("llm_home_lab.health")
 
@@ -38,7 +39,7 @@ class NodeLeases:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         lease_book: NodeLeaseBook,
         client_nodes: ClientNodeDirectory,
         backend_pool: BackendPool,
@@ -189,12 +190,11 @@ class NodeLeases:
         except NodeUnroutableError as exc:
             lease_book.release(lease.token, now)
             raise LeaseRefusedError(f"{host.host_id} cannot be reached: {exc}") from exc
-        switch_fn = getattr(backend, "switch_model", None)
-        if switch_fn is None:
+        if not isinstance(backend, ModelSwitcher):
             return self._body(lease, now, include_token=True, ready=True)
         ttl_s = self._ttl_s()
         try:
-            _, client_status = await switch_fn(
+            _, client_status = await backend.switch_model(
                 engine=engine, model=model_id, holder=lease.holder, ttl_s=ttl_s
             )
         except NodeClientError as exc:
@@ -243,11 +243,10 @@ class NodeLeases:
         if lease.vacate:
             async with node_state.status_lock:
                 return await self._vacate.heartbeat(lease, now, backend, node_state)
-        get_status = getattr(backend, "get_status", None)
-        if get_status is None:
+        if not isinstance(backend, NodeStatusSource):
             return self._body(lease, now, include_token=False, ready=True)
         try:
-            client_status: ClientStatusSnapshot | None = await get_status()
+            client_status: ClientStatusSnapshot | None = await backend.get_status()
         except NodeAuthenticationError:
             return self._body(
                 lease, now, include_token=False, ready=False, state="authentication_refused"
@@ -266,16 +265,15 @@ class NodeLeases:
                 self._client_sync.apply_capabilities(
                     host.host_id, node_state.capabilities, client_status, now
                 )
-            switch_fn = getattr(backend, "switch_model", None)
             if (
-                switch_fn is not None
+                isinstance(backend, ModelSwitcher)
                 and client_status.active_engine
                 and client_status.active_model
                 and client_status.holder == lease.holder
             ):
                 ttl_s = self._ttl_s()
                 try:
-                    _, renewed = await switch_fn(
+                    _, renewed = await backend.switch_model(
                         engine=client_status.active_engine,
                         model=client_status.active_model,
                         holder=lease.holder,
@@ -306,11 +304,10 @@ class NodeLeases:
         except NodeUnroutableError as exc:
             health_logger.warning("client holder release skipped on %s: %s", host_id, exc)
             return
-        release_fn = getattr(backend, "release_holder", None)
-        if release_fn is None:
+        if not isinstance(backend, ModelSwitcher):
             return
         try:
-            await release_fn(holder=holder, force=force)
+            await backend.release_holder(holder=holder, force=force)
         except BackendError as exc:
             health_logger.warning("client holder release failed on %s: %s", host_id, exc)
 

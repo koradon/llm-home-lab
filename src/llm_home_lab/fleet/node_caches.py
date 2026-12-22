@@ -4,14 +4,14 @@ from dataclasses import dataclass
 
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.external_load import ExternalLoadBook
-from llm_home_lab.registry.registry import HostRegistry
 
 
 @dataclass(frozen=True)
 class NodeCaches:
-    registry: HostRegistry
+    registry: Fleet
     backend_pool: BackendPool
     external_loads: ExternalLoadBook
     router_model_catalog: RouterModelCatalog

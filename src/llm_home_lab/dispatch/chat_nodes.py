@@ -10,12 +10,13 @@ from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.backends.route_fallback import RouteFallbackBackend
 from llm_home_lab.dispatch.silence_check import NodeChatBook, SilenceCheck, StatusReadSkipped
 from llm_home_lab.fleet.client_nodes import is_client_host
+from llm_home_lab.fleet.fleet import Fleet
+from llm_home_lab.fleet.ports import NodeStatusSource
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.placement.model_placement import ModelPlacement
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.models import HostInfo, HostNotRegisteredError
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.models import RoutingCandidate
 
 # The gateway's log setup sends the "llm_home_lab.api" logger to its own handler at INFO, so the
@@ -27,7 +28,7 @@ class ChatNodes:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         backend_pool: BackendPool,
         health_monitor: HealthMonitor,
         router_model_catalog: RouterModelCatalog,
@@ -82,14 +83,13 @@ class ChatNodes:
                 continue
             if model is not None and self._model_discovery.router_swap_blocks(host, model):
                 continue
-            effective_max = host.effective_max_concurrent_requests(model)
-            if host.in_flight >= effective_max:
+            if not host.has_free_slot(model):
                 continue
             # No real latency measurement yet (see routing spec's Open Questions), so use
             # each host's current load relative to its own capacity as a least-connections
             # proxy — otherwise every request ties and falls back to alphabetical backend_id,
             # filling one host before ever trying the others.
-            load_ratio = host.in_flight / effective_max
+            load_ratio = host.in_flight / host.effective_max_concurrent_requests(model)
             candidates.append(
                 RoutingCandidate(
                     backend=backend_pool.backend_for(host.host_id, host.capabilities),
@@ -130,8 +130,8 @@ class ChatNodes:
         backend_pool = self._backend_pool
         registry = self._registry
         targets = backend_pool.route_for(host.host_id, host.capabilities).read_targets()
-        if not targets or not hasattr(
-            backend_pool.get(host.host_id, host.capabilities, targets[0].url), "get_status"
+        if not targets or not isinstance(
+            backend_pool.get(host.host_id, host.capabilities, targets[0].url), NodeStatusSource
         ):
             return None
 
@@ -153,14 +153,10 @@ class ChatNodes:
             # No address left to try means every one failed: that is a miss, not a skip.
             targets = [] if route is None else route.read_targets()
             for target in targets:
-                get_status = getattr(
-                    backend_pool.get(host.host_id, current.capabilities, target.url),
-                    "get_status",
-                    None,
-                )
-                if get_status is None:
+                backend = backend_pool.get(host.host_id, current.capabilities, target.url)
+                if not isinstance(backend, NodeStatusSource):
                     return None
-                status: ClientStatusSnapshot | None = await get_status()
+                status: ClientStatusSnapshot | None = await backend.get_status()
                 if status is not None:
                     return status
             return None

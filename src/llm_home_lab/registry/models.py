@@ -91,8 +91,37 @@ class HostCapacity:
     max_concurrent_requests: int
 
 
+class NoFreeSlotError(Exception):
+    """The node already runs as many chats as its slot count for the model allows."""
+
+    def __init__(self, node_id: str, model: str | None, in_use: int) -> None:
+        for_model = f" for model {model!r}" if model else ""
+        super().__init__(f"node {node_id!r} has no free slot{for_model} ({in_use} in use)")
+        self.node_id = node_id
+        self.model = model
+
+
+class NoSlotHeldError(Exception):
+    """A slot is given back that the node does not hold."""
+
+    def __init__(self, node_id: str, model: str | None) -> None:
+        for_model = f" for model {model!r}" if model else ""
+        super().__init__(f"node {node_id!r} holds no slot{for_model} to give back")
+        self.node_id = node_id
+        self.model = model
+
+
 @dataclass
-class HostInfo:
+class Node:
+    """One registered node and the chats it runs: the aggregate that owns the node's slots.
+
+    ``in_flight`` counts every chat the gateway runs on the node, and ``in_flight_by_model``
+    the ones that named a model. A slot is reserved only while ``in_flight`` is below the
+    slot count for the chat's model, so reserving never takes the node past it. A new
+    registration can still lower the slot count below chats already running; those keep
+    their slots until they end.
+    """
+
     host_id: str
     capabilities: HostCapabilities
     capacity: HostCapacity
@@ -101,6 +130,29 @@ class HostInfo:
     registration_id: object = field(default_factory=object, repr=False, compare=False)
     in_flight_by_model: dict[str, int] = field(default_factory=dict)
     router_inventory_epoch: object = field(default_factory=object, repr=False, compare=False)
+
+    def has_free_slot(self, model: str | None = None) -> bool:
+        return self.in_flight < self.effective_max_concurrent_requests(model)
+
+    def reserve_slot(self, model: str | None = None) -> None:
+        """Take one chat's slot, counted for ``model`` when it names one."""
+        if not self.has_free_slot(model):
+            raise NoFreeSlotError(self.host_id, model, self.in_flight)
+        self.in_flight += 1
+        if model:
+            self.in_flight_by_model[model] = self.in_flight_by_model.get(model, 0) + 1
+
+    def release_slot(self, model: str | None = None) -> None:
+        """Give back one chat's slot taken with ``reserve_slot`` for the same model."""
+        if self.in_flight <= 0 or (model and self.in_flight_by_model.get(model, 0) <= 0):
+            raise NoSlotHeldError(self.host_id, model)
+        self.in_flight -= 1
+        if model:
+            remaining = self.in_flight_by_model[model] - 1
+            if remaining > 0:
+                self.in_flight_by_model[model] = remaining
+            else:
+                del self.in_flight_by_model[model]
 
     def _resolved_model_limits(self, model: str | None = None) -> ModelLimits | None:
         limits = self.capabilities.model_limits
@@ -128,6 +180,10 @@ class HostInfo:
         return self.capabilities.context_window
 
 
+# The older name, which most of the code still uses for a node.
+HostInfo = Node
+
+
 class HostNotRegisteredError(Exception):
     """The referenced host_id has no active registration."""
 
@@ -141,6 +197,9 @@ __all__ = [
     "HostNotRegisteredError",
     "ModelLimits",
     "NetworkType",
+    "NoFreeSlotError",
+    "NoSlotHeldError",
+    "Node",
     "NodeAddress",
     "SwapMode",
     "merge_addresses",

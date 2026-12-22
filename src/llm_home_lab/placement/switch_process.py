@@ -3,13 +3,14 @@
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
-from llm_home_lab.backends.base import BackendError, BackendResponseError
-from llm_home_lab.backends.client import ClientStatusSnapshot, NodeClientBackend
+from llm_home_lab.backends.base import BackendError, BackendResponseError, ChatBackend
+from llm_home_lab.backends.client import ClientStatusSnapshot
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.fleet.client_nodes import AutomaticSwitch, ClientNodeState
 from llm_home_lab.fleet.node_state import NodeState
+from llm_home_lab.fleet.ports import ModelSwitcher
 from llm_home_lab.placement.switch_rules import SwitchRefusal
 from llm_home_lab.registry.models import HostInfo
 
@@ -18,6 +19,10 @@ if TYPE_CHECKING:
 
 # Switch failures are logged beside the other node health warnings.
 logger = logging.getLogger("llm_home_lab.health")
+
+
+class SwitchingBackend(ChatBackend, ModelSwitcher, Protocol):
+    """A node's chat backend that can also switch its model, as a switch needs both."""
 
 
 class ClientSwitchProcess:
@@ -42,7 +47,7 @@ class ClientSwitchProcess:
         placement: "ModelPlacement",
         host: HostInfo,
         state: ClientNodeState,
-        backend: NodeClientBackend,
+        backend: SwitchingBackend,
         operation: AutomaticSwitch,
         drain_s: int,
         load_s: int,

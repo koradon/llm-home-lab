@@ -1,12 +1,12 @@
 """Health results scoped to the node registration they are about."""
 
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.registry.models import HostInfo, HostNotRegisteredError
-from llm_home_lab.registry.registry import HostRegistry
 
 
 class RegistrationHealth:
-    def __init__(self, registry: HostRegistry, health_monitor: HealthMonitor) -> None:
+    def __init__(self, registry: Fleet, health_monitor: HealthMonitor) -> None:
         self._registry = registry
         self._health_monitor = health_monitor
 

@@ -2,8 +2,8 @@ import math
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.observability.models import HostCompletionStats, SliSnapshot
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 
@@ -133,7 +133,7 @@ class MetricsRegistry:
             samples.popleft()
 
     def snapshot(
-        self, at: datetime, registry: HostRegistry, scheduling_queue: SchedulingQueue
+        self, at: datetime, registry: Fleet, scheduling_queue: SchedulingQueue
     ) -> SliSnapshot:
         for samples in self._requests.values():
             self._evict(samples, at, timestamp_index=2)
@@ -202,7 +202,7 @@ class MetricsRegistry:
         )
 
     def render_prometheus(
-        self, at: datetime, registry: HostRegistry, scheduling_queue: SchedulingQueue
+        self, at: datetime, registry: Fleet, scheduling_queue: SchedulingQueue
     ) -> str:
         snapshot = self.snapshot(at, registry, scheduling_queue)
         lines = [

@@ -35,7 +35,9 @@ from llm_home_lab.dispatch.outcomes import (
 from llm_home_lab.dispatch.silence_check import SilenceCheck, watch_for_lost_chat
 from llm_home_lab.dispatch.slot_stream import SlotStream
 from llm_home_lab.dispatch.stream import noting_first_output, stream_chunks
+from llm_home_lab.fleet.changes import wait_for_change
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.model_slots import ModelSlots
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
@@ -48,7 +50,6 @@ from llm_home_lab.placement.model_discovery import ModelDiscovery, router_autolo
 from llm_home_lab.placement.model_placement import ModelPlacement
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.routing.engine import RoutingEngine
 from llm_home_lab.routing.models import NoAvailableBackendError, RoutingCandidate
 from llm_home_lab.scheduling.queue import SchedulingQueue
@@ -58,7 +59,9 @@ from llm_home_lab.scheduling.queue import SchedulingQueue
 class DispatchSettings:
     # How long a chat waits in the queue for a node before it is refused.
     wait_timeout_s: float
-    # How often a waiting chat looks for a node again.
+    # The longest a waiting chat goes without looking for a node again. A freed slot, a node
+    # registering or leaving, and another chat leaving the queue wake it sooner; other changes,
+    # such as health, model loads and switches, are seen at this interval.
     poll_interval_s: float
 
 
@@ -203,7 +206,7 @@ class DispatchChat:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         router: RoutingEngine,
         scheduling_queue: SchedulingQueue,
         lease_book: NodeLeaseBook,
@@ -582,7 +585,10 @@ class DispatchChat:
                 ):
                     self._model_placement.start_switch(request.model, attempted)
                 self._model_placement.maybe_scale_out(request.model)
-                await asyncio.sleep(min(self._settings.poll_interval_s, remaining))
+                await wait_for_change(
+                    (self._registry.changes, self._scheduling_queue.changes),
+                    timeout=min(self._settings.poll_interval_s, remaining),
+                )
                 self._take_finished_discoveries(admission, discovery_tasks)
                 self._start_discoveries(admission, discovery_tasks)
                 candidates = self._current_candidates(admission)

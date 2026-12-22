@@ -1,13 +1,13 @@
 """Taking and giving back one chat's slot on a node for a model."""
 
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.placement.model_discovery import router_autoload_models
 from llm_home_lab.registry.models import HostInfo, HostNotRegisteredError
-from llm_home_lab.registry.registry import HostRegistry
 
 
 class ModelSlots:
-    def __init__(self, registry: HostRegistry, client_nodes: ClientNodeDirectory) -> None:
+    def __init__(self, registry: Fleet, client_nodes: ClientNodeDirectory) -> None:
         self._registry = registry
         self._client_nodes = client_nodes
 

@@ -16,25 +16,25 @@ from llm_home_lab.api.lease_runtime import (
 )
 from llm_home_lab.api.schemas import NodeLeaseCreateRequest, NodeLeaseForceReleaseRequest
 from llm_home_lab.backends.base import BackendError
-from llm_home_lab.backends.client import NodeClientBackend
-from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend, ModelNotResidentError
+from llm_home_lab.backends.llamaserver import ModelNotResidentError
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.dispatch.errors import ModelNotAvailableError
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
+from llm_home_lab.fleet.fleet import Fleet
+from llm_home_lab.fleet.ports import SplashTokenCounter, TokenCounter
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import LEASE_HEADER, LeaseEndedError, LeaseNotHeldError
 from llm_home_lab.leases.node_leases import NodeLeases
 from llm_home_lab.placement.model_discovery import router_autoload_models
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 
 
 def lease_router(
     *,
     node_leases: NodeLeases,
     lease_book: NodeLeaseBook,
-    registry: HostRegistry,
+    registry: Fleet,
     client_nodes: ClientNodeDirectory,
     backend_pool: BackendPool,
     lease_gateway_build: str,
@@ -91,7 +91,7 @@ def lease_router(
 
     def _lease_runtime_target(
         http_request: Request,
-    ) -> tuple[HostInfo, LlamaCPPServerBackend | NodeClientBackend, str, Callable[[], None]]:
+    ) -> tuple[HostInfo, TokenCounter, str, Callable[[], None]]:
         tokens = set(http_request.headers.getlist(LEASE_HEADER))
         if len(tokens) > 1:
             raise LeaseNotHeldError("conflicting lease headers")
@@ -117,9 +117,9 @@ def lease_router(
         else:
             active_engine = "llama-cpp"
         backend = backend_pool.backend_for(host.host_id, host.capabilities)
-        if not isinstance(backend, LlamaCPPServerBackend | NodeClientBackend):
+        if not isinstance(backend, TokenCounter):
             raise BackendError("leased backend does not support this route")
-        if active_engine == "splash" and not isinstance(backend, NodeClientBackend):
+        if active_engine == "splash" and not isinstance(backend, SplashTokenCounter):
             raise BackendError("leased backend does not support Splash on this route")
 
         def check_lease() -> None:
@@ -131,7 +131,7 @@ def lease_router(
     @router.get("/v1/lease/runtime")
     async def lease_runtime(http_request: Request, response: Response) -> dict[str, object]:
         host, backend, active_engine, check_lease = _lease_runtime_target(http_request)
-        if active_engine == "splash" and isinstance(backend, NodeClientBackend):
+        if active_engine == "splash" and isinstance(backend, SplashTokenCounter):
             splash_attestation = await backend.attest_splash(check_lease)
             state = client_nodes.get(host.host_id)
             entry = (
@@ -186,7 +186,7 @@ def lease_router(
             )
         check_lease()
         allowed = host.capabilities.allowed_models
-        if active_engine == "splash" and isinstance(backend, NodeClientBackend):
+        if active_engine == "splash" and isinstance(backend, SplashTokenCounter):
             if allowed is not None and payload.model not in allowed:
                 raise ModelNotAvailableError(
                     "requested model is not enabled for lease runtime on the leased node"

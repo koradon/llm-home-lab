@@ -13,14 +13,15 @@ from llm_home_lab.backends.client import (
 )
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, ClientNodeState, is_client_host
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_state import NodeState
 from llm_home_lab.fleet.node_status import node_enabled
+from llm_home_lab.fleet.ports import NodeStatusSource
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.placement.model_placement import ClientNodeReader
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus
 from llm_home_lab.registry.models import HostCapacity, HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 
 
 def vacated_for(status: ClientStatusSnapshot, holder: str) -> bool:
@@ -40,7 +41,7 @@ class ClientNodeSync:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         client_nodes: ClientNodeDirectory,
         backend_pool: BackendPool,
         health: RegistrationHealth,
@@ -166,16 +167,14 @@ class ClientNodeSync:
             self._health.of(host).record_probe(host.host_id, False, now)
             self._record_unavailable(host.host_id, now)
             return {"id": host.host_id, "healthy": False, "detail": str(exc)}
-        get_status = getattr(backend, "get_status", None)
-        get_capabilities = getattr(backend, "get_capabilities", None)
-        if get_status is None or get_capabilities is None:
+        if not isinstance(backend, NodeStatusSource):
             health = await backend.check_health()
             now = self._health_now()
             self._health.of(host).record_probe(host.host_id, health.healthy, now)
             return {"id": host.host_id, "healthy": health.healthy, "detail": health.detail}
 
         try:
-            status: ClientStatusSnapshot | None = await get_status()
+            status: ClientStatusSnapshot | None = await backend.get_status()
         except NodeAuthenticationError as exc:
             if not self.is_same_client(host, state):
                 return {
@@ -212,7 +211,7 @@ class ClientNodeSync:
         )
         if needs_caps:
             try:
-                caps: ClientCapabilitiesSnapshot | None = await get_capabilities()
+                caps: ClientCapabilitiesSnapshot | None = await backend.get_capabilities()
             except NodeAuthenticationError as exc:
                 if self.is_same_client(host, state):
                     state.catalog_stale = True

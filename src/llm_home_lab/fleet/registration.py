@@ -7,6 +7,7 @@ from typing import Any
 
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
 from llm_home_lab.fleet.client_sync import ClientNodeSync
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.node_caches import NodeCaches
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -18,7 +19,6 @@ from llm_home_lab.registry.models import (
     NodeAddress,
     merge_addresses,
 )
-from llm_home_lab.registry.registry import HostRegistry
 
 # The fields of an operator's node change that belong to the node's capabilities and to its
 # capacity; addresses are merged on their own.
@@ -63,7 +63,7 @@ class NodeRegistration:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         client_nodes: ClientNodeDirectory,
         router_model_catalog: RouterModelCatalog,
         health_monitor: HealthMonitor,

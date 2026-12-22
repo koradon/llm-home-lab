@@ -20,8 +20,10 @@ from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.fleet.client_nodes import is_client_host
 from llm_home_lab.fleet.client_sync import ClientNodeSync, answers_as_node
+from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.model_slots import ModelSlots
 from llm_home_lab.fleet.node_caches import NodeCaches
+from llm_home_lab.fleet.ports import NodeStatusSource, RouterModelStateSource
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -36,7 +38,6 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog, servable_models
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import HostInfo
-from llm_home_lab.registry.registry import HostRegistry
 from llm_home_lab.registry.route import ProbeOutcome
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
@@ -56,7 +57,7 @@ class FleetProbe:
     def __init__(
         self,
         *,
-        registry: HostRegistry,
+        registry: Fleet,
         backend_pool: BackendPool,
         health_monitor: HealthMonitor,
         health: RegistrationHealth,
@@ -125,7 +126,7 @@ class FleetProbe:
             probe_now = self._health_now()
             if not self._health_monitor.is_healthy(host.host_id, probe_now):
                 return
-            if current.in_flight >= current.effective_max_concurrent_requests(entry.id):
+            if not current.has_free_slot(entry.id):
                 continue
 
             trial_owned = False
@@ -203,10 +204,9 @@ class FleetProbe:
                     self._health.of(host).release_model_trial(host.host_id, entry.id)
 
     async def _check_route_leg(self, host: HostInfo, backend: ChatBackend) -> ProbeOutcome:
-        get_capabilities = getattr(backend, "get_capabilities", None)
         try:
-            if get_capabilities is not None:
-                snapshot = await get_capabilities()
+            if isinstance(backend, NodeStatusSource):
+                snapshot = await backend.get_capabilities()
                 if snapshot is None:
                     return "down"
                 return "up" if answers_as_node(host, snapshot) else "wrong_node"
@@ -269,16 +269,16 @@ class FleetProbe:
         external_loads = self._external_loads
         router_model_catalog = self._router_model_catalog
         if host.capabilities.swap_mode == "router":
-            list_states = getattr(backend, "list_model_states", None)
+            state_source = backend if isinstance(backend, RouterModelStateSource) else None
             epoch = (
                 object()
                 if router_autoload_models(host).intersection(host.in_flight_by_model)
                 else host.router_inventory_epoch
             )
-            states = await list_states() if list_states is not None else None
+            states = await state_source.list_model_states() if state_source is not None else None
             if host.router_inventory_epoch is epoch:
                 router_model_catalog.sync(host.host_id, states)
-            if list_states is not None and host.capabilities.allowed_models is None:
+            if state_source is not None and host.capabilities.allowed_models is None:
                 router_model_catalog.remember_inventory(
                     host, None if states is None else servable_models(states)
                 )
