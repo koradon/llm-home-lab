@@ -30,6 +30,7 @@ from llm_home_lab.dispatch.dispatch_chat import (
 )
 from llm_home_lab.dispatch.errors import ModelNotAvailableError
 from llm_home_lab.dispatch.silence_check import NodeChatBook
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
 from llm_home_lab.fleet.client_sync import ClientNodeSync
 from llm_home_lab.fleet.model_slots import ModelSlots
@@ -39,9 +40,6 @@ from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import ReservableHost
-from llm_home_lab.observability.activity_log import ActivityLog
-from llm_home_lab.observability.completion_log import CompletionLog
-from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.placement.model_placement import ModelPlacement, PlacementSettings
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -120,6 +118,7 @@ class _Fleet:
     ) -> None:
         self.registry = HostRegistry(str(tmp_path / "registry.db"))
         self.lease_book = NodeLeaseBook()
+        self.events = EventBus()
         health_monitor = HealthMonitor()
         self.scheduling_queue = SchedulingQueue()
         client_nodes = ClientNodeDirectory()
@@ -153,6 +152,7 @@ class _Fleet:
                 max_nodes_per_model=None,
                 poll_interval_s=0.05,
             ),
+            events=self.events,
             lease_now=_now,
             health_now=_now,
         )
@@ -180,6 +180,7 @@ class _Fleet:
                 router_model_catalog=catalog,
                 client_nodes=client_nodes,
             ),
+            events=self.events,
         )
         self.dispatch_chat = DispatchChat(
             registry=self.registry,
@@ -208,9 +209,7 @@ class _Fleet:
                 silence_clock=time.monotonic,
                 silence_sleep=asyncio.sleep,
             ),
-            metrics_registry=MetricsRegistry(),
-            completion_log=CompletionLog(),
-            activity_log=ActivityLog(),
+            events=self.events,
             settings=DispatchSettings(wait_timeout_s=wait_timeout_s, poll_interval_s=0.01),
             health_now=_now,
             lease_now=_now,

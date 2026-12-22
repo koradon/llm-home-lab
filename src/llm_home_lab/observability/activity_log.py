@@ -2,12 +2,14 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+
+from llm_home_lab.dispatch.events import ChatEndStatus
 
 DEFAULT_ACTIVITY_BUFFER_SIZE = 500
 MAX_ACTIVITY_AGE_S = 31_536_000
 
-ActivityStatus = Literal["completed", "failed", "loading"]
+# An activity record's status is how its chat request ended.
+ActivityStatus = ChatEndStatus
 
 
 @dataclass(frozen=True, slots=True)

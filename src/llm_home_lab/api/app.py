@@ -28,6 +28,7 @@ from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.dispatch.chat_nodes import ChatNodes
 from llm_home_lab.dispatch.dispatch_chat import DispatchChat, DispatchSettings
 from llm_home_lab.dispatch.silence_check import NodeChatBook
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory
 from llm_home_lab.fleet.client_sync import ClientNodeSync
 from llm_home_lab.fleet.fleet import Fleet
@@ -46,6 +47,12 @@ from llm_home_lab.observability.activity_log import ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.observability.subscriptions import (
+    subscribe_activity_log,
+    subscribe_alerts,
+    subscribe_completion_log,
+    subscribe_metrics,
+)
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.placement.model_placement import ModelPlacement, PlacementSettings
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -90,6 +97,7 @@ def create_app(
     backend_pool: BackendPool | None = None,
     client_nodes: ClientNodeDirectory | None = None,
     router_model_catalog: RouterModelCatalog | None = None,
+    events: EventBus | None = None,
 ) -> FastAPI:
     if auth_enabled and key_store is None:
         raise ValueError("key_store is required when auth_enabled is True")
@@ -98,6 +106,12 @@ def create_app(
     completion_log = completion_log or CompletionLog()
     activity_log = activity_log or ActivityLog()
     lease_book = lease_book or NodeLeaseBook(lease_settings)
+    # A caller's own bus lets it subscribe to what the contexts publish, beside observability.
+    events = events or EventBus()
+    subscribe_metrics(events, metrics_registry)
+    subscribe_completion_log(events, completion_log)
+    subscribe_activity_log(events, activity_log)
+    subscribe_alerts(events, alert_evaluator, metrics_registry, registry, scheduling_queue)
 
     def _lease_now() -> datetime:
         if lease_clock is None:
@@ -141,6 +155,7 @@ def create_app(
             max_nodes_per_model=max_nodes_per_model,
             poll_interval_s=dispatch_poll_interval,
         ),
+        events=events,
         lease_now=_lease_now,
         health_now=_health_now,
     )
@@ -176,9 +191,7 @@ def create_app(
         model_discovery=model_discovery,
         slots=slots,
         caches=caches,
-        alert_evaluator=alert_evaluator,
-        metrics_registry=metrics_registry,
-        scheduling_queue=scheduling_queue,
+        events=events,
         health_now=_health_now,
         lease_now=_lease_now,
     )
@@ -206,9 +219,7 @@ def create_app(
             silence_clock=silence_clock or time.monotonic,
             silence_sleep=silence_sleep or asyncio.sleep,
         ),
-        metrics_registry=metrics_registry,
-        completion_log=completion_log,
-        activity_log=activity_log,
+        events=events,
         settings=DispatchSettings(
             wait_timeout_s=dispatch_wait_timeout, poll_interval_s=dispatch_poll_interval
         ),
@@ -227,6 +238,7 @@ def create_app(
         vacate=NodeVacate(
             lease_book=lease_book, client_nodes=client_nodes, backend_pool=backend_pool
         ),
+        events=events,
         lease_now=_lease_now,
         health_now=_health_now,
     )
@@ -237,6 +249,7 @@ def create_app(
         health_monitor=health_monitor,
         client_sync=client_sync,
         caches=caches,
+        events=events,
     )
     listing = NodeListing(
         registry=registry,

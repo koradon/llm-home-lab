@@ -19,6 +19,7 @@ from llm_home_lab.backends.client import (
     parse_status,
 )
 from llm_home_lab.backends.pool import BackendPool
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import AutomaticSwitch, ClientNodeDirectory, ClientNodeState
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -209,6 +210,7 @@ class Fleet:
         self.leases = NodeLeaseBook(LeaseSettings(min_active_nodes=0))
         self.queue = SchedulingQueue()
         self.pool = BackendPool({"client": self._backend})
+        self.events = EventBus()
         self.settings = PlacementSettings(
             **{
                 "min_model_dwell_s": 30.0,
@@ -233,6 +235,7 @@ class Fleet:
                 is_enabled=lambda host_id: True,
             ),
             settings=self.settings,
+            events=self.events,
             lease_now=lambda: NOW,
             health_now=lambda: NOW,
         )

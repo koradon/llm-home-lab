@@ -76,3 +76,12 @@ _Avoid_: owner, user
 A lease that asks a client node to finish its chats and stop its engine, so the whole node is
 lent with no model loaded.
 _Avoid_: drain, which only finishes chats, and empty lease
+
+### Observability
+
+**Domain event**:
+A fact one context publishes once it has happened, named in the past tense, such as a node
+announced or a lease granted. Observability records the ones it subscribes to; the publisher
+waits for no answer.
+_Avoid_: change signal, which only wakes a chat waiting in the queue and carries no fact;
+message; notification

@@ -1,5 +1,5 @@
 """The tail of a streamed chat: the backend's chunks as server-sent events, and what the chat's
-end records about its node."""
+end records about its node and publishes about its answer."""
 
 import asyncio
 import json
@@ -19,16 +19,15 @@ from llm_home_lab.backends.base import (
 )
 from llm_home_lab.backends.http_stream import closing_chunks
 from llm_home_lab.chat.models import ChatCompletionRequest
+from llm_home_lab.dispatch.events import ChatCompleted, ChatEndStatus, TokenUsage
 from llm_home_lab.dispatch.outcomes import (
     completion_is_healthy,
     log_backend_request_rejection,
     log_completion_usage,
     request_rejection,
 )
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.health.monitor import HealthMonitor
-from llm_home_lab.observability.activity_log import ActivityStatus
-from llm_home_lab.observability.completion_log import CompletionLog
-from llm_home_lab.observability.metrics import MetricsRegistry
 
 
 async def noting_first_output(
@@ -45,15 +44,14 @@ async def noting_first_output(
 async def stream_chunks(
     backend: ChatBackend,
     request: ChatCompletionRequest,
-    metrics_registry: MetricsRegistry,
-    completion_log: CompletionLog,
+    events: EventBus,
     health_of: Callable[[], HealthMonitor],
     backend_id: str,
     *,
     router_mode: bool = False,
     backend_model: str | None = None,
     health_clock: Callable[[], datetime] | None = None,
-    on_activity_finish: Callable[[ActivityStatus], None] | None = None,
+    on_activity_finish: Callable[[ChatEndStatus], None] | None = None,
     request_id: str = "",
 ) -> AsyncGenerator[str, None]:
     def _health_now() -> datetime:
@@ -69,7 +67,7 @@ async def stream_chunks(
     last_finish_reason: str | None = None
     emitted = False
 
-    def _finish_activity(status: ActivityStatus) -> None:
+    def _finish_activity(status: ChatEndStatus) -> None:
         if on_activity_finish is not None:
             on_activity_finish(status)
 
@@ -153,37 +151,31 @@ async def stream_chunks(
         is_healthy_completion = completion_is_healthy(
             saw_content, saw_tool_calls, last_finish_reason
         )
+        token_usage = None
         if usage is not None:
-            prompt_tokens = int(usage.get("prompt_tokens") or 0)
-            completion_tokens = int(usage.get("completion_tokens") or 0)
-            cached_tokens = extract_cached_tokens(usage)
-            metrics_registry.record_token_usage(
-                backend_id,
-                prompt_tokens,
-                completion_tokens,
-                datetime.now(UTC),
-                model=request.model,
-                cached_tokens=cached_tokens,
+            token_usage = TokenUsage(
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                cached_tokens=extract_cached_tokens(usage),
             )
             log_completion_usage(
                 request_id,
                 backend_id,
                 request.model,
-                prompt_tokens,
-                completion_tokens,
-                cached_tokens,
+                token_usage.prompt_tokens,
+                token_usage.completion_tokens,
+                token_usage.cached_tokens,
             )
-            if is_healthy_completion:
-                metrics_registry.record_host_completion(
-                    backend_id,
-                    stream_latency_ms,
-                    prompt_tokens,
-                    completion_tokens,
-                    datetime.now(UTC),
-                    model=request.model,
-                )
-        if is_healthy_completion:
-            completion_log.record(backend_id, datetime.now(UTC), model=request.model)
+        events.publish(
+            ChatCompleted(
+                node_id=backend_id,
+                model=request.model,
+                at=datetime.now(UTC),
+                latency_ms=stream_latency_ms,
+                healthy=is_healthy_completion,
+                usage=token_usage,
+            )
+        )
         if router_mode:
             health_of().record_model_probe(
                 backend_id, request.model, healthy=is_healthy_completion, at=_health_now()

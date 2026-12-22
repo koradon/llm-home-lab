@@ -26,6 +26,7 @@ from llm_home_lab.backends.base import (
 from llm_home_lab.backends.llamaserver import LlamaCPPServerBackend
 from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.dispatch.stream import stream_chunks as _stream_chunks
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import LeaseSettings, ReservableHost
@@ -1809,8 +1810,7 @@ async def test_stream_chunks_aclose_releases_outstanding_model_trial():
     chunks = _stream_chunks(
         _HangingStreamBackend(),
         ChatCompletionRequest(model="broken", messages=[{"role": "user", "content": "hi"}]),
-        MetricsRegistry(),
-        CompletionLog(),
+        EventBus(),
         lambda: health_monitor,
         "mini-1",
         router_mode=True,

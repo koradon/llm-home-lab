@@ -18,17 +18,17 @@ from llm_home_lab.backends.base import (
 from llm_home_lab.backends.client import NodeAuthenticationError
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
+from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.client_nodes import is_client_host
 from llm_home_lab.fleet.client_sync import ClientNodeSync, answers_as_node
 from llm_home_lab.fleet.fleet import Fleet
 from llm_home_lab.fleet.model_slots import ModelSlots
 from llm_home_lab.fleet.node_caches import NodeCaches
 from llm_home_lab.fleet.ports import NodeStatusSource, RouterModelStateSource
+from llm_home_lab.health.events import FleetProbed
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.health.registration_health import RegistrationHealth
 from llm_home_lab.leases.book import NodeLeaseBook
-from llm_home_lab.observability.alerts import AlertEvaluator
-from llm_home_lab.observability.metrics import MetricsRegistry
 from llm_home_lab.placement.model_discovery import (
     ModelDiscovery,
     inventory_readers,
@@ -39,7 +39,6 @@ from llm_home_lab.placement.router_model_catalog import RouterModelCatalog, serv
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus, LoadProbe
 from llm_home_lab.registry.models import HostInfo
 from llm_home_lab.registry.route import ProbeOutcome
-from llm_home_lab.scheduling.queue import SchedulingQueue
 
 health_logger = logging.getLogger("llm_home_lab.health")
 
@@ -69,9 +68,7 @@ class FleetProbe:
         model_discovery: ModelDiscovery,
         slots: ModelSlots,
         caches: NodeCaches,
-        alert_evaluator: AlertEvaluator,
-        metrics_registry: MetricsRegistry,
-        scheduling_queue: SchedulingQueue,
+        events: EventBus,
         health_now: Callable[[], datetime],
         lease_now: Callable[[], datetime],
     ) -> None:
@@ -87,9 +84,7 @@ class FleetProbe:
         self._model_discovery = model_discovery
         self._slots = slots
         self._caches = caches
-        self._alert_evaluator = alert_evaluator
-        self._metrics_registry = metrics_registry
-        self._scheduling_queue = scheduling_queue
+        self._events = events
         self._health_now = health_now
         self._lease_now = lease_now
 
@@ -339,9 +334,5 @@ class FleetProbe:
         reports = list(
             await asyncio.gather(*(self.probe_host(host) for host in self._registry.hosts()))
         )
-        alert_now = datetime.now(UTC)
-        self._alert_evaluator.evaluate(
-            self._metrics_registry.snapshot(alert_now, self._registry, self._scheduling_queue),
-            alert_now,
-        )
+        self._events.publish(FleetProbed(at=datetime.now(UTC)))
         return reports
