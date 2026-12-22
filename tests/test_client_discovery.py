@@ -147,7 +147,7 @@ class FakeNodeClientServer:
         return messages[0].get("content") != "Hello"
 
     async def _handle_async(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(f"{request.method} {request.url.path}")
+        self.requests.append(request.url.path)
         if self._hold_this_chat(request):
             body = json.loads(request.content.decode())
             model = body.get("model")
