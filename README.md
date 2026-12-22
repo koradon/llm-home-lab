@@ -513,7 +513,9 @@ not prove that older inference exchanges are progressing (see
 default to 10, 10 and 60 seconds. Health checks retain an independent 10-second timeout. These
 bounds remain finite when reads are explicitly unbounded. Timeouts fail without retry and return
 `504 backend_timeout` before response headers (a client node's read or write timeout before its first
-visible output returns `502 backend_delivery_uncertain` instead, after the second send, see above); an already-started stream closes on error.
+visible output returns `502 backend_delivery_uncertain` instead, after the second send, see above). A refused
+connection or a `5xx` reply before the first chunk likewise returns `503 backend_unavailable` before response
+headers, for streaming callers too; an already-started stream ends with one SSE error object and `data: [DONE]`.
 
 Disconnecting the inbound client cancels and awaits backend work before returning its node slot,
 for both response modes. Queue waits and streaming bodies closed before first iteration also

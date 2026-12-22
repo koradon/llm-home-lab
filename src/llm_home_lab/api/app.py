@@ -3397,13 +3397,10 @@ def create_app(
                     return _error_response(
                         status_code, error_message, "invalid_request_error", code
                     )
-                if not is_router_host and (
-                    isinstance(pending, BackendDeliveryUncertainError)
-                    or is_client_host(reserved_host)
-                ):
+                if not is_router_host:
                     # Headers are not sent yet, so the caller gets the error instead of a
-                    # 200 whose stream breaks on the first read, and a second send can still
-                    # follow.
+                    # 200 whose stream ends with no bytes, which OpenAI clients read as an
+                    # empty success; a client node's chat can still be sent once more.
                     chunks.discard_pending_error()
                     await chunks.aclose()
                     _health_of(reserved_host).record_probe(

@@ -249,13 +249,10 @@ def test_failing_stream_records_exactly_one_failed_row():
 
     client = _client_for(BrokenStreamBackend())
 
-    with pytest.raises(Exception):  # noqa: B017, PT011
-        with client.stream(
-            "POST",
-            "/v1/chat/completions",
-            json={"model": "gemma", "messages": [{"role": "user", "content": "z"}], "stream": True},
-        ) as response:
-            list(response.iter_text())
+    client.post(
+        "/v1/chat/completions",
+        json={"model": "gemma", "messages": [{"role": "user", "content": "z"}], "stream": True},
+    )
 
     activity = client.get("/v1/activity").json()["activity"]
     assert [entry["status"] for entry in activity] == ["failed"]
