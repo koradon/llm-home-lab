@@ -255,9 +255,26 @@ class NodeClientBackend:
         Raises ``NodeAuthenticationError`` when the node refuses the credentials (401/403).
         """
         try:
-            response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
-        except httpx.TransportError:
+            return await self.fetch_status()
+        except (BackendConnectionError, BackendTimeoutError):
             return None
+
+    async def fetch_status(self) -> ClientStatusSnapshot | None:
+        """Like ``get_status``, but a failed connection raises instead of reading as ``None``.
+
+        A refused connection or a connect timeout raises the route-fault types, so a caller can
+        tell a dead address from a node that answered badly (``None``).
+        """
+        try:
+            response = await self._client.get("/v1/node/status", timeout=self.health_timeout)
+        except httpx.ConnectTimeout as exc:
+            raise BackendConnectTimeoutError(str(exc) or "status connect timed out") from exc
+        except httpx.ConnectError as exc:
+            raise BackendUnreachableError(str(exc) or "status connection refused") from exc
+        except httpx.TimeoutException as exc:
+            raise BackendTimeoutError(str(exc) or "status request timed out") from exc
+        except httpx.TransportError as exc:
+            raise BackendConnectionError(str(exc)) from exc
         _raise_if_auth_refused(response)
         if response.status_code != 200:
             return None
@@ -288,17 +305,16 @@ class NodeClientBackend:
             response = await self._client.post(
                 "/v1/node/switch", json=body, timeout=self.health_timeout
             )
-        except httpx.TimeoutException as exc:
-            raise BackendTimeoutError(str(exc) or "node switch request timed out") from exc
         except httpx.TransportError as exc:
-            raise BackendConnectionError(str(exc)) from exc
+            raise _control_transport_error(exc, "node switch") from exc
         if response.status_code not in (200, 202):
             _raise_if_auth_refused(response)
             code, message = _extract_client_error(response)
             raise NodeClientError(response.status_code, code, message)
         parsed = _parse_json_status(response)
         if parsed is None:
-            raise BackendError("node switch returned malformed status payload")
+            # The node answered 200 or 202, so it took the switch; only the status is unreadable.
+            raise BackendDeliveryUncertainError("node switch returned malformed status payload")
         return response.status_code, parsed
 
     async def vacate_node(
@@ -340,10 +356,8 @@ class NodeClientBackend:
             response = await self._client.post(
                 "/v1/node/release", json=body, timeout=self.health_timeout
             )
-        except httpx.TimeoutException as exc:
-            raise BackendTimeoutError(str(exc) or "node release request timed out") from exc
         except httpx.TransportError as exc:
-            raise BackendConnectionError(str(exc)) from exc
+            raise _control_transport_error(exc, "node release") from exc
         if response.status_code == 204:
             return 204, None
         if response.status_code == 202:

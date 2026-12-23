@@ -53,6 +53,15 @@ class NodeStatusSource(Protocol):
 
 
 @runtime_checkable
+class ControlledNode(ModelSwitcher, NodeStatusSource, Protocol):
+    """A client node whose holder the gateway switches and releases, and whose status it reads
+    to settle a reply that was lost. ``fetch_status`` reads as ``get_status`` does, but raises
+    a failed connection instead of reading it as no status, so the route can be told."""
+
+    async def fetch_status(self) -> ClientStatusSnapshot | None: ...
+
+
+@runtime_checkable
 class InventorySource(Protocol):
     """A backend that lists the models it can serve without loading another."""
 

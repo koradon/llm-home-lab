@@ -44,8 +44,9 @@ class BackendDeliveryUncertainError(BackendError):
 
     For a chat, the backend may have started, or finished, a generation. The backend adapter
     never sends the chat again itself; the gateway sends it once more while the caller has seen
-    nothing (ADR 0029, see ``resend_reason``). For a node vacate, the node may have stopped its
-    engine, and the gateway never sends the vacate again: it reads the node's status first.
+    nothing (ADR 0029, see ``resend_reason``). For a node switch, release or vacate, the node
+    may have acted on it, and the gateway never sends it again: it reads the node's status
+    first.
     """
 
 

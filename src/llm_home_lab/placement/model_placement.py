@@ -18,6 +18,7 @@ from llm_home_lab.fleet.client_nodes import (
     is_client_host,
 )
 from llm_home_lab.fleet.fleet import Fleet
+from llm_home_lab.fleet.node_control import NodeControl
 from llm_home_lab.fleet.ports import ModelSwitcher
 from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
@@ -85,6 +86,7 @@ class ModelPlacement:
         self.reader = reader
         self.settings = settings
         self.events = events
+        self.node_control = NodeControl(registry, backend_pool)
         self._backend_pool = backend_pool
         self._health_monitor = health_monitor
         self._lease_book = lease_book

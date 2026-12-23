@@ -96,8 +96,8 @@ uses the fleet depends on `Fleet`. Every slot still passes through `Fleet.acquir
 `Fleet.release_slot`, which tests override to act at that moment.
 
 The capability ports in `fleet/ports.py` (`ModelSwitcher`, `NodeStatusSource`,
-`InventorySource`, `RouterModelStateSource`, `TokenCounter` and `SplashTokenCounter`) name what
-a backend can do beyond chat. The use cases ask `isinstance(backend, Port)` instead of naming a
+`ControlledNode`, `InventorySource`, `RouterModelStateSource`, `TokenCounter` and
+`SplashTokenCounter`) name what a backend can do beyond chat. The use cases ask `isinstance(backend, Port)` instead of naming a
 backend class or looking a method up by name, so `llm_home_lab.api` names no backend class. A
 backend offers a port when it has all of the port's methods; `tests/test_capability_ports.py`
 records which adapter offers which.

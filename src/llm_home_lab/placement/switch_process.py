@@ -9,6 +9,7 @@ from llm_home_lab.backends.base import BackendError, BackendResponseError, ChatB
 from llm_home_lab.backends.client import ClientStatusSnapshot
 from llm_home_lab.chat.models import ChatCompletionRequest, Message
 from llm_home_lab.fleet.client_nodes import AutomaticSwitch, ClientNodeState
+from llm_home_lab.fleet.node_control import NodeReleaseOutcome
 from llm_home_lab.fleet.node_state import NodeState
 from llm_home_lab.fleet.ports import ModelSwitcher
 from llm_home_lab.placement.events import ModelSwitched
@@ -65,9 +66,14 @@ class ClientSwitchProcess:
         self._reuse_holder = reuse_holder
         self._holder = placement.client_nodes.automatic_holder
         self._poll_s = min(1.0, max(0.05, placement.settings.poll_interval_s))
-        # A transport error can hide a switch the node accepted, so the node counts as claimed
-        # from the moment the request goes out. A takeover starts with the holder already held.
+        # A takeover starts with the holder already held.
         self._claimed = reuse_holder
+        # From the switch request until its outcome is known the node may hold the
+        # reservation, so a cancellation (gateway shutdown) must still settle it when the
+        # node is given back.
+        self._claim_unsettled = False
+        # A lost switch reply left the node unread, so the give-back reads it again.
+        self._needs_refresh = False
         self._ttl_s = 1
         # The switch rule the node failed when the claim step read it again, if it did.
         self.refusal: SwitchRefusal | None = None
@@ -105,7 +111,8 @@ class ClientSwitchProcess:
     async def _claim(self) -> bool:
         """Read the node again and send the switch request; ``False`` when the switch no longer
         applies: a new registration, a target the node no longer offers, a node already on the
-        target, or a switch rule the node now fails."""
+        target, or a switch rule the node now fails. Also ``False`` when the reply was lost and
+        the status read shows the node did not take the switch, or cannot be read."""
         placement = self._placement
         host, state, entry = self._host, self._state, self._operation.entry
         async with state.status_lock:
@@ -126,16 +133,41 @@ class ClientSwitchProcess:
             assert state.capabilities is not None
             self._ttl_s = max(1, state.capabilities.policy.default_holder_ttl_s)
             state.changed_at = time.monotonic()
+            self._claim_unsettled = True
+            try:
+                outcome = await placement.node_control.switch(
+                    host.host_id,
+                    state,
+                    engine=entry.engine,
+                    model=entry.id,
+                    holder=self._holder,
+                    ttl_s=self._ttl_s,
+                    drain_timeout_s=self._drain_s,
+                    warmup_timeout_s=self._load_s,
+                )
+            except BackendError:
+                self._claim_unsettled = False  # A definite failure: the node did not act.
+                raise
+            self._claim_unsettled = False
+            if outcome.verdict == "unknown":
+                self._needs_refresh = True
+                logger.warning(
+                    "automatic switch reply lost on %s and status unreadable; "
+                    "the holder TTL is the last recovery",
+                    host.host_id,
+                )
+                return False
+            if outcome.verdict == "not_taken":
+                # A holder that is ours without the target model (a chained switch) is
+                # released; any other holder is not ours to release.
+                assert outcome.status is not None
+                self._claimed = outcome.status.holder == self._holder
+                logger.warning(
+                    "automatic switch reply lost on %s; the node did not take it",
+                    host.host_id,
+                )
+                return False
             self._claimed = True
-            _, accepted = await self._backend.switch_model(
-                engine=entry.engine,
-                model=entry.id,
-                holder=self._holder,
-                ttl_s=self._ttl_s,
-                drain_timeout_s=self._drain_s,
-                warmup_timeout_s=self._load_s,
-            )
-            state.record_status(accepted)
         return True
 
     async def _wait_until_ready(self) -> ClientStatusSnapshot | None:
@@ -196,14 +228,32 @@ class ClientSwitchProcess:
                         or not self._on_target(status)
                     ):
                         break
-                    _, renewed = await self._backend.switch_model(
+                    renewal = await placement.node_control.switch(
+                        host.host_id,
+                        state,
                         engine=entry.engine,
                         model=entry.id,
                         holder=self._holder,
                         ttl_s=self._ttl_s,
+                        expires_before=status.holder_expires_at,
                     )
-                    state.record_status(renewed)
-                renew_at = time.monotonic() + self._ttl_s / 2
+                    if renewal.status is not None and renewal.status.holder != self._holder:
+                        self._claimed = False
+                        logger.warning(
+                            "automatic renewal reply lost on %s; the holder is no longer ours",
+                            host.host_id,
+                        )
+                        break
+                    if renewal.verdict == "taken":
+                        renew_at = time.monotonic() + self._ttl_s / 2
+                    else:
+                        # Not shown to have landed, so the renewal stays due. The sync below
+                        # reads the node first; an unreadable status sends nothing.
+                        logger.warning(
+                            "automatic renewal reply lost on %s; renewal %s",
+                            host.host_id,
+                            "not confirmed" if renewal.verdict == "unknown" else "not taken",
+                        )
             await asyncio.sleep(min(self._poll_s, self._ttl_s / 4))
             if self._is_same_client():
                 await placement.reader.sync(placement.registry.get(host.host_id))
@@ -216,16 +266,35 @@ class ClientSwitchProcess:
         if state.automatic is not self._operation:  # A newer switch owns the holder now.
             return
         try:
-            if self._claimed and placement.reader.is_enabled(host.host_id):
-                async with state.status_lock:
-                    try:
-                        _, status = await self._backend.release_holder(holder=self._holder)
-                        state.record_status(status)
-                    except BackendError as exc:
+            async with state.status_lock:
+                if self._claim_unsettled:
+                    seen = await placement.node_control.read_status(host.host_id)
+                    if seen is None:
                         logger.warning(
-                            "automatic holder release on %s failed: %s", host.host_id, exc
+                            "automatic switch on %s ended with the node unread; "
+                            "the holder TTL is the last recovery",
+                            host.host_id,
                         )
-                    if self._is_same_client():
-                        await placement.reader.read(placement.registry.get(host.host_id), state)
+                    else:
+                        state.record_status(seen)
+                        self._claimed = self._claimed or seen.holder == self._holder
+                if self._claimed:
+                    if placement.reader.is_enabled(host.host_id):
+                        released = await placement.node_control.release_holder(
+                            host.host_id, state, self._holder, force=False
+                        )
+                    else:
+                        released = NodeReleaseOutcome("skipped", "node is disabled")
+                    if released.outcome != "released":
+                        logger.warning(
+                            "automatic holder release on %s %s: %s",
+                            host.host_id,
+                            released.outcome,
+                            released.detail,
+                        )
+                if (
+                    self._claimed or self._claim_unsettled or self._needs_refresh
+                ) and self._is_same_client():
+                    await placement.reader.read(placement.registry.get(host.host_id), state)
         finally:
             state.automatic = None
