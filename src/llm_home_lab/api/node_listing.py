@@ -64,6 +64,21 @@ class NodeListing:
             ),
         }
 
+    def _names_throughput(
+        self, host: HostInfo, model_id: str, names: list[str], at: datetime
+    ) -> dict[str, object]:
+        """Throughput of one catalog model, counting the chats that named it by an alias."""
+        completion_log = self._completion_log
+        slots = host.effective_max_concurrent_requests(model_id)
+        tasks_per_hour = sum(
+            completion_log.tasks_per_hour_for_model(host.host_id, name, at) for name in names
+        )
+        return {
+            "window_s": completion_log.window.total_seconds(),
+            "tasks_per_hour": tasks_per_hour,
+            "tasks_per_hour_per_slot": tasks_per_hour / slots if slots else None,
+        }
+
     def _client_models(self, host: HostInfo, at: datetime) -> list[dict[str, object]] | None:
         state = self._client_nodes.get(host.host_id)
         if state is None or state.capabilities is None:
@@ -71,8 +86,12 @@ class NodeListing:
         active_engine = state.status.active_engine if state.status is not None else None
         active_model = state.status.active_model if state.status is not None else None
         items: list[dict[str, object]] = []
+        catalog_ids = {entry.id for entry in state.capabilities.models}
         for entry in state.capabilities.models:
             is_active = active_engine == entry.engine and active_model == entry.id
+            # The gateway counts a chat under the name the caller used, which may be an alias.
+            # A name that is another model's id belongs to that model.
+            names = [entry.id, *sorted(set(entry.aliases) - catalog_ids)]
             presence = "hot" if is_active else entry.presence
             items.append(
                 {
@@ -90,9 +109,9 @@ class NodeListing:
                         RouterModelStatus.LOADED if is_active else RouterModelStatus.UNLOADED
                     ),
                     "healthy": self._model_discovery.is_model_healthy(host, entry.id, at),
-                    "in_flight": host.in_flight_by_model.get(entry.id, 0),
+                    "in_flight": sum(host.in_flight_by_model.get(name, 0) for name in names),
                     "max_concurrent_requests": host.effective_max_concurrent_requests(entry.id),
-                    "throughput": self._model_throughput(host, entry.id, at),
+                    "throughput": self._names_throughput(host, entry.id, names, at),
                 }
             )
         return items
