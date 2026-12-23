@@ -1521,6 +1521,36 @@ def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> No
         assert node.switch_calls[0]["holder"] == node.switch_calls[1]["holder"]
 
 
+def _qwen_row(client: TestClient) -> dict[str, Any]:
+    models = client.get("/v1/nodes").json()["nodes"][0]["models"]
+    return next(model for model in models if model["id"] == "qwen4-35b-a3b")
+
+
+def test_a_chat_that_names_a_model_by_its_alias_counts_on_that_models_row(tmp_path: Path) -> None:
+    node = _hot_qwen_node("node-a", hold_user_chats=True)
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        _announce(client, node.node_id, url)
+        chat = pool.submit(client.post, "/v1/chat/completions", json=_chat("qwen4"))
+        try:
+            _wait_until(lambda: len(node.user_chats_started) == 1)
+
+            running = _qwen_row(client)
+        finally:
+            node.release_chats.set()
+        response = chat.result(timeout=8)
+
+        finished = _qwen_row(client)
+
+    assert response.status_code == 200
+    assert running["in_flight"] == 1
+    assert finished["in_flight"] == 0
+    assert finished["throughput"]["tasks_per_hour"] > 0
+    assert finished["throughput"]["tasks_per_hour_per_slot"] > 0
+
+
 def _client_nodes(*names: str, **node_options: Any) -> dict[str, FakeNodeClientServer]:
     nodes = [FakeNodeClientServer(node_id=name, **node_options) for name in names]
     return {f"http://{node.node_id}.example:8081": node for node in nodes}
