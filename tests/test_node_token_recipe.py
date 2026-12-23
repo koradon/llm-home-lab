@@ -1,10 +1,11 @@
 """Run the justfile's ``node-token`` recipe against a temporary home folder.
 
-The rule is issue #224's: the gateway's node token lands in
-``~/.config/llm-home-lab/node.token`` with mode 600, its value is never printed, and a token
-that is already there stays. The gateway and every node share one token, so a node client's
-token on the same machine (``~/.config/llm-home-lab-client/node.token``) is taken as it is
-rather than a second one generated.
+Issue #224 asks for the recipe: the gateway's node token lands in
+``~/.config/llm-home-lab/node.token`` with mode 600 and its value is never printed. The security
+spec (``docs/specs/20260717-security-and-governance-baseline.md``) records the rest: a token
+that is already there stays, and because the gateway and every node share one token, a node
+client's token on the same machine (``~/.config/llm-home-lab-client/node.token``) is taken as
+it is rather than a second one generated.
 """
 
 import os
