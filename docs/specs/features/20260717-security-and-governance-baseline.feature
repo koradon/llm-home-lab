@@ -137,6 +137,33 @@ Feature: Security and governance baseline
     When the gateway is started with llm-home-lab
     Then it listens on 127.0.0.1
 
+  Scenario: The node token recipe writes a private token file without printing the token
+    Given ~/.config/llm-home-lab/node.token does not exist
+    And ~/.config/llm-home-lab-client/node.token does not exist
+    When the operator runs just node-token
+    Then ~/.config/llm-home-lab/node.token holds a random token and has mode 600
+    And the recipe prints the file's path and not the token
+
+  Scenario: The node token recipe takes a node client's token on the same machine
+    Given ~/.config/llm-home-lab/node.token does not exist
+    And ~/.config/llm-home-lab-client/node.token holds a token
+    When the operator runs just node-token
+    Then ~/.config/llm-home-lab/node.token holds that same token and has mode 600
+    And the recipe prints both files' paths and not the token
+
+  Scenario: The node token recipe writes nothing when the node client's token file holds no token
+    Given ~/.config/llm-home-lab/node.token does not exist
+    And ~/.config/llm-home-lab-client/node.token holds no token
+    When the operator runs just node-token
+    Then it fails
+    And ~/.config/llm-home-lab/node.token does not exist
+
+  Scenario: The node token recipe leaves an existing token file as it is
+    Given ~/.config/llm-home-lab/node.token already exists
+    When the operator runs just node-token
+    Then it fails
+    And the file's content and mode are unchanged
+
   Scenario: A client sends the environment key before its own key file
     Given ORCHESTRATOR_API_KEY is set
     And ~/.config/llm-home-lab/llm-ask.key holds another key

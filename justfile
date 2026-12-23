@@ -11,6 +11,37 @@ tui:
 opencode-install:
     uv run python scripts/install_opencode_provider.py
 
+# Write the node token to ~/.config/llm-home-lab/node.token, unless one is there.
+node-token:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    umask 077
+    file="$HOME/.config/llm-home-lab/node.token"
+    client_file="$HOME/.config/llm-home-lab-client/node.token"
+    if [[ -e "$file" ]]; then
+        echo "$file is already there; left as it is" >&2
+        exit 1
+    fi
+    # The gateway and every node share one token: a node client's token on this machine is taken
+    # as it is, because a second random one would not match it.
+    if [[ -e "$client_file" ]]; then
+        token="$(<"$client_file")"
+        if [[ -z "$token" ]]; then
+            echo "$client_file holds no token; nothing written" >&2
+            exit 1
+        fi
+        origin=" with the node client's token from $client_file"
+    else
+        token="$(openssl rand -hex 32)"
+        origin=""
+    fi
+    mkdir -p "${file%/*}"
+    # The token is ready before the file is opened, so a failure above leaves no empty file to
+    # block a rerun. noclobber keeps a file that appeared since the check.
+    set -o noclobber
+    printf '%s\n' "$token" > "$file"
+    echo "Wrote $file$origin"
+
 # List where tests/fixtures/node_client differs from the node client's main branch (exit 1 on drift).
 [positional-arguments]
 client-contract-check *args:
