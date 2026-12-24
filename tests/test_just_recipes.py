@@ -136,7 +136,12 @@ def test_repeat_install_leaves_config_and_backup_unchanged(recipe_environment):
 @pytest.mark.parametrize(
     ("recipe", "overrides", "expected"),
     [
-        ("start", {}, ["run llm-home-lab", "/nonexistent", "false", "", ""]),
+        (
+            "start",
+            # The recipe runs in this checkout, which can hold a developer's own keys file.
+            {"ORCHESTRATOR_API_KEYS_FILE": "/nonexistent"},
+            ["run llm-home-lab", "/nonexistent", "false", "", ""],
+        ),
         (
             "start",
             {"ORCHESTRATOR_AUTH_ENABLED": "true", "ORCHESTRATOR_LMS_BINARY_PATH": "/elsewhere"},

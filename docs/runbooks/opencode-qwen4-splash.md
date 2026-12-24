@@ -8,14 +8,13 @@ active
 
 Use OpenCode v2.4.1 or later and a gateway with on-demand model switching enabled for Qwen. The [ready-to-use provider file](../../config/opencode/llm-home-lab.json) points to `http://127.0.0.1:8080/v1`.
 
-The token-free provider works only with a gateway on the same machine that runs with `ORCHESTRATOR_AUTH_ENABLED=false`, such as `just start` with its defaults. An authentication-enabled gateway is the default and returns HTTP 401 for a request without credentials. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled. For an authenticated gateway, add a client for OpenCode to the [keys file](../security-baseline.md#adding-a-client) whose `allowed_path_prefixes` cover `/v1/chat/completions`, export its key as `ORCHESTRATOR_API_KEY` where OpenCode runs, and give the provider that key as described after the installer below. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
+The token-free provider works only with a gateway on the same machine that runs with `ORCHESTRATOR_AUTH_ENABLED=false`, such as `just start` without an API keys file. An authentication-enabled gateway is the default and returns HTTP 401 for a request without credentials. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled. For an authenticated gateway, add a client for OpenCode to the [keys file](../security-baseline.md#adding-a-client) whose `allowed_path_prefixes` cover `/v1/chat/completions`, export its key as `ORCHESTRATOR_API_KEY` where OpenCode runs, and give the provider that key as described after the installer below. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 
-`just start` starts the gateway with auth disabled by default and listens on `127.0.0.1`.
-For the Minis to connect over the LAN, start it with auth enabled and a LAN-facing address:
-
-```sh
-ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
-```
+Without an API keys file, `just start` starts the gateway with auth disabled on `127.0.0.1`.
+For the Minis to connect over the LAN, create the
+[keys file](../security-baseline.md#adding-a-client) and the
+[node token file](../security-baseline.md#the-node-token-file): with both, `just start` turns auth
+on and listens on `0.0.0.0`.
 
 With `LLM_HOME_LAB_NODE_TOKEN` set, the gateway refuses to start on a LAN-facing address with
 auth disabled; see the [start-up check](../security-baseline.md#bind-address-and-start-up-check).

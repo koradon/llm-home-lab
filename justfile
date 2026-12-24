@@ -1,8 +1,35 @@
-# Auth is disabled unless ORCHESTRATOR_AUTH_ENABLED is set. Listens on 127.0.0.1 (the gateway
-# default); set ORCHESTRATOR_HOST to accept connections from other hosts. The gateway refuses to
-# start with auth disabled on a non-loopback address while LLM_HOME_LAB_NODE_TOKEN is set.
+# Start the gateway, with the API keys and the node token when their files exist.
 start:
-    ORCHESTRATOR_LMS_BINARY_PATH="${ORCHESTRATOR_LMS_BINARY_PATH:-/nonexistent}" ORCHESTRATOR_AUTH_ENABLED="${ORCHESTRATOR_AUTH_ENABLED:-false}" uv run llm-home-lab
+    #!/usr/bin/env bash
+    set -euo pipefail
+    token_file="$HOME/.config/llm-home-lab/node.token"
+    keys_file="${ORCHESTRATOR_API_KEYS_FILE:-./config/api_keys.json}"
+    # An empty LLM_HOME_LAB_NODE_TOKEN counts as set, which is how to start without the file's token.
+    if [[ -z "${LLM_HOME_LAB_NODE_TOKEN+set}" && -e "$token_file" ]]; then
+        # Read by the shell itself, so the token is in no process's arguments.
+        LLM_HOME_LAB_NODE_TOKEN="$(<"$token_file")"
+        if [[ -z "$LLM_HOME_LAB_NODE_TOKEN" ]]; then
+            echo "$token_file holds no token; gateway not started" >&2
+            exit 1
+        fi
+        export LLM_HOME_LAB_NODE_TOKEN
+        echo "Node token: $token_file" >&2
+    fi
+    if [[ -z "${ORCHESTRATOR_AUTH_ENABLED:-}" ]]; then
+        export ORCHESTRATOR_AUTH_ENABLED=false
+        if [[ -e "$keys_file" ]]; then
+            ORCHESTRATOR_AUTH_ENABLED=true
+            echo "Auth on, API keys: $keys_file" >&2
+            # Nodes announce themselves over the LAN. Only this branch opens the gateway to it,
+            # so a gateway with auth off never leaves loopback by default.
+            if [[ -n "${LLM_HOME_LAB_NODE_TOKEN:-}" ]]; then
+                export ORCHESTRATOR_HOST="${ORCHESTRATOR_HOST:-0.0.0.0}"
+                echo "Listening on $ORCHESTRATOR_HOST" >&2
+            fi
+        fi
+    fi
+    export ORCHESTRATOR_LMS_BINARY_PATH="${ORCHESTRATOR_LMS_BINARY_PATH:-/nonexistent}"
+    exec uv run llm-home-lab
 
 # Export ORCHESTRATOR_API_KEY when the gateway has auth enabled.
 tui:
