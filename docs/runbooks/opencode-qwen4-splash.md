@@ -23,9 +23,10 @@ default bind or `0.0.0.0`, or `http://<LAN address>:8080` when `ORCHESTRATOR_HOS
 address only, which `127.0.0.1` does not reach. The TUI, the lease runner and the commands below
 read it; OpenCode's `settings.baseURL` takes the same address with `/v1` appended.
 Run `just tui` in a separate terminal to open the dashboard.
-With gateway authentication enabled, export as `ORCHESTRATOR_API_KEY` a key with the
-[dashboard's permissions](../../README.md#terminal-dashboard-tui). The `curl` commands below send
-the same variable through standard input, which keeps the key out of the process list; leave it
+With gateway authentication enabled, it needs a key with the
+[dashboard's permissions](../../README.md#terminal-dashboard-tui), in
+`~/.config/llm-home-lab/tui.key` or exported as `ORCHESTRATOR_API_KEY`. The `curl` commands below
+send that variable through standard input, which keeps the key out of the process list; leave it
 empty for a gateway with auth disabled.
 
 Before installing or upgrading the provider, configure each Mini eligible to serve

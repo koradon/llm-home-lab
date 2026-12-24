@@ -84,8 +84,8 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
   - Alerts and Queue & Tokens are removed entirely, with no replacement panel or folded-in
     queue/token summary. The existing Nodes completion metrics remain.
 - CLI flags / env vars: `--base-url`/`ORCHESTRATOR_BASE_URL` (default `http://localhost:8080`),
-  `--api-key`/`ORCHESTRATOR_API_KEY` (required, no insecure default — matches this repo's
-  auth-required-by-default posture), `--interval`.
+  `--api-key`/`ORCHESTRATOR_API_KEY`, else `~/.config/llm-home-lab/tui.key` (a key is required, no
+  insecure default — matches this repo's auth-required-by-default posture), `--interval`.
 - `textual`, plus `rich` because `tui/app.py` imports `rich.text.Text` directly, are regular
   dependencies in `pyproject.toml` `[project].dependencies` — the TUI is not optional.
 - New entry point: `[project.scripts] llm-home-lab-tui = "llm_home_lab.tui.app:run"`.

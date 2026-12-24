@@ -78,9 +78,10 @@ export `ORCHESTRATOR_BASE_URL=http://<LAN address>:8080` for the dashboard and t
 and use that address in requests and in OpenCode's `settings.baseURL`.
 The recipe disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported.
 Run `just tui` in another terminal for the dashboard. It defaults to `http://127.0.0.1:8080`
-and uses `ORCHESTRATOR_BASE_URL`; with auth enabled, export as `ORCHESTRATOR_API_KEY` a key with
-the [dashboard's permissions](#terminal-dashboard-tui), since the chat-only key from step 2 gets
-`403` on the node list.
+and uses `ORCHESTRATOR_BASE_URL`. With auth enabled it needs a key with the
+[dashboard's permissions](#terminal-dashboard-tui), since the chat-only key from step 2 gets `403`
+on the node list. It reads that key from `~/.config/llm-home-lab/tui.key` when the file exists; an
+exported `ORCHESTRATOR_API_KEY` wins over it.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
@@ -730,8 +731,9 @@ hard ceiling, in a colour that is not the online or offline colour. A reserved n
 also offline keeps both colours. See
 [node-lease-states.svg](docs/specs/assets/node-lease-states.svg).
 
-Load the dashboard's key into `ORCHESTRATOR_API_KEY` the way [step 4](#4-send-a-request) shows.
-The dashboard reads the variable itself, so the command carries no key:
+The dashboard reads its key from `~/.config/llm-home-lab/tui.key`, unless `ORCHESTRATOR_API_KEY`
+is set; see [where a client finds its key](docs/security-baseline.md#where-a-client-finds-its-key).
+Either way, the command carries no key:
 
 ```bash
 uv sync
@@ -758,7 +760,7 @@ key gets `403` there and the dashboard cannot refresh
 
 `--base-url`/`ORCHESTRATOR_BASE_URL` and `--api-key`/`ORCHESTRATOR_API_KEY` are interchangeable
 (flag or env var), but a key passed with `--api-key` is readable in the process list, so prefer
-the variable. `--interval` controls the poll frequency in seconds (default `2`). The Node
+the variable or the key file. `--interval` controls the poll frequency in seconds (default `2`). The Node
 Load panel charts each node's `in_flight / effective_max_concurrent_requests` on one fixed 0..1 scale.
 Full utilization is the desired lab state. Alerts and Queue & Tokens panels are not displayed.
 

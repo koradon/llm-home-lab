@@ -31,9 +31,22 @@ start:
     export ORCHESTRATOR_LMS_BINARY_PATH="${ORCHESTRATOR_LMS_BINARY_PATH:-/nonexistent}"
     exec uv run llm-home-lab
 
-# Export ORCHESTRATOR_API_KEY when the gateway has auth enabled.
+# Open the dashboard, with the API key from ~/.config/llm-home-lab/tui.key when that file exists.
 tui:
-    ORCHESTRATOR_BASE_URL="${ORCHESTRATOR_BASE_URL:-http://127.0.0.1:8080}" ORCHESTRATOR_API_KEY="${ORCHESTRATOR_API_KEY:-local-auth-disabled}" uv run llm-home-lab-tui
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key_file="$HOME/.config/llm-home-lab/tui.key"
+    if [[ -z "${ORCHESTRATOR_API_KEY:-}" ]]; then
+        if [[ -e "$key_file" ]]; then
+            # The dashboard reads the file itself; a placeholder here would win over it.
+            echo "API key: $key_file" >&2
+        else
+            # The dashboard refuses to start without a key; a gateway with auth off accepts any.
+            export ORCHESTRATOR_API_KEY=local-auth-disabled
+        fi
+    fi
+    export ORCHESTRATOR_BASE_URL="${ORCHESTRATOR_BASE_URL:-http://127.0.0.1:8080}"
+    exec uv run llm-home-lab-tui
 
 opencode-install:
     uv run python scripts/install_opencode_provider.py

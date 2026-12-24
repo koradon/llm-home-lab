@@ -166,3 +166,35 @@ def test_launch_recipe(recipe_environment, recipe, overrides, expected):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == expected
+
+
+# The maintainer asked for `just tui` to pick up its key file on its own, as `just start` does,
+# with an exported key still winning. The dashboard reads the file (test_client_api_key.py); the
+# recipe must not hide it behind the placeholder key.
+@pytest.mark.parametrize(
+    ("overrides", "key", "names_file"),
+    [
+        pytest.param({}, "", True, id="file"),
+        pytest.param({"ORCHESTRATOR_API_KEY": "exported"}, "exported", False, id="export-wins"),
+    ],
+)
+def test_tui_leaves_an_existing_key_file_to_the_dashboard(
+    recipe_environment, overrides, key, names_file
+):
+    _, env = recipe_environment
+    path = Path(env["HOME"]) / ".config/llm-home-lab/tui.key"
+    path.parent.mkdir(parents=True)
+    path.write_text("from-file\n")
+
+    result = run_recipe("tui", {**env, **overrides})
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "run llm-home-lab-tui",
+        "",
+        "",
+        "http://127.0.0.1:8080",
+        key,
+    ]
+    assert (f"API key: {path}" in result.stderr) is names_file
+    assert "from-file" not in result.stderr
