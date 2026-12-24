@@ -26,6 +26,7 @@ from textual.widgets import (
     Static,
 )
 
+from llm_home_lab.client_api_key import ClientKeyError, client_api_key
 from llm_home_lab.diagnostics.metrics_parser import ParsedMetrics, parse_metrics_text
 from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
@@ -34,6 +35,8 @@ from llm_home_lab.tui.load_history import LoadSample, update_load_history
 from llm_home_lab.tui.rates import compute_token_rates
 
 logger = logging.getLogger(__name__)
+
+CLIENT_ID = "tui"
 
 # Mirrors BACKEND_FACTORIES' keys (src/llm_home_lab/main.py) — extend when a new backend
 # factory is registered there.
@@ -1495,15 +1498,28 @@ def run(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--base-url", default=os.environ.get("ORCHESTRATOR_BASE_URL", "http://localhost:8080")
     )
-    parser.add_argument("--api-key", default=os.environ.get("ORCHESTRATOR_API_KEY"))
+    parser.add_argument(
+        "--api-key",
+        help="readable in the process list; prefer ORCHESTRATOR_API_KEY "
+        f"or ~/.config/llm-home-lab/{CLIENT_ID}.key",
+    )
     parser.add_argument("--interval", type=float, default=2.0)
     args = parser.parse_args(argv)
 
-    if not args.api_key:
-        print("error: an API key is required (--api-key or ORCHESTRATOR_API_KEY)", file=sys.stderr)
+    try:
+        api_key = args.api_key or client_api_key(CLIENT_ID, os.environ)
+    except ClientKeyError as error:
+        print(f"error: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if not api_key:
+        print(
+            "error: an API key is required (--api-key, ORCHESTRATOR_API_KEY or "
+            f"~/.config/llm-home-lab/{CLIENT_ID}.key)",
+            file=sys.stderr,
+        )
         raise SystemExit(1)
 
-    client = OrchestratorDiagnosticsClient(base_url=args.base_url, api_key=args.api_key)
+    client = OrchestratorDiagnosticsClient(base_url=args.base_url, api_key=api_key)
     app = DashboardApp(client=client, interval_s=args.interval)
     app.run()
 

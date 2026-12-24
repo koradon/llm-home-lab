@@ -126,8 +126,9 @@ Related), not by a different auth scheme.
   `$HOME/.config/llm-home-lab/<client id>.key` with their own client id, else no key
   (`client_api_key.py`, [ADR 0036](../adr/0036-gateway-clients-read-their-own-key-file.md)). A
   key file that exists but cannot be read stops the client before any request, with an error
-  naming the file and quoting none of its content. `llm-home-lab-run` puts no key in the wrapped
-  command's environment.
+  naming the file and quoting none of its content. The terminal dashboard looks in the same
+  order, `--api-key` first, with the client id `tui`; it needs a key and stops with an error
+  without one. `llm-home-lab-run` puts no key in the wrapped command's environment.
 
 ## Behavior
 
@@ -203,12 +204,10 @@ listens on `0.0.0.0` unless `ORCHESTRATOR_HOST` is set. Without the keys file au
 address stays the gateway's default. The recipe prints the paths it used, never a token or key,
 and does not start the gateway when the token file is empty or cannot be read.
 
-**`just tui` uses the dashboard key that exists**: when `ORCHESTRATOR_API_KEY` is unset or empty
-and `~/.config/llm-home-lab/tui.key` exists, the recipe gives the dashboard the file's key through
-its environment, without surrounding whitespace. An exported key wins. With neither, the
-dashboard sends a placeholder that only a gateway with auth off accepts. The recipe prints the
-file's path, never the key, and does not open the dashboard when the file is empty or cannot be
-read.
+**`just tui` leaves the key to the dashboard**: the dashboard finds its key as the other clients
+do. When `ORCHESTRATOR_API_KEY` is unset or empty and `~/.config/llm-home-lab/tui.key` does not
+exist, the recipe supplies a placeholder that only a gateway with auth off accepts. When the file
+exists it prints the file's path, never the key.
 
 **A digest entry accepts its key, not the digest**: a `key_sha256` entry authenticates the key
 whose SHA-256 digest it holds. Presenting the digest itself is an unrecognized token: `401`.

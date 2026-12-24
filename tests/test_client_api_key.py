@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import sys
@@ -12,6 +13,7 @@ from llm_home_lab import ask
 from llm_home_lab.client_api_key import ClientKeyError, client_api_key
 from llm_home_lab.leases import runner
 from llm_home_lab.mcp.gateway_client import GatewayClient
+from llm_home_lab.tui import app as dashboard
 
 LEASE_TOKEN = "tok-1"
 
@@ -193,3 +195,65 @@ def test_fleet_view_mcp_sends_its_own_key(gateway, tmp_path):
         client.nodes()
 
     assert gateway.bearer_by_request() == {("GET", "/v1/nodes"): "Bearer mcp-key"}
+
+
+# The maintainer asked for the dashboard to take its key from its file, with a key given by hand
+# still winning and the key never shown.
+@pytest.fixture
+def one_poll(monkeypatch, gateway):
+    """Run the real dashboard without a terminal and close it after its first request."""
+
+    async def close_after_a_request(pilot):
+        async with asyncio.timeout(10):
+            while not gateway.seen:
+                await pilot.pause(0.01)
+        pilot.app.exit()
+
+    run = dashboard.DashboardApp.run
+    monkeypatch.setattr(
+        dashboard.DashboardApp,
+        "run",
+        lambda self: run(self, headless=True, auto_pilot=close_after_a_request),
+    )
+
+
+@pytest.mark.parametrize(
+    ("env_key", "flags", "sent"),
+    [
+        pytest.param(None, [], "file-key", id="file"),
+        pytest.param("", [], "file-key", id="empty-variable"),
+        pytest.param("env-key", [], "env-key", id="variable-wins"),
+        pytest.param("env-key", ["--api-key", "flag-key"], "flag-key", id="flag-wins"),
+    ],
+)
+def test_dashboard_finds_its_key(gateway, home, one_poll, monkeypatch, env_key, flags, sent):
+    _write_key(home, "tui", "file-key\r\n")
+    if env_key is not None:
+        monkeypatch.setenv("ORCHESTRATOR_API_KEY", env_key)
+
+    dashboard.run(["--base-url", gateway.origin, *flags])
+
+    assert {bearer for _, _, bearer in gateway.seen} == {f"Bearer {sent}"}
+
+
+def test_dashboard_with_an_empty_key_file_names_it_and_does_not_open(gateway, home, capsys):
+    _write_key(home, "tui", "\n")
+
+    with pytest.raises(SystemExit) as stopped:
+        dashboard.run(["--base-url", gateway.origin])
+
+    assert stopped.value.code == 1
+    assert "~/.config/llm-home-lab/tui.key" in capsys.readouterr().err
+    assert gateway.seen == []
+
+
+def test_dashboard_with_an_unreadable_key_file_names_it_and_does_not_open(gateway, home, capsys):
+    path = home / ".config" / "llm-home-lab" / "tui.key"
+    path.mkdir(parents=True)
+
+    with pytest.raises(SystemExit) as stopped:
+        dashboard.run(["--base-url", gateway.origin])
+
+    assert stopped.value.code == 1
+    assert f"cannot read API key file {path}" in capsys.readouterr().err
+    assert gateway.seen == []

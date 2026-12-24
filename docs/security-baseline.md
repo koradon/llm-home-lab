@@ -131,13 +131,13 @@ the keys file there.
 
 ## Where a client finds its key
 
-`llm-ask`, `llm-home-lab-run` and the fleet view MCP server (`llm-home-lab-mcp`) each look for
-their key in this order:
+`llm-ask`, `llm-home-lab-run`, the fleet view MCP server (`llm-home-lab-mcp`) and the terminal
+dashboard (`tui`) each look for their key in this order:
 
-1. `ORCHESTRATOR_API_KEY`, when it is set and not empty (for `llm-home-lab-run`, `--api-key`
-   comes before it);
+1. `ORCHESTRATOR_API_KEY`, when it is set and not empty (for `llm-home-lab-run` and the
+   dashboard, `--api-key` comes before it);
 2. their own key file, `~/.config/llm-home-lab/<client>.key`, where `<client>` is `llm-ask`,
-   `llm-home-lab-run` or `llm-home-lab-mcp`;
+   `llm-home-lab-run`, `llm-home-lab-mcp` or `tui`;
 3. no key, which a gateway with auth off accepts.
 
 A key file holds one key; surrounding whitespace and the trailing newline are ignored. A key file
@@ -152,12 +152,10 @@ requests carry the `llm-home-lab-run` key and the chat carries the `llm-ask` key
 `ORCHESTRATOR_API_KEY` overrides the files for every tool started from that environment,
 including the command the wrapper runs.
 
-`just tui` gives the terminal dashboard its key in the same order, with the file
-`~/.config/llm-home-lab/tui.key`; with neither, it sends a placeholder that only a gateway with
-auth off accepts. It prints the file's path, never the key, and does not open the dashboard when
-the file is empty or cannot be read. The dashboard started another way reads only
-`ORCHESTRATOR_API_KEY` or `--api-key`. Its key needs the
-[dashboard's permissions](../README.md#terminal-dashboard-tui), not the `chat` entry below.
+The dashboard needs a key: without a flag, variable or file it stops with an error. `just tui`
+sends a placeholder that only a gateway with auth off accepts, but only when `tui.key` does not
+exist, so an empty or unreadable file still stops the dashboard. Its key needs the [dashboard's
+permissions](../README.md#terminal-dashboard-tui), not the `chat` entry below.
 
 To give a tool its key, generate one as [Adding a client](#adding-a-client) shows, put its
 `key_sha256` in a `chat` entry with `["/v1/"]`, and write the key to its file with no other

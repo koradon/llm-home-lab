@@ -25,7 +25,8 @@ We will let each client find its key in this order:
 3. no key, for a gateway with authentication off.
 
 The client ids are `llm-ask`, `llm-home-lab-run` and `llm-home-lab-mcp`, the same names the
-keys file gives these clients. A key file that exists but cannot be read stops the client with
+keys file gives these clients. The terminal dashboard follows the same order with the id `tui`,
+but needs a key and stops without one. A key file that exists but cannot be read stops the client with
 an error naming the file, never the key. `llm-home-lab-run` keeps its key to itself: the
 wrapped command finds its own.
 
