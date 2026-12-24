@@ -17,6 +17,8 @@ MODELS = [
     "llm-home-lab/gemma-4-e4b",
     "llm-home-lab/qwen4-35b-a3b",
 ]
+# The shape a generated client key has: 43 URL-safe characters.
+TUI_KEY = "q3Zr8vT1yLw5Xc0Nn7Kd2Hf9Jb4Ms6Pg_uAeRiYtWoE"
 RELOAD = "For a running OpenCode service, run `opencode reload`, then `opencode models`."
 
 
@@ -166,3 +168,69 @@ def test_launch_recipe(recipe_environment, recipe, overrides, expected):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == expected
+
+
+def add_tui_key(env, text):
+    path = Path(env["HOME"]) / ".config/llm-home-lab/tui.key"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(text.encode())
+    path.chmod(0o600)
+    return path
+
+
+# The maintainer asked for `just tui` to pick up its key file on its own, as `just start` does,
+# with an exported key still winning. The rules are in
+# docs/specs/20260717-security-and-governance-baseline.md.
+@pytest.mark.parametrize(
+    ("text", "overrides", "key"),
+    [
+        pytest.param(f"{TUI_KEY}\n", {}, TUI_KEY, id="file"),
+        pytest.param(f" {TUI_KEY}\r\n", {}, TUI_KEY, id="file-with-stray-whitespace"),
+        pytest.param(f"{TUI_KEY}\n", {"ORCHESTRATOR_API_KEY": ""}, TUI_KEY, id="empty-export"),
+        pytest.param(
+            f"{TUI_KEY}\n", {"ORCHESTRATOR_API_KEY": "exported"}, "exported", id="export-wins"
+        ),
+        pytest.param("\n", {"ORCHESTRATOR_API_KEY": "exported"}, "exported", id="file-not-read"),
+    ],
+)
+def test_tui_finds_its_key(recipe_environment, text, overrides, key):
+    _, env = recipe_environment
+    add_tui_key(env, text)
+
+    result = run_recipe("tui", {**env, **overrides})
+
+    assert result.returncode == 0, result.stderr
+    # The stand-in prints the dashboard's arguments first and the key it was given last.
+    assert result.stdout.splitlines() == [
+        "run llm-home-lab-tui",
+        "",
+        "",
+        "http://127.0.0.1:8080",
+        key,
+    ]
+    assert TUI_KEY not in result.stderr
+
+
+def test_tui_stops_when_the_key_file_holds_no_key(recipe_environment):
+    _, env = recipe_environment
+    path = add_tui_key(env, "\n")
+
+    result = run_recipe("tui", env)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert f"{path} holds no key; dashboard not started" in result.stderr
+
+
+def test_tui_stops_when_the_key_file_cannot_be_read(recipe_environment):
+    _, env = recipe_environment
+    path = add_tui_key(env, f"{TUI_KEY}\n")
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        pytest.skip("this user reads files of any mode")
+
+    result = run_recipe("tui", env)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert str(path) in result.stderr

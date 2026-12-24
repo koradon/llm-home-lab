@@ -152,6 +152,13 @@ requests carry the `llm-home-lab-run` key and the chat carries the `llm-ask` key
 `ORCHESTRATOR_API_KEY` overrides the files for every tool started from that environment,
 including the command the wrapper runs.
 
+`just tui` gives the terminal dashboard its key in the same order, with the file
+`~/.config/llm-home-lab/tui.key`; with neither, it sends a placeholder that only a gateway with
+auth off accepts. It prints the file's path, never the key, and does not open the dashboard when
+the file is empty or cannot be read. The dashboard started another way reads only
+`ORCHESTRATOR_API_KEY` or `--api-key`. Its key needs the
+[dashboard's permissions](../README.md#terminal-dashboard-tui), not the `chat` entry below.
+
 To give a tool its key, generate one as [Adding a client](#adding-a-client) shows, put its
 `key_sha256` in a `chat` entry with `["/v1/"]`, and write the key to its file with no other
 reader:
@@ -233,8 +240,8 @@ auth on and listens on `0.0.0.0`. With the keys file alone it turns auth on and 
 `ORCHESTRATOR_AUTH_ENABLED` or `ORCHESTRATOR_HOST` wins, and with `ORCHESTRATOR_AUTH_ENABLED`
 exported the recipe leaves the address to `ORCHESTRATOR_HOST`.
 
-Each client then sends its own key from the keys file: `just tui` reads `ORCHESTRATOR_API_KEY`,
-`llm-ask`, `llm-home-lab-run` and the fleet view MCP server read it or their own key file (see
+Each client then sends its own key from the keys file: `just tui`, `llm-ask`, `llm-home-lab-run`
+and the fleet view MCP server read `ORCHESTRATOR_API_KEY` or their own key file (see
 [Where a client finds its key](#where-a-client-finds-its-key)), and OpenCode reads it as the
 [OpenCode runbook](runbooks/opencode-qwen4-splash.md#one-time-setup) describes. `curl` can read
 the header from standard input, which keeps the key out of the process list:

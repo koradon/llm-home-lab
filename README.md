@@ -78,9 +78,10 @@ export `ORCHESTRATOR_BASE_URL=http://<LAN address>:8080` for the dashboard and t
 and use that address in requests and in OpenCode's `settings.baseURL`.
 The recipe disables the LM Studio CLI probe unless `ORCHESTRATOR_LMS_BINARY_PATH` is exported.
 Run `just tui` in another terminal for the dashboard. It defaults to `http://127.0.0.1:8080`
-and uses `ORCHESTRATOR_BASE_URL`; with auth enabled, export as `ORCHESTRATOR_API_KEY` a key with
-the [dashboard's permissions](#terminal-dashboard-tui), since the chat-only key from step 2 gets
-`403` on the node list.
+and uses `ORCHESTRATOR_BASE_URL`. With auth enabled it needs a key with the
+[dashboard's permissions](#terminal-dashboard-tui), since the chat-only key from step 2 gets `403`
+on the node list. The recipe reads that key from `~/.config/llm-home-lab/tui.key` when the file
+exists; an exported `ORCHESTRATOR_API_KEY` wins over it.
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
@@ -730,8 +731,11 @@ hard ceiling, in a colour that is not the online or offline colour. A reserved n
 also offline keeps both colours. See
 [node-lease-states.svg](docs/specs/assets/node-lease-states.svg).
 
-Load the dashboard's key into `ORCHESTRATOR_API_KEY` the way [step 4](#4-send-a-request) shows.
-The dashboard reads the variable itself, so the command carries no key:
+`just tui` reads the dashboard's key from `~/.config/llm-home-lab/tui.key`; see
+[where a client finds its key](docs/security-baseline.md#where-a-client-finds-its-key).
+To start the dashboard without the recipe, load the key into `ORCHESTRATOR_API_KEY` the way
+[step 4](#4-send-a-request) shows. The dashboard reads the variable itself, so the command
+carries no key:
 
 ```bash
 uv sync

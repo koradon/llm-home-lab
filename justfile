@@ -31,9 +31,25 @@ start:
     export ORCHESTRATOR_LMS_BINARY_PATH="${ORCHESTRATOR_LMS_BINARY_PATH:-/nonexistent}"
     exec uv run llm-home-lab
 
-# Export ORCHESTRATOR_API_KEY when the gateway has auth enabled.
+# Open the dashboard, with the API key from ~/.config/llm-home-lab/tui.key when that file exists.
 tui:
-    ORCHESTRATOR_BASE_URL="${ORCHESTRATOR_BASE_URL:-http://127.0.0.1:8080}" ORCHESTRATOR_API_KEY="${ORCHESTRATOR_API_KEY:-local-auth-disabled}" uv run llm-home-lab-tui
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key_file="$HOME/.config/llm-home-lab/tui.key"
+    if [[ -z "${ORCHESTRATOR_API_KEY:-}" && -e "$key_file" ]]; then
+        # The key reaches tr on standard input, so it is in no process's arguments. A stray carriage
+        # return left in it would make the HTTP client quote the whole header in its error.
+        ORCHESTRATOR_API_KEY="$(tr -d '[:space:]' < "$key_file")"
+        if [[ -z "$ORCHESTRATOR_API_KEY" ]]; then
+            echo "$key_file holds no key; dashboard not started" >&2
+            exit 1
+        fi
+        echo "API key: $key_file" >&2
+    fi
+    # The dashboard refuses to start without a key; a gateway with auth off accepts any.
+    export ORCHESTRATOR_API_KEY="${ORCHESTRATOR_API_KEY:-local-auth-disabled}"
+    export ORCHESTRATOR_BASE_URL="${ORCHESTRATOR_BASE_URL:-http://127.0.0.1:8080}"
+    exec uv run llm-home-lab-tui
 
 opencode-install:
     uv run python scripts/install_opencode_provider.py

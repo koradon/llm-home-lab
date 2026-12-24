@@ -189,6 +189,25 @@ Feature: Security and governance baseline
     When the operator runs just start
     Then it fails and the gateway does not start
 
+  Scenario: The dashboard recipe uses its key file
+    Given ORCHESTRATOR_API_KEY is not set
+    And ~/.config/llm-home-lab/tui.key holds a key
+    When the operator runs just tui
+    Then the dashboard sends that key
+    And the key is not printed or passed as an argument
+
+  Scenario: An exported key wins over the dashboard's key file
+    Given ORCHESTRATOR_API_KEY is set
+    And ~/.config/llm-home-lab/tui.key holds another key
+    When the operator runs just tui
+    Then the dashboard sends the ORCHESTRATOR_API_KEY key
+
+  Scenario: The dashboard recipe stops on a key file without a key
+    Given ORCHESTRATOR_API_KEY is not set
+    And ~/.config/llm-home-lab/tui.key is empty
+    When the operator runs just tui
+    Then it fails and the dashboard does not open
+
   Scenario: A client sends the environment key before its own key file
     Given ORCHESTRATOR_API_KEY is set
     And ~/.config/llm-home-lab/llm-ask.key holds another key

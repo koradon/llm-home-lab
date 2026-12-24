@@ -203,6 +203,13 @@ listens on `0.0.0.0` unless `ORCHESTRATOR_HOST` is set. Without the keys file au
 address stays the gateway's default. The recipe prints the paths it used, never a token or key,
 and does not start the gateway when the token file is empty or cannot be read.
 
+**`just tui` uses the dashboard key that exists**: when `ORCHESTRATOR_API_KEY` is unset or empty
+and `~/.config/llm-home-lab/tui.key` exists, the recipe gives the dashboard the file's key through
+its environment, without surrounding whitespace. An exported key wins. With neither, the
+dashboard sends a placeholder that only a gateway with auth off accepts. The recipe prints the
+file's path, never the key, and does not open the dashboard when the file is empty or cannot be
+read.
+
 **A digest entry accepts its key, not the digest**: a `key_sha256` entry authenticates the key
 whose SHA-256 digest it holds. Presenting the digest itself is an unrecognized token: `401`.
 
