@@ -79,6 +79,15 @@ the [dashboard's permissions](#terminal-dashboard-tui), since the chat-only key 
 Use `just opencode-install` to register the gateway in OpenCode. See the [OpenCode
 runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
+Client nodes that announce themselves need the gateway's node token. `just node-token` writes one
+to `~/.config/llm-home-lab/node.token` with mode 600 and prints the file's path, never the token;
+see [the node token file](docs/security-baseline.md#the-node-token-file). Pass the file's value
+when you start the gateway:
+
+```bash
+LLM_HOME_LAB_NODE_TOKEN="$(cat ~/.config/llm-home-lab/node.token)" ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
+```
+
 The following uv and Docker examples set `LMSTUDIO_BASE_URL` to register an LM Studio host.
 Leave it unset to use only persisted or API-registered hosts.
 

@@ -187,6 +187,13 @@ gateway starts on a loopback address whatever `LLM_HOME_LAB_NODE_TOKEN` holds, a
 address only while `LLM_HOME_LAB_NODE_TOKEN` is unset. Otherwise it exits with an error naming
 `ORCHESTRATOR_AUTH_ENABLED`, `ORCHESTRATOR_HOST` and `LLM_HOME_LAB_NODE_TOKEN`.
 
+**`just node-token` makes the node token file once**: it writes a random token to
+`~/.config/llm-home-lab/node.token` with mode 600 and prints the file's path, never the token.
+The gateway and every node share one token, so with a node client's token in
+`~/.config/llm-home-lab-client/node.token` it writes that value instead of a new one, and fails
+with nothing written when that file holds no token. A token file that is already there stays as
+it is, and the recipe fails.
+
 **A digest entry accepts its key, not the digest**: a `key_sha256` entry authenticates the key
 whose SHA-256 digest it holds. Presenting the digest itself is an unrecognized token: `401`.
 

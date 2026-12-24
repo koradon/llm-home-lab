@@ -182,6 +182,25 @@ shared node token; it does not change the current configuration.
 `PATCH` and `DELETE` on `/v1/nodes/announce` edit or remove a node whose id is `announce`, and
 take a key like every other node route.
 
+### The node token file
+
+`just node-token` writes the node token to `~/.config/llm-home-lab/node.token` with mode 600. It
+prints the file's path, never the token. When the file is already there, it fails and leaves the
+file as it is, because nodes that hold the token would stop matching a new one.
+
+The gateway and every node share one token. When this machine also holds a node client's token
+in `~/.config/llm-home-lab-client/node.token`, the file the node client's own `just node-token`
+writes, the recipe takes that value instead of generating another, and fails with nothing
+written when that file holds no token. Otherwise it generates a random token; give every node
+that same value, since a token generated separately on a node does not match.
+
+The gateway reads the token only from its environment, so pass the file's value when you start
+it:
+
+```
+LLM_HOME_LAB_NODE_TOKEN="$(cat ~/.config/llm-home-lab/node.token)" ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
+```
+
 ## Metrics scraping
 
 `GET /metrics` lists every registered node and model with its load and failure counts, so it is
