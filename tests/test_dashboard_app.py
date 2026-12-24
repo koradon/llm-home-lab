@@ -2281,6 +2281,55 @@ async def test_client_default_model_chart_stays_visible_after_the_lease_is_relea
         assert list(charts["gemma-4-e4b"].data) == [None, 0.0]
 
 
+def _client_node(active_engine: str | None) -> dict[str, object]:
+    def model(model_id: str, engine: str, state: str, tasks_per_hour: int) -> dict[str, object]:
+        return {
+            "id": model_id,
+            "engine": engine,
+            "state": state,
+            "healthy": True,
+            "in_flight": 0,
+            "max_concurrent_requests": 8,
+            "throughput": {"tasks_per_hour": tasks_per_hour},
+        }
+
+    return {
+        **_node("mini-3"),
+        "backend_type": "client",
+        "client_state": {"active_engine": active_engine},
+        "models": [
+            model("gemma-4-e4b", "llama-cpp", "loaded", 0),
+            model("qwen4", "splash", "unloaded", 2),
+        ],
+    }
+
+
+async def test_a_client_node_and_its_model_rows_name_their_engine():
+    app = DashboardApp(
+        client=_FakeClient(nodes={"nodes": [_client_node("llama-cpp")]}), interval_s=100.0
+    )
+
+    async with app.run_test():
+        await app.poll()
+
+        table = app.query_one("#nodes-table", DataTable)
+        backend_cells = [str(table.get_row_at(i)[5]) for i in range(table.row_count)]
+
+    assert backend_cells == ["client · llama-cpp", "llama-cpp", "splash"]
+
+
+async def test_a_client_node_without_an_active_engine_shows_only_its_backend_type():
+    app = DashboardApp(client=_FakeClient(nodes={"nodes": [_client_node(None)]}), interval_s=100.0)
+
+    async with app.run_test():
+        await app.poll()
+
+        table = app.query_one("#nodes-table", DataTable)
+        backend_cell = str(table.get_row_at(0)[5])
+
+    assert backend_cell == "client"
+
+
 async def test_single_model_node_mounts_no_model_subchart():
     node = {
         **_node("solo", in_flight=2, max_concurrent_requests=4),
