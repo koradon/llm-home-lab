@@ -194,12 +194,11 @@ writes, the recipe takes that value instead of generating another, and fails wit
 written when that file holds no token. Otherwise it generates a random token; give every node
 that same value, since a token generated separately on a node does not match.
 
-The gateway reads the token only from its environment, so pass the file's value when you start
-it:
-
-```
-LLM_HOME_LAB_NODE_TOKEN="$(cat ~/.config/llm-home-lab/node.token)" ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
-```
+The gateway reads the token only from its environment. `just start` puts the file's value there,
+unless `LLM_HOME_LAB_NODE_TOKEN` is already set; set it to an empty value to start without the
+file's token. The recipe never prints the token or passes it as an argument, and it does not
+start the gateway when the file is empty or cannot be read. Started another way, the gateway
+needs `LLM_HOME_LAB_NODE_TOKEN` exported.
 
 ## Metrics scraping
 
@@ -226,11 +225,13 @@ poller's latest round and calls no node, so readiness checks add no traffic to t
 
 `llm-home-lab` listens on `127.0.0.1` unless `ORCHESTRATOR_HOST` names another address. Set
 `ORCHESTRATOR_HOST=0.0.0.0` (or the machine's LAN address) only when other hosts, such as client
-nodes that announce themselves, must reach the gateway, and keep auth enabled then:
+nodes that announce themselves, must reach the gateway, and keep auth enabled then.
 
-```
-ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
-```
+`just start` does both by itself when the API keys file and a node token are present: it turns
+auth on and listens on `0.0.0.0`. With the keys file alone it turns auth on and stays on
+`127.0.0.1`; without the keys file auth is off and it stays on `127.0.0.1`. An exported
+`ORCHESTRATOR_AUTH_ENABLED` or `ORCHESTRATOR_HOST` wins, and with `ORCHESTRATOR_AUTH_ENABLED`
+exported the recipe leaves the address to `ORCHESTRATOR_HOST`.
 
 Each client then sends its own key from the keys file: `just tui` reads `ORCHESTRATOR_API_KEY`,
 `llm-ask`, `llm-home-lab-run` and the fleet view MCP server read it or their own key file (see

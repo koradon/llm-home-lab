@@ -164,6 +164,31 @@ Feature: Security and governance baseline
     Then it fails
     And the file's content and mode are unchanged
 
+  Scenario: The start recipe uses the node token and API keys files
+    Given ~/.config/llm-home-lab/node.token holds a token
+    And config/api_keys.json exists
+    When the operator runs just start
+    Then the gateway starts with that node token and auth enabled, and listens on 0.0.0.0
+    And neither the token nor a key is printed or passed as an argument
+
+  Scenario: The start recipe without the files keeps the gateway on this machine
+    Given ~/.config/llm-home-lab/node.token does not exist
+    And config/api_keys.json does not exist
+    When the operator runs just start
+    Then the gateway starts with auth disabled and listens on 127.0.0.1
+
+  Scenario: An exported setting wins over the files
+    Given ~/.config/llm-home-lab/node.token holds a token
+    And config/api_keys.json exists
+    And ORCHESTRATOR_AUTH_ENABLED is false
+    When the operator runs just start
+    Then the gateway starts with auth disabled and listens on 127.0.0.1
+
+  Scenario: The start recipe stops on a token file without a token
+    Given ~/.config/llm-home-lab/node.token is empty
+    When the operator runs just start
+    Then it fails and the gateway does not start
+
   Scenario: A client sends the environment key before its own key file
     Given ORCHESTRATOR_API_KEY is set
     And ~/.config/llm-home-lab/llm-ask.key holds another key

@@ -47,7 +47,7 @@ The first line is the key your client sends as `Authorization: Bearer <key>`; pu
 startup, and it warns as well when the file is readable by other users (`chmod 600` it). See
 [docs/security-baseline.md](docs/security-baseline.md) for the full format, how to add more
 clients, and how to rotate a key later. `uv run llm-home-lab` and Docker check these keys by
-default; `just start` turns auth off unless you start it with `ORCHESTRATOR_AUTH_ENABLED=true`.
+default; `just start` checks them once the file exists and turns auth off without it.
 
 **Just testing locally and don't want to deal with keys yet?** Set `ORCHESTRATOR_AUTH_ENABLED=false`
 and skip this step entirely — every request is admitted with no key required. Don't do this
@@ -55,16 +55,21 @@ outside your own machine.
 
 ### 3. Start the orchestrator
 
-`just start` starts the gateway with auth disabled unless `ORCHESTRATOR_AUTH_ENABLED` is set.
-It listens on `127.0.0.1`, the gateway default, so only this machine can connect. To accept
-connections from other hosts on the LAN, such as client nodes that announce themselves, enable
-auth with the keys from step 2 and set the bind address:
+`just start` starts the gateway with what it finds on this machine:
 
-```bash
-ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
-```
+| Files present | Auth | Listens on |
+| --- | --- | --- |
+| none | off | `127.0.0.1` |
+| the API keys file from step 2 | on | `127.0.0.1` |
+| the [node token file](docs/security-baseline.md#the-node-token-file) | off | `127.0.0.1` |
+| both | on | `0.0.0.0`, so other hosts on the LAN, such as client nodes, can connect |
 
-Use the machine's LAN address instead of `0.0.0.0` to listen on that interface only. The gateway
+It passes the node token to the gateway whenever that file exists, and prints which files it used,
+never a token or key. An exported `ORCHESTRATOR_AUTH_ENABLED`, `ORCHESTRATOR_HOST` or
+`LLM_HOME_LAB_NODE_TOKEN` wins over the files; with `ORCHESTRATOR_AUTH_ENABLED` exported, the
+gateway listens on `127.0.0.1` unless `ORCHESTRATOR_HOST` is exported too.
+
+Set `ORCHESTRATOR_HOST` to the machine's LAN address to listen on that interface only. The gateway
 refuses to start when auth is disabled, `ORCHESTRATOR_HOST` is not a loopback address and
 `LLM_HOME_LAB_NODE_TOKEN` is set; see the
 [start-up check](docs/security-baseline.md#bind-address-and-start-up-check).
@@ -81,12 +86,8 @@ runbook](docs/runbooks/opencode-qwen4-splash.md) for setup details.
 
 Client nodes that announce themselves need the gateway's node token. `just node-token` writes one
 to `~/.config/llm-home-lab/node.token` with mode 600 and prints the file's path, never the token;
-see [the node token file](docs/security-baseline.md#the-node-token-file). Pass the file's value
-when you start the gateway:
-
-```bash
-LLM_HOME_LAB_NODE_TOKEN="$(cat ~/.config/llm-home-lab/node.token)" ORCHESTRATOR_AUTH_ENABLED=true ORCHESTRATOR_HOST=0.0.0.0 just start
-```
+see [the node token file](docs/security-baseline.md#the-node-token-file). `just start` reads it on
+the next start.
 
 The following uv and Docker examples set `LMSTUDIO_BASE_URL` to register an LM Studio host.
 Leave it unset to use only persisted or API-registered hosts.

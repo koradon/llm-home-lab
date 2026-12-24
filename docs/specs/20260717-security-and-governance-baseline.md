@@ -194,6 +194,15 @@ The gateway and every node share one token, so with a node client's token in
 with nothing written when that file holds no token. A token file that is already there stays as
 it is, and the recipe fails.
 
+**`just start` uses the node token and API keys that exist**: when
+`~/.config/llm-home-lab/node.token` exists and `LLM_HOME_LAB_NODE_TOKEN` is unset, the recipe
+gives the gateway the file's token through its environment. When the API keys file
+(`ORCHESTRATOR_API_KEYS_FILE`, default `./config/api_keys.json`) exists and
+`ORCHESTRATOR_AUTH_ENABLED` is unset or empty, it turns auth on, and with a node token as well it
+listens on `0.0.0.0` unless `ORCHESTRATOR_HOST` is set. Without the keys file auth is off and the
+address stays the gateway's default. The recipe prints the paths it used, never a token or key,
+and does not start the gateway when the token file is empty or cannot be read.
+
 **A digest entry accepts its key, not the digest**: a `key_sha256` entry authenticates the key
 whose SHA-256 digest it holds. Presenting the digest itself is an unrecognized token: `401`.
 
