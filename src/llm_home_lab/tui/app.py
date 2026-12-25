@@ -174,6 +174,7 @@ class _ModelRow:
     max_concurrent: int
     recent_failures: int
     throughput: dict[str, object] | None
+    engine: str = ""
 
 
 def _model_state(entry: dict[str, object]) -> RouterModelStatus:
@@ -192,6 +193,14 @@ def _node_effective_slots(host: dict[str, object]) -> object:
         ]
         return sum(_model_slots_for_host(host, str(entry["id"]), entry) for entry in loaded_healthy)
     return _effective_max_concurrent(host)
+
+
+def _backend_label(host: dict[str, object]) -> str:
+    """The node's backend type, with the engine a client node is running now."""
+    backend_type = str(host["backend_type"])
+    client_state = host.get("client_state")
+    engine = client_state.get("active_engine") if isinstance(client_state, dict) else None
+    return f"{backend_type} · {engine}" if engine else backend_type
 
 
 def _node_model_rows(
@@ -257,6 +266,7 @@ def _node_model_rows(
                     max_concurrent=_model_slots_for_host(host, model_id, entry),
                     recent_failures=recent_failures,
                     throughput=throughput_raw,
+                    engine=str(entry.get("engine") or ""),
                 )
             )
 
@@ -1135,7 +1145,7 @@ class DashboardApp(App[None]):
                 _styled_node_failures(health.get("recent_failures"), model_rows),
                 _format_tasks_per_hour(host.get("throughput"), "tasks_per_hour"),
                 _format_tasks_per_hour({"value": per_slot}, "value"),
-                host["backend_type"],
+                _backend_label(host),
                 host["last_seen"],
                 str(parsed.host_completions_total.get(host_id, 0)),
                 "—" if rate_per_s is None else f"{rate_per_s * 60:.1f}/min",
@@ -1169,7 +1179,7 @@ class DashboardApp(App[None]):
                     _styled_failure_count(mrow.recent_failures),
                     _format_tasks_per_hour(mrow.throughput, "tasks_per_hour"),
                     _format_tasks_per_hour(mrow.throughput, "tasks_per_hour_per_slot"),
-                    "",
+                    mrow.engine,
                     "",
                     str(parsed.host_model_completions_total.get(key, 0)),
                     "—" if m_rate is None else f"{m_rate * 60:.1f}/min",

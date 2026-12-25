@@ -83,6 +83,13 @@ Feature: TUI operator dashboard
     And "cachy-1" renders a single row
     And the Node Load panel shows compact 2-row per-model sub-charts beneath "mini-1"
 
+  Scenario: A client node names the engine serving its models
+    Given a client node "mini-3" is running "gemma-4-e4b" on "llama-cpp" and has served "qwen4" on "splash"
+    When the dashboard refreshes
+    Then the backend_type cell of "mini-3" reads "client · llama-cpp"
+    And the "gemma-4-e4b" child row reads "llama-cpp" and the "qwen4" child row reads "splash"
+    And a client node that reports no active engine reads "client"
+
   Scenario: A failed model stays isolated from node reachability and capacity
     Given a router node "mini-2" is online with "gemma-e4b" loaded (3/8, 0 errors), "broken-70b" failed (0/2, 3 errors), and 2 node transport errors
     When the dashboard refreshes

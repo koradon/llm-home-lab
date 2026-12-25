@@ -46,7 +46,10 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
     A plain 0/1-model node renders one row. A router node with multiple active models (all
     non-`unloaded` models, plus `unloaded` models with nonzero activity/errors) or a non-router
     node with 2+ `model_limits` entries renders a summary Row 1 followed by indented child rows
-    (starting at `status` with `├─`/`└─`, empty `host_id`, `backend_type`, and `last_seen`). Row 1
+    (starting at `status` with `├─`/`└─`, empty `host_id` and `last_seen`). For a client node,
+    `backend_type` names the engine running now (`client · llama-cpp`), or only `client` when none
+    is reported, and each child row names its model's engine there; other child rows leave it
+    empty. Row 1
     `status` reports node reachability (`online`/`offline`/`unknown`) and total `in_flight`/capacity.
     When a router model listing is available, capacity is the sum of healthy loaded model slots,
     including zero for an empty listing; otherwise it falls back to the node's effective limit.
