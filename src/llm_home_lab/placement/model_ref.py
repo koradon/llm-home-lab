@@ -27,3 +27,31 @@ def position_of(refs: Sequence[ModelRef], name: str) -> int | None:
         if name in ref.aliases:
             return index
     return None
+
+
+def counted_names(
+    refs: Sequence[ModelRef], loaded_index: int | None = None
+) -> list[tuple[str, ...]]:
+    """For each catalog model, the names whose chats count on its row.
+
+    The gateway counts a chat under the name the caller used, which may be an alias. No alias is
+    on two rows, so the rows never count such a chat twice: a name that is a model's id is that
+    model's, and an alias several models share is the loaded model's, where the node runs the
+    chat, or else the first model's that has it.
+    """
+    ids = {ref.id for ref in refs}
+    loaded = refs[loaded_index] if loaded_index is not None else None
+    rows: list[tuple[str, ...]] = []
+    for index, ref in enumerate(refs):
+        names = [ref.id]
+        for alias in dict.fromkeys(ref.aliases):
+            if alias in ids:
+                continue
+            if loaded is not None and alias in loaded.aliases:
+                owner = loaded_index
+            else:
+                owner = next(i for i, other in enumerate(refs) if alias in other.aliases)
+            if owner == index:
+                names.append(alias)
+        rows.append(tuple(names))
+    return rows

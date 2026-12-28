@@ -90,6 +90,13 @@ Feature: TUI operator dashboard
     And the "gemma-4-e4b" child row reads "llama-cpp" and the "qwen4" child row reads "splash"
     And a client node that reports no active engine reads "client"
 
+  Scenario: A client node's model row combines completion metrics recorded under its aliases
+    Given a client node "mini-1" serves catalog model "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M" with alias "qwen4-35b-a3b"
+    And GET /metrics records completions for "mini-1" under "qwen4-35b-a3b"
+    When the dashboard refreshes
+    Then the "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M" child row includes those completions in reqs, reqs/min, avg_lat_ms, prompt_tok, and compl_tok
+    And a name that several catalog models answer to counts on one row only so child reqs sum to the node row
+
   Scenario: A failed model stays isolated from node reachability and capacity
     Given a router node "mini-2" is online with "gemma-e4b" loaded (3/8, 0 errors), "broken-70b" failed (0/2, 3 errors), and 2 node transport errors
     When the dashboard refreshes
