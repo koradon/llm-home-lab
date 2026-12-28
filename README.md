@@ -175,11 +175,16 @@ omits unset fields.
 | `max_tokens` | integer > 0 | Generation cap (a runaway guard); no upper bound. |
 | `chat_template_kwargs` | object | llama-server nodes only, e.g. `{"enable_thinking": false}` to switch Gemma-4 thinking off per call. Never sent to LM Studio nodes. |
 | `response_format` | object | e.g. `{"type": "json_object"}` or a `json_schema` format. |
-| `reasoning_effort` | non-empty string | llama-server nodes only, e.g. `"off"` or `"no_think"`. Never sent to LM Studio nodes. |
+| `reasoning_effort` | non-empty string | llama-server and client-managed nodes, e.g. `"off"` or `"no_think"`. Never sent to LM Studio nodes. |
 
 Invalid values return `400 invalid_request_error`. Other unrecognized fields (`stop`, `seed`, …)
 are still ignored. The response exposes the backend's `finish_reason` (`choices[0].finish_reason`,
 or on the final streamed delta), so a generation cut off by `max_tokens` shows `"length"`.
+
+A client-managed node's reasoning comes back in an extra field: `message.reasoning_content`, or
+`delta.reasoning_content` when streaming. Send it back on the assistant message to keep it in the
+history. A reply without reasoning has no such field. See the
+[reasoning contract](docs/specs/20260711-openai-compatible-api-gateway.md#reasoning-content).
 
 > **Deploying this change:** clients that already send `temperature`/`max_tokens` (facts-service
 > sends `0.2` and `8000`) had them silently ignored before; they take effect the moment the
@@ -499,6 +504,7 @@ The adapter resends a chat at the same address only after a refused connection
 caller has seen no output, the gateway sends the chat **one more time**: to another eligible node first, and to the
 same node when it is the only one. This covers a lost reply, a server disconnect, a read or write timeout, a refused
 connection that survived its own tries, a connect timeout and a `5xx` reply, for streaming and non-streaming callers.
+Reasoning counts as output once a streaming caller has received it, so a chat lost after that is not sent again.
 A lost reply can therefore cost one extra generation. A `4xx` reply, a pool timeout and any failure after the first
 visible output are not sent again. If the second send fails too, the caller gets the error it would have had: `502`
 with code `backend_delivery_uncertain` for a lost reply, `503` or `504` otherwise, always before any stream header.

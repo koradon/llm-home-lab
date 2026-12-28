@@ -114,3 +114,25 @@ Feature: OpenAI-compatible chat completions gateway
     When the client posts a body one byte larger than 64 MiB, with or without Content-Length
     Then the response is 413 with error code request_body_too_large
     And a body exactly at the limit still reaches the handler
+
+  Scenario: A streaming caller receives a client node's reasoning
+    Given a client-managed node whose reply holds reasoning and then an answer
+    When the client posts a streaming request
+    Then each reasoning fragment arrives as "delta.reasoning_content" in backend order
+    And the answer, finish reason and "data: [DONE]" follow as before
+
+  Scenario: A non-streaming caller receives a client node's reasoning
+    Given a client-managed node whose reply holds reasoning and then an answer
+    When the client posts a non-streaming request
+    Then "message.reasoning_content" holds the joined reasoning
+    And "content", "usage" and "finish_reason" are the same as without it
+
+  Scenario: A reply without reasoning gets no new field
+    Given a client-managed node whose reply holds no reasoning
+    When the client posts a request
+    Then the response has no "reasoning_content" key
+
+  Scenario: Reasoning in the history reaches a client node
+    When the client posts assistant messages with "reasoning_content", with and without "tool_calls"
+    Then a client-managed node receives them as supplied
+    And an LM Studio or a llama.cpp node that is not client-managed receives them without "reasoning_content"

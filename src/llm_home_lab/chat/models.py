@@ -84,6 +84,7 @@ class AssistantToolMessage(BaseModel):
     role: Literal["assistant"]
     content: TextContent | None = None
     tool_calls: list[ToolCall] | None = None
+    reasoning_content: str | None = None
     name: str | None = None
 
     @model_validator(mode="after")
@@ -165,12 +166,22 @@ class ChatCompletionRequest(BaseModel):
         """
         return {name for name in GENERATION_FIELDS if getattr(self, name) is None}
 
-    def backend_payload(self, exclude: set[str]) -> dict[str, object]:
+    def backend_payload(
+        self, exclude: set[str], *, keep_reasoning: bool = False
+    ) -> dict[str, object]:
+        """The fields a backend receives.
+
+        ``keep_reasoning`` leaves ``reasoning_content`` on assistant messages. Only
+        client-managed nodes take it back; every other backend gets the message without it.
+        """
         unset_tool_fields = {name for name in TOOL_FIELDS if getattr(self, name) is None}
         fields = self.model_dump(
             exclude=exclude | self.unset_generation_fields() | unset_tool_fields,
             exclude_unset=True,
         )
+        for message in fields["messages"]:
+            if not keep_reasoning or message.get("reasoning_content") is None:
+                message.pop("reasoning_content", None)
         # Preserve the original field order and the two historically nullable defaults.
         return {
             "model": self.model,

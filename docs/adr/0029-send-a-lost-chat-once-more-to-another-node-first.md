@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted. Supersedes the never-resend rule of [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md); the rest of ADR 0026 stands.
+accepted. Supersedes the never-resend rule of [ADR 0026](0026-never-resend-a-chat-that-may-have-reached-a-node.md); the rest of ADR 0026 stands. Amended on 2026-12-28: reasoning counts as output for a streaming caller (see the amendment below).
 
 ## Context and Problem Statement
 
@@ -21,8 +21,8 @@ Routers built for LLM nodes send the chat again. SGLang's router sends a failed 
 
 Chosen option: **Option A, for chats to client-managed nodes.**
 
-- While no output has reached the caller, a failed chat is sent one more time. The failures are a lost reply (`BackendDeliveryUncertainError`, including a read or write timeout and a loss while only reasoning had arrived), a refused connection that survived the adapter's own tries at the same address (`BackendUnreachableError`), a connect timeout (`BackendConnectTimeoutError`) and a 5xx reply. `resend_reason` in `backends/base.py` is the one list.
-- A 4xx reply is never sent again: the request itself is wrong. A pool timeout is not sent again either, and neither is any failure after the first visible output. The visible-output boundary is ADR 0026's: the first chunk with content, a tool call or a finish reason.
+- While no output has reached the caller, a failed chat is sent one more time. The failures are a lost reply (`BackendDeliveryUncertainError`, including a read or write timeout and, for a non-streaming caller, a loss while only reasoning had arrived), a refused connection that survived the adapter's own tries at the same address (`BackendUnreachableError`), a connect timeout (`BackendConnectTimeoutError`) and a 5xx reply. `resend_reason` in `backends/base.py` is the one list.
+- A 4xx reply is never sent again: the request itself is wrong. A pool timeout is not sent again either, and neither is any failure after the first visible output. The visible-output boundary is the first chunk with content, a tool call or a finish reason, and for a streaming caller also the first chunk with reasoning.
 - The second send is a new dispatch of the whole request. It goes to another eligible node when one can take it, and to the same node when it is the only one. A node that just lost the chat counts as healthy for this one choice, so a node whose failure tripped the health monitor still receives the second send when it is alone.
 - One request makes at most two sends that may run. The route fallback of [ADR 0027](0027-one-route-decision-per-node.md) stays inside one send and only follows a failure that proved nothing was sent.
 - The first send ends completely before the second begins: its slot is released, its failure is recorded in node health, and its activity status and failover outcome are dropped so the request keeps a single outcome.
@@ -40,6 +40,16 @@ Chosen option: **Option A, for chats to client-managed nodes.**
 - Bad, because a lost reply can cost one extra generation, up to two runs for one request.
 - Bad, because a chat that fails twice reaches the caller later than before: both sends take their full time.
 - Bad, because an app that retries on its own can still add a third and fourth send after the final `502`.
+
+## Amendment: reasoning a streaming caller has received ends the right to a second send
+
+The gateway now relays a client node's `reasoning_content` ([gateway spec](../specs/20260711-openai-compatible-api-gateway.md#reasoning-content)). Before that it dropped the field, so a chat lost while the model was thinking had shown the caller nothing and could go out once more.
+
+- **Streaming caller.** The first reasoning delta is visible output. The response headers and that delta have left the gateway, so a later loss ends the stream with an error event and `data: [DONE]`, as after text. A second send would put a second line of thought behind the first in one reply.
+- **Non-streaming caller.** Nothing changes: this caller gets one body at the end, so a chat lost while only reasoning had arrived is still sent once more, and the reasoning of the lost send is discarded.
+- The silent-node check of [ADR 0014](0014-request-lifetimes-and-finite-progress.md) follows the same boundary, so it stops for a streaming caller at the first reasoning delta.
+- Rejected: holding reasoning back until the answer starts, which would keep the second send but show the caller nothing for the whole thinking phase.
+- Bad, because a streaming chat with thinking on that is lost while the model thinks now ends with an error event under status `200`, where it used to be answered by another node.
 
 ## Related
 

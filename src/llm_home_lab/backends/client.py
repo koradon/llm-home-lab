@@ -389,7 +389,7 @@ class NodeClientBackend:
         return self._stream_chunks(request)
 
     async def _stream_chunks(self, request: ChatCompletionRequest) -> AsyncIterator[BackendChunk]:
-        payload = request.backend_payload({"stream"}) | {
+        payload = request.backend_payload({"stream"}, keep_reasoning=True) | {
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -420,11 +420,14 @@ class NodeClientBackend:
                         if choices:
                             choice = choices[0]
                             delta = choice.get("delta") or {}
-                            # A role-only or reasoning-only delta shows no output to the
-                            # caller, so a drop after it still leaves the reply unseen.
+                            reasoning = delta.get("reasoning_content") or None
+                            # A drop after a role-only delta leaves the reply unseen. So does
+                            # one after reasoning when the caller waits for the whole reply;
+                            # a streaming caller has already received that reasoning.
                             if (
                                 delta.get("content")
                                 or delta.get("tool_calls")
+                                or (reasoning and request.stream)
                                 or choice.get("finish_reason") is not None
                             ):
                                 received_any = True
@@ -433,6 +436,7 @@ class NodeClientBackend:
                                 finish_reason=choice.get("finish_reason"),
                                 usage=chunk_usage,
                                 tool_calls=delta.get("tool_calls"),
+                                reasoning_content=reasoning,
                             )
                         elif chunk_usage is not None:
                             yield BackendChunk(content="", finish_reason=None, usage=chunk_usage)
@@ -499,7 +503,10 @@ class NodeClientBackend:
     async def count_input_tokens(
         self, request: ChatCompletionRequest, check_lease: Callable[[], None]
     ) -> int:
-        return await self._router_helper().count_input_tokens(request, check_lease)
+        # The count covers the reasoning because the chat itself sends it to this node.
+        return await self._router_helper().count_input_tokens(
+            request, check_lease, keep_reasoning=True
+        )
 
     async def attest_splash(self, check_lease: Callable[[], None]) -> SplashAttestation:
         try:

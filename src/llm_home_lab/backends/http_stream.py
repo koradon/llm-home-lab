@@ -16,6 +16,7 @@ async def collect_completion(
 ) -> BackendResponse:
     """Assemble a non-streaming response from an OpenAI SSE stream."""
     content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     tool_calls: dict[int, dict[str, Any]] = {}
     tool_function_parts: dict[int, dict[str, list[str]]] = {}
     finish_reason = "stop"
@@ -25,6 +26,8 @@ async def collect_completion(
         async for chunk in chunks:
             if chunk.content:
                 content_parts.append(chunk.content)
+            if chunk.reasoning_content:
+                reasoning_parts.append(chunk.reasoning_content)
             if chunk.finish_reason is not None:
                 finish_reason = chunk.finish_reason
             if chunk.usage is not None:
@@ -62,6 +65,7 @@ async def collect_completion(
         completion_tokens=int(usage.get("completion_tokens") or 0),
         tool_calls=[tool_calls[index] for index in sorted(tool_calls)] or None,
         cached_tokens=extract_cached_tokens(usage),
+        reasoning_content="".join(reasoning_parts) or None,
     )
 
 

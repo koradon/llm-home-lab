@@ -178,7 +178,11 @@ class LlamaCPPServerBackend:
         return RouterAttestation(maximum, build, pins_by_model)
 
     async def count_input_tokens(
-        self, request: ChatCompletionRequest, check_lease: Callable[[], None]
+        self,
+        request: ChatCompletionRequest,
+        check_lease: Callable[[], None],
+        *,
+        keep_reasoning: bool = False,
     ) -> int:
         states = await self.list_model_states(raise_on_timeout=True)
         check_lease()
@@ -198,7 +202,10 @@ class LlamaCPPServerBackend:
             raise ModelNotResidentError("requested model is sleeping on the leased router")
 
         rendered = await self._read_control(
-            "POST", "/apply-template", params=params, payload=_to_llamaserver_payload(request)
+            "POST",
+            "/apply-template",
+            params=params,
+            payload=_to_llamaserver_payload(request, keep_reasoning=keep_reasoning),
         )
         check_lease()
         prompt = rendered.get("prompt")
@@ -413,8 +420,10 @@ def _parse_router_model_state(entry: object) -> RouterModelState | None:
     return RouterModelState(id=model_id, state=state, failed=failed, exit_code=exit_code)
 
 
-def _to_llamaserver_payload(request: ChatCompletionRequest) -> dict[str, object]:
-    return request.backend_payload({"stream"}) | {
+def _to_llamaserver_payload(
+    request: ChatCompletionRequest, *, keep_reasoning: bool = False
+) -> dict[str, object]:
+    return request.backend_payload({"stream"}, keep_reasoning=keep_reasoning) | {
         "stream": True,
         "stream_options": {"include_usage": True},
     }
