@@ -108,6 +108,21 @@ def test_token_budget_excludes_undersized_backends():
     assert "undersized" not in decision.scores
 
 
+def test_reasoning_in_the_history_does_not_exclude_a_node_whose_window_fits_the_text():
+    """GitHub issue 239: reasoning in the history leaves the choice of node as it was."""
+    engine = RoutingEngine(_lower_latency_wins_policy())
+    history = [
+        {"role": "user", "content": "Weather in Gdansk?"},
+        {"role": "assistant", "content": "Rain, 12 C.", "reasoning_content": "Think. " * 100},
+        {"role": "user", "content": "Do I need an umbrella?"},
+    ]
+    candidates = [_candidate("fits-the-text", context_window=30)]
+
+    decision = engine.select_backend(_request(messages=history), candidates)
+
+    assert decision.backend_id == "fits-the-text"
+
+
 def test_no_eligible_candidates_raises_no_available_backend_error():
     policy = _lower_latency_wins_policy()
     engine = RoutingEngine(policy)

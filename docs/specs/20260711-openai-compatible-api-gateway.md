@@ -104,6 +104,8 @@ For chats to client-managed nodes the gateway carries the engine's `reasoning_co
 - The field is additional. `content`, `tool_calls`, `usage` and `finish_reason` are the same as
   without it, and a reply without reasoning has no `reasoning_content` key. A client that does not
   know the field can ignore it.
+- Reasoning in the history does not count towards the token estimate that skips nodes with too
+  small a context window. A client-managed node checks the full prompt itself.
 - A reply that holds only reasoning still counts as a failed completion in node health.
 - The gateway does not limit reasoning or map a budget. A client asks for reasoning with
   `reasoning_effort` or `chat_template_kwargs`, and the engine's launch settings bound it.
