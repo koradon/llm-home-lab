@@ -80,7 +80,7 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
     For multi-row nodes, compact two-row per-model sub-charts with indented labels (`in_flight / model_slots`)
     appear underneath the node's chart for active models (toggled with `m`). Full utilization is
     the desired lab state. There is no own/external split or external-load column in Nodes.
-  - **Traffic**, chart colours by origin (`c`) and the slot timeline (`t`) are described in
+  - **Traffic**, the origins in chart labels and the slot timeline (`t`) are described in
     [chat origin and live traffic](20261228-chat-origin-and-live-traffic.md).
   - The `status` cell carries the load counter after the styled status word, e.g. `online 8/8` or
     `offline 0/5` (`in_flight`/effective maximum). The counter is bold yellow while the node
