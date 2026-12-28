@@ -10,8 +10,8 @@ Feature: Chat origin and live traffic
     Then "active" no longer lists it
     And "ended" does
 
-  Scenario: Charts show the origin
+  Scenario: Charts name the origins and keep the load colours
     Given a node runs chats from "production" and "dev:my-branch"
     When the operator opens the dashboard
-    Then the node's bar has one colour for each of them
-    And pressing "c" colours the bar by load
+    Then the node's label names both with their number of chats
+    And the node's bar is coloured by load

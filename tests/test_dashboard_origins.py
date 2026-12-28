@@ -8,14 +8,7 @@ from textual.widgets import DataTable, Label
 
 from llm_home_lab.tui.app import DashboardApp
 from llm_home_lab.tui.client import DiagnosticsClientError
-from llm_home_lab.tui.load_chart import (
-    BARS,
-    GREEN,
-    LoadChart,
-    bar_level,
-    stack_levels,
-    stacked_cell,
-)
+from llm_home_lab.tui.load_chart import GREEN, ORANGE, RED, LoadChart
 from llm_home_lab.tui.origins import OriginColours, origin_counts
 from llm_home_lab.tui.slot_timeline import SlotTimeline, TimelineChat, render_timeline
 
@@ -73,20 +66,6 @@ def _colours(text):
     }
 
 
-@pytest.mark.parametrize("ratio", [0.0, 0.1, 0.5, 0.875, 1.0, 1.5])
-def test_a_stacked_bar_is_as_tall_as_the_plain_one(ratio):
-    ends = stack_levels(ratio, (("a", 3), ("b", 2), ("c", 2)), 4)
-
-    assert ends[-1][1] == bar_level(ratio, 4)
-
-
-def test_a_cell_shared_by_two_origins_shows_both_colours():
-    char, style = stacked_cell([("a", 4), ("b", 8)], 0, {"a": "red", "b": "blue"}.__getitem__)
-
-    assert char == BARS[4]
-    assert (style.color.name, style.bgcolor.name) == ("red", "blue")
-
-
 def test_chats_no_sender_explains_count_as_the_gateways_own():
     host = {
         "in_flight": 3,
@@ -138,22 +117,28 @@ def test_timeline_survives_a_very_narrow_terminal(width):
     assert len(text.plain.splitlines()[0] if text.plain else "") == (width if width > 8 else 0)
 
 
-async def test_charts_are_coloured_by_origin_until_c_is_pressed():
+async def test_charts_are_coloured_by_load_and_name_the_origins_without_colour():
     app = DashboardApp(client=_busy_client(), interval_s=100.0)
 
     async with app.run_test(size=(120, 50)) as pilot:
         await app.poll()
         await pilot.pause()
-        chart = app.query_one("#load-host-a", LoadChart)
-        by_origin = _colours(chart.render())
-        legend = str(app.query_one("#label-host-a", Label).render())
-        await pilot.press("c")
-        await pilot.pause()
 
-        assert by_origin == {"color(34)", app._origin_colours.colour(DEV)}
-        assert "production 2" in legend and f"{DEV} 2" in legend
+        chart = app.query_one("#load-host-a", LoadChart)
+        label = str(app.query_one("#label-host-a", Label).render())
         assert _colours(chart.render()) == {GREEN.color.name}
-        assert DEV not in str(app.query_one("#label-host-a", Label).render())
+        assert label.endswith(f" · production 2, {DEV} 2")
+        assert "■" not in label
+
+
+def test_no_origin_has_a_load_colour():
+    colours = OriginColours()
+    labels = ["production", "undeclared", "gateway", *(f"dev:{n}" for n in range(20))]
+
+    colours.show(labels)
+
+    load = {style.color.name for style in (GREEN, ORANGE, RED)}
+    assert load.isdisjoint(colours.colour(label) for label in labels)
 
 
 async def test_t_swaps_the_selected_nodes_chart_for_its_slot_timeline_and_back():

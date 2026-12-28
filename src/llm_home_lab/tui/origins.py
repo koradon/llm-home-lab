@@ -1,4 +1,4 @@
-"""Who a node's chats come from, as labels and as one colour per origin on every panel."""
+"""Who a node's chats come from: labels, and origin colours for Traffic and the timeline."""
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -12,21 +12,19 @@ UNDECLARED = "undeclared"
 GATEWAY = "gateway"
 OTHER = "other"
 
-# xterm-256 palette indices, like the load colours, so Terminal.app shows the same colours.
+# xterm-256 palette indices, so Terminal.app shows the same colours. None is close to the load
+# charts' green, orange and red, which always mean how busy a node is.
 _FIXED = {
-    PRODUCTION: "color(34)",
+    PRODUCTION: "color(39)",
     UNDECLARED: "color(245)",
     GATEWAY: "color(240)",
     OTHER: "color(252)",
 }
 _PALETTE = (
     "color(141)",
-    "color(39)",
-    "color(214)",
     "color(205)",
     "color(44)",
     "color(228)",
-    "color(167)",
     "color(110)",
 )
 _MAX_LABEL = 28
@@ -42,8 +40,8 @@ def shorten(label: str, width: int = _MAX_LABEL) -> str:
     return label if len(label) <= width else label[: width - 1] + "…"
 
 
-def origin_counts(host: Mapping[str, object], model: str | None = None) -> OriginCounts:
-    """The node's chats in flight per origin, for one model when it is named.
+def origin_counts(host: Mapping[str, object]) -> OriginCounts:
+    """The node's chats in flight per origin.
 
     Empty from a gateway that does not report origins.
     """
@@ -52,16 +50,17 @@ def origin_counts(host: Mapping[str, object], model: str | None = None) -> Origi
         return ()
     counts: Counter[str] = Counter()
     for row in rows:
-        if model is None or row.get("model") == model:
-            counts[origin_label(row.get("origin"))] += int(row.get("in_flight") or 0)
-    if model is None:
-        total = host.get("in_flight")
-    else:
-        by_model = host.get("in_flight_by_model")
-        total = by_model.get(model) if isinstance(by_model, dict) else None
+        counts[origin_label(row.get("origin"))] += int(row.get("in_flight") or 0)
+    total = host.get("in_flight")
     if isinstance(total, int) and total > sum(counts.values()):
         counts[GATEWAY] = total - sum(counts.values())
     return tuple(sorted(counts.items(), key=lambda item: (item[0] != PRODUCTION, item[0])))
+
+
+def origin_text(counts: OriginCounts) -> Text:
+    """``production 2, dev:branch 4`` without colours, for a load chart's label."""
+    shown = ", ".join(f"{shorten(label)} {count}" for label, count in counts)
+    return Text(f" · {shown}" if shown else "")
 
 
 class OriginColours:

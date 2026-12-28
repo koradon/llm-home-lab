@@ -32,7 +32,13 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
 from llm_home_lab.tui.load_history import LoadSample, update_load_history
-from llm_home_lab.tui.origins import OriginColours, OriginCounts, origin_counts, origin_label
+from llm_home_lab.tui.origins import (
+    OriginColours,
+    OriginCounts,
+    origin_counts,
+    origin_label,
+    origin_text,
+)
 from llm_home_lab.tui.rates import compute_token_rates
 from llm_home_lab.tui.slot_timeline import SlotTimeline, timeline_chat
 from llm_home_lab.tui.traffic_table import TrafficTable
@@ -947,7 +953,6 @@ class DashboardApp(App[None]):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("t", "toggle_timeline", "Slot timeline"),
-        ("c", "toggle_chart_colours", "Chart colours"),
         ("e", "edit_node", "Edit node"),
         ("n", "new_node", "New node"),
         ("x", "remove_node", "Remove node"),
@@ -1006,7 +1011,6 @@ class DashboardApp(App[None]):
         self._model_sparkline_ids: dict[tuple[str, str], str] = {}
         self._model_label_ids: dict[tuple[str, str], str] = {}
         self._show_model_charts = True
-        self._colour_by_origin = True
         self._origin_colours = OriginColours()
         # The node whose charts give way to its slot timeline.
         self._timeline_host_id: str | None = None
@@ -1310,10 +1314,6 @@ class DashboardApp(App[None]):
         self._show_model_charts = not self._show_model_charts
         await self._rerender()
 
-    async def action_toggle_chart_colours(self) -> None:
-        self._colour_by_origin = not self._colour_by_origin
-        await self._rerender()
-
     async def action_toggle_timeline(self) -> None:
         """Show the selected node's slot timeline, or its charts when it shows already."""
         selected = self._selected_host_id()
@@ -1417,12 +1417,6 @@ class DashboardApp(App[None]):
 
     def _draw_chart(self, chart: LoadChart, samples: list[LoadSample]) -> None:
         chart.data = cast("list[float]", [sample.ratio for sample in samples])
-        if self._colour_by_origin:
-            chart.colour_by_origin(
-                [sample.origins for sample in samples], self._origin_colours.colour
-            )
-        else:
-            chart.colour_by_origin(None)
 
     async def _render_load_sparklines(
         self,
@@ -1447,13 +1441,11 @@ class DashboardApp(App[None]):
                     m_key = f"{host_id}\x00{row.model_id}"
                     m_max = row.max_concurrent or 1
                     model_ratios[m_key] = row.in_flight / m_max
-                    origins[m_key] = origin_counts(host, row.model_id)
 
         history = update_load_history(
             {**self._load_history, **self._model_load_history},
             {**ratios, **model_ratios},
             now=now,
-            current_origins=origins,
         )
         self._load_history = {key: points for key, points in history.items() if "\x00" not in key}
         self._model_load_history = {key: points for key, points in history.items() if "\x00" in key}
@@ -1461,7 +1453,7 @@ class DashboardApp(App[None]):
         chats = _traffic_entries(traffic)
         self._origin_colours.show(
             sorted(
-                {label for points in history.values() for p in points for label, _ in p.origins}
+                {label for counts in origins.values() for label, _ in counts}
                 | {origin_label(chat.get("origin")) for chat in chats}
             )
         )
@@ -1530,8 +1522,11 @@ class DashboardApp(App[None]):
                 )
             label = _load_label(hosts[host_id])
             shows_timeline = host_id == self._timeline_host_id
-            if self._colour_by_origin or shows_timeline:
+            # Only the timeline is coloured by origin; the charts' colours always mean load.
+            if shows_timeline:
                 label.append_text(self._origin_colours.legend(origins[host_id]))
+            else:
+                label.append_text(origin_text(origins[host_id]))
             self.query_one(f"#{self._label_ids[host_id]}", Label).update(label)
             chart = self.query_one(f"#{self._sparkline_ids[host_id]}", LoadChart)
             chart.display = not shows_timeline

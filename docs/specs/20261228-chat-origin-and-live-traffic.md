@@ -39,18 +39,22 @@ node. A client name alone cannot tell production from a test, because tests run 
 
 - **Traffic** lists the `summary` rows and is hidden while there are none. A chat without an origin
   shows as `undeclared`.
-- **Node Load** bars are coloured by origin. Their height is still the load. `production` is always
-  green, `undeclared` grey, and `gateway` (the gateway's own model checks) dark grey. Every other
-  origin gets one colour on all panels while it is on screen; when the colours run out, the rest
-  share one as `other`. `c` switches between origin and load colours.
+- **Node Load** bars are always coloured by load. The node's label names the origins of its running
+  chats as plain text, for example `production 2, dev:my-branch 4`.
+- **Origin colours** appear only in Traffic and the slot timeline, and are never the green, orange
+  or red of the load charts. `production` is always blue, `undeclared` grey, and `gateway` (the
+  gateway's own model checks) dark grey. Every other origin keeps one colour while it is on screen;
+  when the colours run out, the rest share one as `other`.
 - `t` replaces the selected node's charts with its **slot timeline** for the last 2 minutes: a row
   per slot, a block per chat with its task, coloured by origin. Traffic then also lists every chat
   running on that node. `t` on the same node brings the charts back.
 - A gateway that does not serve `/v1/traffic` costs only these views; the rest keeps working.
 
+Screenshots with simulated chats: [load charts](assets/chat-origin-load-charts.png) and
+[slot timeline](assets/chat-origin-slot-timeline.png).
+
 ## Limits
 
-- One terminal cell shows two colours at most, so in a cell with three parts the largest one wins.
 - Load history starts when the dashboard starts, and a chat shorter than the poll interval can be
   missing from the bars. The timeline shows it, because the gateway reports ended chats.
 
