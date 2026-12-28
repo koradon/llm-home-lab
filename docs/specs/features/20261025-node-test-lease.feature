@@ -54,6 +54,22 @@ Feature: Node test lease
     Then the gateway returns the tokenizer's exact rendered prompt count
     And the template and tokenizer calls both disable autoload
 
+  Scenario: Lease runtime names the Splash launch profile the node runs
+    Given a leased client node runs a Splash launch profile of a base model it also lists
+    And Splash's own status names the base model
+    When the lease holder reads the runtime
+    Then the runtime names the profile as the model and the base as its base_model
+    When the lease holder requests an input-token count for the profile
+    Then the gateway returns Splash's count
+    When the lease holder requests an input-token count for the base model
+    Then the gateway refuses it with 409 model_not_resident
+
+  Scenario: A base model the node does not list is refused
+    Given a leased client node reports a Splash launch profile as its active model
+    And Splash's own status names a model the node's catalog does not list
+    When the lease holder reads the runtime or requests an input-token count for the profile
+    Then the gateway answers 503 and requests no count
+
   Scenario: An in-flight request finishes after its node is reserved
     Given a completion is in flight on host-a
     When ada reserves host-a before that completion returns

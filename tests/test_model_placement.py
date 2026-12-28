@@ -425,16 +425,51 @@ def test_a_takeover_needs_the_gateway_to_hold_the_node(
     assert reason == refusal
 
 
-def test_a_splash_node_does_not_switch_models_inside_its_running_engine(tmp_path: Path) -> None:
-    # ADR 0022: the client directs a same-engine change only to a running llama.cpp router.
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [("qwen4-35b-a3b", None), ("qwen4-14b", SwitchRefusal.SAME_MODEL)],
+)
+def test_a_splash_node_switches_only_to_a_splash_model_it_does_not_run(
+    tmp_path: Path, target: str, refusal: SwitchRefusal | None
+) -> None:
+    # ADR 0022, LLHL-161 plan: a chat for another Splash model must not wait until the node
+    # has gone back to its default model.
     fleet = Fleet(tmp_path)
     host, state = fleet.add(
         ScriptedNode("node-a", default_engine="splash", default_model="qwen4-14b")
     )
 
+    reason = fleet.placement.switch_refusal(host, state, fleet.entry("node-a", target))
+
+    assert reason == refusal
+
+
+@pytest.mark.parametrize(
+    ("make_unfit", "refusal"),
+    [
+        (_gateway_chat, SwitchRefusal.GATEWAY_CHATS),
+        (_lab_chat, SwitchRefusal.LAB_CHATS),
+        (_model_just_changed, SwitchRefusal.DWELL),
+        (_leased, SwitchRefusal.LEASED),
+        (None, SwitchRefusal.DEFAULT_MODEL_FLOOR),
+    ],
+)
+def test_a_change_between_splash_models_keeps_every_other_rule(
+    tmp_path: Path,
+    make_unfit: Callable[[Fleet, HostInfo, ClientNodeState], None] | None,
+    refusal: SwitchRefusal,
+) -> None:
+    # LLHL-161 plan: running chats, the dwell, a lease and the default-model floor still refuse.
+    fleet = Fleet(tmp_path, min_default_model_nodes=1 if make_unfit is None else 0)
+    host, state = fleet.add(
+        ScriptedNode("node-a", default_engine="splash", default_model="qwen4-14b")
+    )
+    if make_unfit is not None:
+        make_unfit(fleet, host, state)
+
     reason = fleet.placement.switch_refusal(host, state, fleet.entry("node-a", "qwen4-35b-a3b"))
 
-    assert reason == SwitchRefusal.SAME_ENGINE
+    assert reason == refusal
 
 
 @pytest.mark.parametrize(

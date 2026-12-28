@@ -329,7 +329,7 @@ def test_a_non_streaming_loss_after_visible_output_is_not_sent_again(tmp_path: P
 
 def _store_rows(path: Path) -> dict[str, str]:
     with sqlite3.connect(path) as conn:
-        return dict(conn.execute("SELECT session_id, backend_id FROM sticky_sessions"))
+        return dict(conn.execute("SELECT session_id, backend_id FROM sticky_model_sessions"))
 
 
 def test_a_session_moves_to_the_node_that_answered_the_second_send(tmp_path: Path) -> None:
@@ -345,7 +345,7 @@ def test_a_session_moves_to_the_node_that_answered_the_second_send(tmp_path: Pat
     assert [first.status_code, moved.status_code, after.status_code] == [200, 200, 200]
     assert first.json()["choices"][0]["message"]["content"]
     assert _store_rows(store) == {"conv-1": "node-b"}
-    assert gateway.router.sticky_backend_for("conv-1") == "node-b"
+    assert gateway.router.sticky_backend_for("conv-1", MODEL) == "node-b"
     assert (node_a.posts, node_b.posts) == (2, 2)
 
 
@@ -353,7 +353,7 @@ def test_a_session_bound_to_another_node_keeps_its_binding_when_a_different_node
     tmp_path: Path,
 ) -> None:
     store = tmp_path / "sticky.db"
-    StickySessionStore(str(store)).save("conv-1", "node-c")
+    StickySessionStore(str(store)).save("conv-1", MODEL, "node-c")
     node_a, node_b = _ScriptedNode("node-a", "lost"), _ScriptedNode("node-b", "ok")
     node_c = _ScriptedNode("node-c", "ok")
     gateway = _Gateway(tmp_path, node_a, node_b, node_c, sticky_db_path=str(store))

@@ -34,6 +34,25 @@ Feature: Load a client-backed model on demand
     When an ordinary request names another model
     Then the gateway leaves that node unchanged
 
+  Scenario: An idle node changes between two models of one engine
+    Given the only client node runs one Splash model and has no work
+    When a caller requests another Splash model the node has weights for
+    Then the gateway switches the node directly to the requested model
+    And the node does not load its default model in between
+
+  Scenario Outline: A change between two models of one engine keeps the other conditions
+    Given the only client node runs one Splash model
+    And <condition>
+    When a caller requests another Splash model the node has weights for
+    Then the gateway does not switch the node
+
+    Examples:
+      | condition                                          |
+      | a chat is running on the node                      |
+      | the node changed its model less than the dwell ago |
+      | the node is leased                                 |
+      | the default-model floor needs the node             |
+
   Scenario: The default-model floor prevents a switch
     Given switching a node would take ordinary routing below the configured default-model floor
     When a request names a cold model

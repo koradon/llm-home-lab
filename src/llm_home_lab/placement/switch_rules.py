@@ -31,9 +31,9 @@ class SwitchRefusal(StrEnum):
     LEASED = "leased"
     # The node's model changed less than the minimum dwell ago.
     DWELL = "dwell"
-    # The target model's engine already runs on the node: only llama.cpp changes its model
-    # inside a running engine; every other engine changes model by a change of engine.
-    SAME_ENGINE = "same_engine"
+    # The node already runs the target model on its engine. A llama.cpp node is never refused
+    # for this: its router loads a model without a new process.
+    SAME_MODEL = "same_model"
     # Moving the node off its default model would leave fewer nodes on their defaults than
     # the configured minimum.
     DEFAULT_MODEL_FLOOR = "default_model_floor"
@@ -95,8 +95,11 @@ SWITCH_RULES: tuple[SwitchRule, ...] = (
     SwitchRule(SwitchRefusal.LEASED, lambda c: not c.is_leased()),
     SwitchRule(SwitchRefusal.DWELL, lambda c: c.dwell_over()),
     SwitchRule(
-        SwitchRefusal.SAME_ENGINE,
-        lambda c: c.status.active_engine != c.entry.engine or c.entry.engine == "llama-cpp",
+        SwitchRefusal.SAME_MODEL,
+        lambda c: (
+            c.entry.engine == "llama-cpp"
+            or (c.status.active_engine, c.status.active_model) != (c.entry.engine, c.entry.id)
+        ),
     ),
     SwitchRule(
         SwitchRefusal.DEFAULT_MODEL_FLOOR,

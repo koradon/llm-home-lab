@@ -153,7 +153,7 @@ def test_sticky_routing_records_the_winning_backend_on_first_turn():
     decision = engine.select_backend(_request(), candidates, session_id="session-1")
 
     assert decision.backend_id == "fast"
-    assert engine.sticky_backend_for("session-1") == "fast"
+    assert engine.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_sticky_routing_reuses_the_recorded_backend_on_later_turns_without_rescoring():
@@ -189,7 +189,7 @@ def test_sticky_routing_falls_back_when_recorded_backend_is_no_longer_a_candidat
 
     assert decision.backend_id == "slow"
     # The sticky record is left alone for "fast" to recover, not overwritten to "slow".
-    assert engine.sticky_backend_for("session-1") == "fast"
+    assert engine.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_sticky_routing_can_be_disabled():
@@ -246,7 +246,7 @@ def test_sticky_assignments_survive_engine_restart_with_sqlite_store(tmp_path):
     )
 
     assert decision.backend_id == "fast"
-    assert restarted_engine.sticky_backend_for("session-1") == "fast"
+    assert restarted_engine.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_unhealthy_sticky_backend_falls_back_without_overwriting_persisted_assignment(tmp_path):
@@ -267,7 +267,7 @@ def test_unhealthy_sticky_backend_falls_back_without_overwriting_persisted_assig
 
     assert fallback.backend_id == "slow"
     restarted_engine = RoutingEngine(policy, sticky_db_path=db_path)
-    assert restarted_engine.sticky_backend_for("session-1") == "fast"
+    assert restarted_engine.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_failed_sticky_save_does_not_publish_assignment(tmp_path):
@@ -275,7 +275,7 @@ def test_failed_sticky_save_does_not_publish_assignment(tmp_path):
     engine = RoutingEngine(_lower_latency_wins_policy(), sticky_db_path=db_path)
     with sqlite3.connect(db_path) as connection:
         connection.execute(
-            "CREATE TRIGGER reject_sticky BEFORE INSERT ON sticky_sessions "
+            "CREATE TRIGGER reject_sticky BEFORE INSERT ON sticky_model_sessions "
             "BEGIN SELECT RAISE(FAIL, 'storage unavailable'); END"
         )
 
@@ -284,13 +284,13 @@ def test_failed_sticky_save_does_not_publish_assignment(tmp_path):
             _request(), [_candidate("fast", latency_ms=20.0)], session_id="session-1"
         )
 
-    assert engine.sticky_backend_for("session-1") is None
+    assert engine.sticky_backend_for("session-1", "test-model") is None
 
     with sqlite3.connect(db_path) as connection:
         connection.execute("DROP TRIGGER reject_sticky")
     engine.select_backend(_request(), [_candidate("fast", latency_ms=20.0)], session_id="session-1")
     restarted = RoutingEngine(_lower_latency_wins_policy(), sticky_db_path=db_path)
-    assert restarted.sticky_backend_for("session-1") == "fast"
+    assert restarted.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_sticky_store_is_not_written_when_sticky_sessions_are_disabled(tmp_path):
@@ -305,7 +305,7 @@ def test_sticky_store_is_not_written_when_sticky_sessions_are_disabled(tmp_path)
     )
 
     reloaded_engine = RoutingEngine(policy, sticky_db_path=db_path)
-    assert reloaded_engine.sticky_backend_for("session-1") is None
+    assert reloaded_engine.sticky_backend_for("session-1", "test-model") is None
 
 
 class _Clock:
@@ -318,7 +318,7 @@ class _Clock:
 
 def _stored_sessions(db_path: str) -> dict[str, str]:
     with sqlite3.connect(db_path) as connection:
-        return dict(connection.execute("SELECT session_id, backend_id FROM sticky_sessions"))
+        return dict(connection.execute("SELECT session_id, backend_id FROM sticky_model_sessions"))
 
 
 def _route(engine: RoutingEngine, session_id: str, winner: str = "fast") -> str:
@@ -345,7 +345,10 @@ def test_a_binding_idle_past_the_ttl_is_dropped_when_the_engine_loads(tmp_path):
         clock=_Clock(T0 + ttl),
     )
 
-    assert (restarted.sticky_backend_for("idle"), restarted.sticky_backend_for("recent")) == (
+    assert (
+        restarted.sticky_backend_for("idle", "test-model"),
+        restarted.sticky_backend_for("recent", "test-model"),
+    ) == (
         None,
         "fast",
     )
@@ -356,7 +359,7 @@ def test_rows_over_the_cap_are_dropped_oldest_first_when_the_engine_loads(tmp_pa
     db_path = str(tmp_path / "sticky.db")
     store = StickySessionStore(db_path)
     for minute, session_id in enumerate(["oldest", "middle", "newest"]):
-        store.save(session_id, "fast", updated_at=T0 + timedelta(minutes=minute))
+        store.save(session_id, "test-model", "fast", updated_at=T0 + timedelta(minutes=minute))
 
     restarted = RoutingEngine(
         _lower_latency_wins_policy(),
@@ -365,7 +368,7 @@ def test_rows_over_the_cap_are_dropped_oldest_first_when_the_engine_loads(tmp_pa
         clock=_Clock(T0 + timedelta(minutes=3)),
     )
 
-    assert restarted.sticky_backend_for("oldest") is None
+    assert restarted.sticky_backend_for("oldest", "test-model") is None
     assert _stored_sessions(db_path) == {"middle": "fast", "newest": "fast"}
 
 
@@ -418,7 +421,7 @@ def test_a_new_binding_over_the_cap_drops_the_least_recently_used_session(tmp_pa
 
     _route(engine, "third")
 
-    assert engine.sticky_backend_for("second") is None
+    assert engine.sticky_backend_for("second", "test-model") is None
     assert _stored_sessions(db_path) == {"first": "fast", "third": "fast"}
 
 
@@ -488,4 +491,129 @@ def test_a_session_in_use_keeps_its_binding_past_the_ttl_and_across_a_restart(tm
     )
 
     assert chosen == "fast"
-    assert restarted.sticky_backend_for("busy") == "fast"
+    assert restarted.sticky_backend_for("busy", "test-model") == "fast"
+
+
+# LLHL-161 plan: ordinary Qwen4 and its T3 variant are two models, each with its own cache.
+QWEN4 = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+QWEN4_ALIAS = "qwen4-35b-a3b"
+QWEN4_T3 = "qwen4-35b-a3b-loop-t3"
+
+
+def _route_model(
+    engine: RoutingEngine, canonical_model: str, winner: str, *, name: str | None = None, **kw: str
+) -> str:
+    """Route a chat of session-1 naming the model ``name``, with ``winner`` ahead on latency."""
+    loser = "slow" if winner == "fast" else "fast"
+    return engine.select_backend(
+        _request(model=name or canonical_model),
+        [_candidate(winner, latency_ms=1.0), _candidate(loser, latency_ms=100.0)],
+        session_id="session-1",
+        canonical_model=canonical_model,
+        **kw,
+    ).backend_id
+
+
+def _write_as_the_previous_gateway(db_path: str, backend_id: str, at: datetime) -> None:
+    """The statements of the gateway before per-model bindings, at its start and on a chat."""
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS sticky_sessions (session_id TEXT PRIMARY KEY, "
+            "backend_id TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        connection.execute("SELECT session_id, backend_id, updated_at FROM sticky_sessions")
+        connection.execute(
+            "INSERT INTO sticky_sessions (session_id, backend_id, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET backend_id = excluded.backend_id, "
+            "updated_at = excluded.updated_at",
+            ("session-1", backend_id, at.isoformat()),
+        )
+
+
+def _previous_gateway_rows(db_path: str) -> list[tuple[str, str]]:
+    with sqlite3.connect(db_path) as connection:
+        return connection.execute("SELECT session_id, backend_id FROM sticky_sessions").fetchall()
+
+
+def _engine_at(db_path: str, at: datetime) -> RoutingEngine:
+    return RoutingEngine(_lower_latency_wins_policy(), sticky_db_path=db_path, clock=_Clock(at))
+
+
+def test_a_session_keeps_a_node_for_each_of_its_models_across_a_restart(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    engine = _engine_at(db_path, T0)
+    _route_model(engine, QWEN4, winner="fast")
+    _route_model(engine, QWEN4_T3, winner="slow")
+    restarted = _engine_at(db_path, T0)
+
+    chosen = [
+        _route_model(restarted, QWEN4, winner="slow"),
+        _route_model(restarted, QWEN4_T3, winner="fast"),
+    ]
+
+    assert chosen == ["fast", "slow"]
+
+
+def test_a_model_keeps_its_node_when_the_session_names_it_by_alias_or_id():
+    engine = RoutingEngine(_lower_latency_wins_policy())
+    _route_model(engine, QWEN4, winner="fast", name=QWEN4_ALIAS)
+
+    chosen = _route_model(engine, QWEN4, winner="slow", name=QWEN4)
+
+    assert chosen == "fast"
+    assert engine.sticky_backend_for("session-1", QWEN4_ALIAS) is None
+
+
+# LLHL-161 plan: the rows stored before the upgrade survive it.
+def test_a_binding_stored_without_a_model_goes_to_the_first_model_that_uses_it(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    _write_as_the_previous_gateway(db_path, "fast", T0)
+    engine = _engine_at(db_path, T0 + timedelta(minutes=1))
+
+    first_model = _route_model(engine, QWEN4, winner="slow")
+    second_model = _route_model(engine, QWEN4_T3, winner="slow")
+
+    assert (first_model, second_model) == ("fast", "slow")
+    assert _previous_gateway_rows(db_path) == []
+
+
+def test_a_binding_stored_without_a_model_waits_while_its_node_is_away(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    _write_as_the_previous_gateway(db_path, "fast", T0)
+    engine = _engine_at(db_path, T0 + timedelta(minutes=1))
+    away = engine.select_backend(
+        _request(model=QWEN4), [_candidate("slow")], session_id="session-1"
+    ).backend_id
+
+    back = _route_model(engine, QWEN4, winner="slow")
+
+    assert (away, back) == ("slow", "fast")
+
+
+def test_a_lost_chat_moves_a_binding_stored_without_a_model(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    _write_as_the_previous_gateway(db_path, "fast", T0)
+    engine = _engine_at(db_path, T0 + timedelta(minutes=1))
+
+    engine.select_backend(
+        _request(model=QWEN4),
+        [_candidate("slow")],
+        session_id="session-1",
+        rebind_sticky_from="fast",
+    )
+
+    assert engine.sticky_backend_for("session-1", QWEN4) == "slow"
+    assert _previous_gateway_rows(db_path) == []
+
+
+# LLHL-161 plan: going back to the previous gateway must not break its start.
+def test_the_previous_gateway_can_use_the_database_and_its_later_binding_wins(tmp_path):
+    db_path = str(tmp_path / "sticky.db")
+    engine = _engine_at(db_path, T0)
+    _route_model(engine, QWEN4, winner="fast")
+    _route_model(engine, QWEN4_T3, winner="fast")
+
+    _write_as_the_previous_gateway(db_path, "slow", T0 + timedelta(minutes=5))
+    upgraded_again = _engine_at(db_path, T0 + timedelta(minutes=6))
+
+    assert _route_model(upgraded_again, QWEN4, winner="fast") == "slow"

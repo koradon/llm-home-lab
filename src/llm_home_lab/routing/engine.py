@@ -12,7 +12,7 @@ from llm_home_lab.routing.models import (
     RoutingDecision,
     RoutingPolicy,
 )
-from llm_home_lab.routing.store import StickySessionStore
+from llm_home_lab.routing.store import StickyKey, StickySessionStore
 
 
 def _estimate_token_budget(request: ChatCompletionRequest) -> int:
@@ -54,9 +54,13 @@ def _system_prompt_text(request: ChatCompletionRequest) -> str:
     return "\n".join(parts)
 
 
-def prefix_affinity_key(request: ChatCompletionRequest, min_chars: int) -> str | None:
+def prefix_affinity_key(
+    request: ChatCompletionRequest, min_chars: int, canonical_model: str | None = None
+) -> str | None:
     """Hash of model + system prompt, or None when the prompt is too short to be worth a warm node.
 
+    ``canonical_model`` is the id of the model the request names, when it may name it by an
+    alias; every name of one model must give one key, since they share the node's cache.
     The language is not a separate input: callers such as the facts service build a different
     system prompt per language, so the prompt text already separates them.
     """
@@ -64,7 +68,7 @@ def prefix_affinity_key(request: ChatCompletionRequest, min_chars: int) -> str |
     if len(text) < min_chars:
         return None
     digest = hashlib.sha256()
-    digest.update(request.model.encode())
+    digest.update((canonical_model or request.model).encode())
     digest.update(b"\0")
     digest.update(text.encode())
     return digest.hexdigest()
@@ -112,7 +116,7 @@ class RoutingEngine:
         self._now = clock or (lambda: datetime.now(UTC))
         self._store = StickySessionStore(sticky_db_path) if sticky_db_path is not None else None
         # Least recently used first; every entry is also a row in the store, when there is one.
-        self._sticky_bindings: OrderedDict[str, _StickyBinding] = OrderedDict()
+        self._sticky_bindings: OrderedDict[StickyKey, _StickyBinding] = OrderedDict()
         if self._store is not None:
             self._load_sticky_bindings(self._store)
         self._prefix_affinity_enabled = prefix_affinity_enabled
@@ -123,8 +127,10 @@ class RoutingEngine:
         # forgotten pin costs one cold prefill, not correctness.
         self._prefix_assignments: OrderedDict[str, str] = OrderedDict()
 
-    def prefix_backend_for(self, request: ChatCompletionRequest) -> str | None:
-        key = prefix_affinity_key(request, self._prefix_affinity_min_chars)
+    def prefix_backend_for(
+        self, request: ChatCompletionRequest, canonical_model: str | None = None
+    ) -> str | None:
+        key = prefix_affinity_key(request, self._prefix_affinity_min_chars, canonical_model)
         return self._prefix_assignments.get(key) if key is not None else None
 
     def _pin_prefix(self, key: str, backend_id: str) -> None:
@@ -133,37 +139,48 @@ class RoutingEngine:
         while len(self._prefix_assignments) > self._prefix_affinity_max_entries:
             self._prefix_assignments.popitem(last=False)
 
-    def sticky_backend_for(self, session_id: str) -> str | None:
-        binding = self._live_sticky_binding(session_id, self._now())
+    def sticky_backend_for(self, session_id: str, canonical_model: str) -> str | None:
+        """The node that holds the session's cache for the model, or ``None`` when unknown."""
+        binding = self._live_sticky_binding(session_id, canonical_model, self._now())
         return binding.backend_id if binding is not None else None
 
     def _is_expired(self, binding: _StickyBinding, now: datetime) -> bool:
         return now - binding.updated_at >= self._sticky_ttl
 
-    def _live_sticky_binding(self, session_id: str, now: datetime) -> _StickyBinding | None:
-        binding = self._sticky_bindings.get(session_id)
-        if binding is None or self._is_expired(binding, now):
-            return None
-        return binding
+    def _live_sticky_binding(
+        self, session_id: str, model: str, now: datetime
+    ) -> _StickyBinding | None:
+        """The session's binding for the model, or the one an older gateway stored without a
+        model: that gateway sent every model of the session there, so any of them may be the one
+        whose cache the node holds. Both exist only after a rollback, when the later one says
+        where the session last ran."""
+        bindings = [
+            binding
+            for key in (StickyKey(session_id, model), StickyKey(session_id, None))
+            if (binding := self._sticky_bindings.get(key)) is not None
+            and not self._is_expired(binding, now)
+        ]
+        return max(bindings, key=lambda binding: binding.updated_at, default=None)
 
     def _load_sticky_bindings(self, store: StickySessionStore) -> None:
         now = self._now()
-        stale: list[str] = []
-        live: list[tuple[str, _StickyBinding]] = []
-        for session_id, backend_id, updated_at in store.load_assignments():
+        stale: list[StickyKey] = []
+        live: list[tuple[StickyKey, _StickyBinding]] = []
+        for key, backend_id, updated_at in store.load_assignments():
             binding = _StickyBinding(backend_id, updated_at) if updated_at is not None else None
             if binding is None or self._is_expired(binding, now):
-                stale.append(session_id)
+                stale.append(key)
             else:
-                live.append((session_id, binding))
+                live.append((key, binding))
         live.sort(key=lambda item: item[1].updated_at)
         overflow = max(0, len(live) - self._sticky_max_entries)
-        stale.extend(session_id for session_id, _ in live[:overflow])
+        stale.extend(key for key, _ in live[:overflow])
         store.delete_many(stale)
         self._sticky_bindings = OrderedDict(live[overflow:])
 
-    def _write_sticky(self, session_id: str, backend_id: str, now: datetime) -> None:
-        """Bind or refresh a session as the most recently used, dropping what that pushes out.
+    def _write_sticky(self, session_id: str, model: str, backend_id: str, now: datetime) -> None:
+        """Bind or refresh a session's model as the most recently used, dropping what that
+        pushes out and the session's binding without a model, which this one replaces.
 
         Every use is written, so the store's updated_at order is the use order an engine
         restores when it loads, and that order also runs oldest to newest updated_at: expired
@@ -172,21 +189,23 @@ class RoutingEngine:
         changes at once, so a dispatch never waits for the disk; called anywhere else, memory
         changes only once the transaction has committed.
         """
-        dropping: list[str] = []
-        remaining = len(self._sticky_bindings) + (session_id not in self._sticky_bindings)
-        for other_id, binding in self._sticky_bindings.items():
-            if other_id == session_id:
+        key = StickyKey(session_id, model)
+        without_model = StickyKey(session_id, None)
+        dropping = [without_model] if without_model in self._sticky_bindings else []
+        remaining = len(self._sticky_bindings) + (key not in self._sticky_bindings) - len(dropping)
+        for other, binding in self._sticky_bindings.items():
+            if other in (key, without_model):
                 continue
             if remaining <= self._sticky_max_entries and not self._is_expired(binding, now):
                 break
-            dropping.append(other_id)
+            dropping.append(other)
             remaining -= 1
         if self._store is not None:
-            self._store.save(session_id, backend_id, updated_at=now, dropping=dropping)
-        for other_id in dropping:
-            del self._sticky_bindings[other_id]
-        self._sticky_bindings[session_id] = _StickyBinding(backend_id, now)
-        self._sticky_bindings.move_to_end(session_id)
+            self._store.save(session_id, model, backend_id, updated_at=now, dropping=dropping)
+        for other in dropping:
+            del self._sticky_bindings[other]
+        self._sticky_bindings[key] = _StickyBinding(backend_id, now)
+        self._sticky_bindings.move_to_end(key)
 
     async def flush(self) -> None:
         """Wait until every sticky-session write made so far is on disk."""
@@ -199,10 +218,16 @@ class RoutingEngine:
         candidates: Sequence[RoutingCandidate],
         session_id: str | None = None,
         rebind_sticky_from: str | None = None,
+        canonical_model: str | None = None,
     ) -> RoutingDecision:
         """Pick a backend. ``rebind_sticky_from`` names the node that lost this chat: a session
-        bound to that node moves to the node chosen now, which will hold the conversation's
-        cache from here on. A session bound to any other node keeps its binding."""
+        whose binding for this model is to that node moves to the node chosen now, which will
+        hold the conversation's cache from here on. A binding to any other node stays.
+
+        ``canonical_model`` is the id of the model the request names, when it may name it by an
+        alias. A node's cache belongs to one model, so bindings and prefix pins are kept per
+        canonical id."""
+        model = canonical_model or request.model
         token_budget = _estimate_token_budget(request)
         eligible = [c for c in candidates if c.context_window >= token_budget]
 
@@ -216,7 +241,7 @@ class RoutingEngine:
 
         now = self._now()
         sticky_binding = (
-            self._live_sticky_binding(session_id, now)
+            self._live_sticky_binding(session_id, model, now)
             if session_id is not None and self._sticky_sessions_enabled
             else None
         )
@@ -233,22 +258,22 @@ class RoutingEngine:
             and sticky_binding.backend_id in scores
         ):
             winner_backend_id = sticky_binding.backend_id
-            self._write_sticky(session_id, winner_backend_id, now)
+            self._write_sticky(session_id, model, winner_backend_id, now)
         elif (
             session_id is not None
             and sticky_backend_id is not None
             and sticky_backend_id == rebind_sticky_from
         ):
             winner_backend_id = best_backend_id
-            self._write_sticky(session_id, winner_backend_id, now)
+            self._write_sticky(session_id, model, winner_backend_id, now)
         elif session_id is not None and self._sticky_sessions_enabled:
             winner_backend_id = best_backend_id
             if sticky_binding is None:
-                self._write_sticky(session_id, winner_backend_id, now)
+                self._write_sticky(session_id, model, winner_backend_id, now)
         else:
             winner_backend_id = best_backend_id
             prefix_key = (
-                prefix_affinity_key(request, self._prefix_affinity_min_chars)
+                prefix_affinity_key(request, self._prefix_affinity_min_chars, model)
                 if self._prefix_affinity_enabled and session_id is None
                 else None
             )

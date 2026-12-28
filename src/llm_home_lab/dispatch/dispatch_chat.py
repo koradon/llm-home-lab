@@ -546,6 +546,7 @@ class DispatchChat:
             candidates,
             session_id=call.session_id,
             rebind_sticky_from=lost_node,
+            canonical_model=self._client_nodes.canonical_model(request.model),
         )
         reserved_host = self._registry.get(decision.backend_id)
         self._slots.reserve(reserved_host, request.model)
@@ -632,7 +633,12 @@ class DispatchChat:
                 raise NoAvailableBackendError(
                     "no host became available before the dispatch timeout"
                 )
-            decision = self._router.select_backend(request, candidates, session_id=call.session_id)
+            decision = self._router.select_backend(
+                request,
+                candidates,
+                session_id=call.session_id,
+                canonical_model=self._client_nodes.canonical_model(request.model),
+            )
             reserved_host = self._registry.get(decision.backend_id)
             self._slots.reserve(reserved_host, request.model)
             admission.observations[decision.backend_id] = reserved_host.router_inventory_epoch

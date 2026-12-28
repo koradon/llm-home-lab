@@ -3,7 +3,12 @@ import json
 from functools import cache
 from pathlib import Path
 
-from llm_home_lab.backends.client import SplashAttestation
+from llm_home_lab.backends.base import BackendError
+from llm_home_lab.backends.client import (
+    ClientCapabilitiesSnapshot,
+    ClientStatusSnapshot,
+    SplashAttestation,
+)
 from llm_home_lab.backends.llamaserver import MODEL_PIN_FIELDS, RouterAttestation
 from llm_home_lab.chat.models import ChatCompletionRequest
 from llm_home_lab.leases.models import LeaseSettings
@@ -83,14 +88,54 @@ def runtime_body(
     }
 
 
+def _is_splash_profile(model_id: str) -> bool:
+    # Splash names its own models OWNER/REPO[:QUANT]. A launch profile, which runs such a model
+    # with an adapter under a name of its own, has no owner in its id. The node contract does
+    # not mark profiles, so the id is the only sign.
+    return "/" not in model_id
+
+
+def lists_splash_profile(capabilities: ClientCapabilitiesSnapshot) -> bool:
+    return any(
+        entry.engine == "splash" and _is_splash_profile(entry.id) for entry in capabilities.models
+    )
+
+
+def resident_splash_model(
+    capabilities: ClientCapabilitiesSnapshot,
+    status: ClientStatusSnapshot | None,
+    attestation: SplashAttestation,
+) -> str:
+    """The catalog id of the model a node with launch profiles runs.
+
+    Splash attests the base model whichever profile it was started with, so only the node knows
+    the profile. The two must agree: a base the node's catalog does not list is refused.
+    """
+    if status is None or not status.ready or status.active_engine != "splash":
+        raise BackendError("leased node did not confirm its splash model")
+    active = status.active_model
+    if active is None or not _is_splash_profile(active) or active == attestation.model_name:
+        return attestation.model_name
+    base = capabilities.find_engine_model("splash", attestation.model_name)
+    if (
+        capabilities.find_engine_model("splash", active) is None
+        or base is None
+        or _is_splash_profile(base.id)
+    ):
+        raise BackendError("splash runs a base model that does not match the node's profile")
+    return active
+
+
 def splash_runtime_body(
     host: HostInfo,
     attestation: SplashAttestation,
     build: str,
     settings: LeaseSettings,
+    model: str,
     aliases: tuple[str, ...] = (),
 ) -> dict[str, object]:
-    model_key = aliases[0] if aliases else attestation.model_name
+    model_key = aliases[0] if aliases else model
+    base = {} if model == attestation.model_name else {"base_model": attestation.model_name}
     return {
         "schema": "lease-runtime-v1",
         "host_id": host.host_id,
@@ -121,8 +166,9 @@ def splash_runtime_body(
         },
         "models": {
             model_key: {
-                "identity": attestation.model_name,
-                "alias": attestation.model_name,
+                "identity": model,
+                "alias": model,
+                **base,
                 "aliases": list(aliases),
                 "context": attestation.maximum_context_tokens,
                 "slot_class": f"{attestation.slots}x{attestation.maximum_context_tokens}",

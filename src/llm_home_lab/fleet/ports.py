@@ -101,4 +101,6 @@ class SplashTokenCounter(Protocol):
         request: ChatCompletionRequest,
         canonical_model: str,
         check_lease: Callable[[], None],
-    ) -> int: ...
+    ) -> int:
+        """The chat's input tokens; the caller has checked that the node runs the model."""
+        ...

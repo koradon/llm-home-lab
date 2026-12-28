@@ -2,8 +2,10 @@ import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from registry_test_helpers import inert_external_load_probe, new_registry_db_path
+from test_client_discovery import FakeNodeClientServer, _announce, _make_gateway
 
 from llm_home_lab.api.app import create_app
 from llm_home_lab.backends.base import BackendHealth, BackendResponse
@@ -255,7 +257,9 @@ def test_a_stopping_gateway_waits_for_its_queued_session_writes(tmp_path):
             )
             release.start()
         with sqlite3.connect(sticky_db_path) as conn:
-            rows = conn.execute("SELECT session_id, backend_id FROM sticky_sessions").fetchall()
+            rows = conn.execute(
+                "SELECT session_id, backend_id FROM sticky_model_sessions"
+            ).fetchall()
     finally:
         release.join()
         lock_holder.close()
@@ -293,7 +297,7 @@ def test_unhealthy_sticky_node_falls_back_and_recovers_per_failover_spec(tmp_pat
 
     assert fallback.status_code == 200
     assert fallback.headers["X-Backend-Id"] == "node-b"
-    assert app.state.router.sticky_backend_for("failover-sess") == "node-a"
+    assert app.state.router.sticky_backend_for("failover-sess", "test-model") == "node-a"
 
     preferred[0] = "node-b"
     node_a.healthy = True
@@ -304,3 +308,31 @@ def test_unhealthy_sticky_node_falls_back_and_recovers_per_failover_spec(tmp_pat
 
     assert recovered.status_code == 200
     assert recovered.headers["X-Backend-Id"] == "node-a"
+
+
+# LLHL-161 plan: an alias and the full id are one model, for a session and for a shared prompt.
+@pytest.mark.parametrize("session", [{"session_id": "alias-sess"}, {}], ids=["session", "prompt"])
+def test_a_chat_by_full_id_follows_the_node_that_served_the_alias(tmp_path, session):
+    nodes = {
+        f"http://{node_id}.example:8081": FakeNodeClientServer(
+            node_id=node_id, active_engine="splash", active_model="qwen4-35b-a3b"
+        )
+        for node_id in ("node-a", "node-b")
+    }
+    prompt = {"role": "system", "content": "Judge each place fact and answer in JSON only. " * 6}
+    messages = [prompt, {"role": "user", "content": "fact 1"}]
+    client, _ = _make_gateway(tmp_path, nodes)
+
+    def served_by(model: str, extra: dict[str, str]) -> str:
+        chat = {"model": model, "messages": messages, **extra}
+        return client.post("/v1/chat/completions", json=chat).headers["X-Backend-Id"]
+
+    with client:
+        # node-b is alone for the first chat; node-a wins every tie once it has joined.
+        _announce(client, "node-b", "http://node-b.example:8081")
+        by_alias = served_by("qwen4", session)
+        _announce(client, "node-a", "http://node-a.example:8081")
+        by_full_id = served_by("qwen4-35b-a3b", session)
+        unrelated = served_by("qwen4-35b-a3b", {"session_id": "another-sess"})
+
+    assert (by_alias, by_full_id, unrelated) == ("node-b", "node-b", "node-a")

@@ -79,12 +79,25 @@ def test_same_prompt_on_another_model_does_not_share_a_pin():
     assert engine.prefix_backend_for(_request(model="gemma")) is None
 
 
+# LLHL-161 plan: an alias must not make a second pin for a model.
+def test_an_alias_and_the_full_id_share_one_pin():
+    engine = _engine()
+    full_id = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+    by_alias, by_id = _request(model="qwen4-35b-a3b"), _request(model=full_id)
+    engine.select_backend(by_alias, _nodes(a=10.0, b=50.0), canonical_model=full_id)
+
+    decision = engine.select_backend(by_id, _nodes(a=50.0, b=10.0), canonical_model=full_id)
+
+    assert decision.backend_id == "a"
+    assert engine.prefix_backend_for(by_alias, full_id) == "a"
+
+
 def test_session_identity_takes_precedence_and_creates_no_prefix_pin():
     engine = _engine()
     engine.select_backend(_request(), _nodes(a=10.0, b=50.0), session_id="s1")
 
     assert engine.prefix_backend_for(_request()) is None
-    assert engine.sticky_backend_for("s1") == "a"
+    assert engine.sticky_backend_for("s1", "qwen4") == "a"
 
 
 def test_short_system_prompt_is_not_pinned():

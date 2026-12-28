@@ -246,6 +246,44 @@ def test_names_for_a_model_gather_the_aliases_every_node_catalog_gives_it():
     assert names == {"gemma-4-e4b", "gemma-4-e4b-it", "e4b"}
 
 
+def _engines_naming(model_id: str, *aliases: str) -> list[dict[str, Any]]:
+    engine = CAPABILITIES["engines"][0]
+    entry = {**engine["models"][0], "id": model_id, "aliases": list(aliases)}
+    return [{**engine, "models": [entry]}]
+
+
+# LLHL-161 plan: an alias and the full id are one model for session and prefix affinity.
+def test_a_model_has_one_canonical_id_whatever_name_a_chat_uses():
+    directory = _directory_with_ready_node()
+
+    ids = [
+        directory.canonical_model(name)
+        for name in ("gemma-4-e4b-it", "gemma-4-e4b", "model-of-a-static-host")
+    ]
+
+    assert ids == ["gemma-4-e4b", "gemma-4-e4b", "model-of-a-static-host"]
+
+
+# LLHL-161 plan: one name must give one affinity key, whichever node registered first.
+def test_the_canonical_id_does_not_depend_on_the_order_the_nodes_registered_in():
+    catalogs = {
+        "node-a": _engines_naming("org/Qwen-B", "qwen", "org/Qwen-C"),
+        "node-b": _engines_naming("org/Qwen-A", "qwen"),
+        "node-c": _engines_naming("org/Qwen-C"),
+    }
+    answers = []
+
+    for order in (list(catalogs), list(reversed(catalogs))):
+        directory = ClientNodeDirectory(GATEWAY_HOLDER)
+        for node_id in order:
+            directory.state_for(node_id).capabilities = _capabilities(
+                node_id=node_id, engines=catalogs[node_id]
+            )
+        answers.append([directory.canonical_model(name) for name in ("qwen", "org/Qwen-C")])
+
+    assert answers == [["org/Qwen-A", "org/Qwen-C"]] * 2
+
+
 # Issue #193, spec on-demand model switching: committed slots include the slot count of nodes
 # still switching to the model.
 def test_incoming_slots_count_only_switches_that_are_not_ready_yet():

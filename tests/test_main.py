@@ -417,7 +417,7 @@ def test_default_app_persists_sticky_sessions_across_restarts(monkeypatch, tmp_p
 
     restarted_app = create_default_app()
 
-    assert restarted_app.state.router.sticky_backend_for("sess-main") == "node-1"
+    assert restarted_app.state.router.sticky_backend_for("sess-main", "test-model") == "node-1"
 
 
 @pytest.fixture
