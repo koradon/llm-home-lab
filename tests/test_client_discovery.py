@@ -1521,6 +1521,88 @@ def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> No
         assert node.switch_calls[0]["holder"] == node.switch_calls[1]["holder"]
 
 
+def _in_flight_by_row(client: TestClient) -> dict[str, int]:
+    models = client.get("/v1/nodes").json()["nodes"][0]["models"]
+    return {model["id"]: model["in_flight"] for model in models}
+
+
+def _qwen_row(client: TestClient) -> dict[str, Any]:
+    models = client.get("/v1/nodes").json()["nodes"][0]["models"]
+    return next(model for model in models if model["id"] == "qwen4-35b-a3b")
+
+
+def test_a_chat_that_names_a_model_by_its_alias_counts_on_that_models_row(tmp_path: Path) -> None:
+    # Issue #225: a chat sent by alias shows on the model's row while it runs, and in the row's
+    # throughput once it has finished.
+    node = _hot_qwen_node("node-a", hold_user_chats=True)
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        _announce(client, node.node_id, url)
+        chat = pool.submit(client.post, "/v1/chat/completions", json=_chat("qwen4"))
+        try:
+            _wait_until(lambda: len(node.user_chats_started) == 1)
+
+            running = _qwen_row(client)
+        finally:
+            node.release_chats.set()
+        response = chat.result(timeout=8)
+
+        finished = _qwen_row(client)
+
+    assert response.status_code == 200
+    assert running["in_flight"] == 1
+    assert finished["in_flight"] == 0
+    assert finished["throughput"]["tasks_per_hour"] > 0
+    assert finished["throughput"]["tasks_per_hour_per_slot"] > 0
+
+
+def _llama_model(node: FakeNodeClientServer, model_id: str, alias: str) -> dict[str, Any]:
+    gemma = node._capabilities_payload()["engines"][0]["models"][0]
+    return {**gemma, "id": model_id, "presence": "cold", "aliases": [alias]}
+
+
+def _rows_while_one_chat_runs(
+    tmp_path: Path, node: FakeNodeClientServer, model: str
+) -> dict[str, int]:
+    url = "http://node-a.example:8081"
+    client, _ = _make_gateway(tmp_path, {url: node}, dispatch_poll_interval=0.01)
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        _announce(client, node.node_id, url)
+        chat = pool.submit(client.post, "/v1/chat/completions", json=_chat(model))
+        try:
+            _wait_until(lambda: len(node.user_chats_started) == 1)
+            rows = _in_flight_by_row(client)
+        finally:
+            node.release_chats.set()
+        chat.result(timeout=8)
+    return rows
+
+
+def test_a_name_that_is_one_models_id_and_anothers_alias_counts_on_the_id(tmp_path: Path) -> None:
+    # Issue #225: an alias that is also another catalog model's id stays with that model.
+    node = FakeNodeClientServer(hold_user_chats=True)
+    node.extra_models = [_llama_model(node, "gemma-4-e4b-it-Q8_0", alias="gemma-4-e4b")]
+
+    rows = _rows_while_one_chat_runs(tmp_path, node, "gemma-4-e4b")
+
+    assert rows["gemma-4-e4b"] == 1
+    assert rows["gemma-4-e4b-it-Q8_0"] == 0
+
+
+def test_an_alias_two_models_share_counts_on_the_loaded_one_only(tmp_path: Path) -> None:
+    # Issue #225's fix: a chat by an alias two catalog models share runs on the loaded one, so
+    # only that model's row counts it.
+    node = _hot_qwen_node("node-a", hold_user_chats=True)
+    node.extra_models = [_llama_model(node, "Qwen4-35B-A3B-UD-Q4_K_M", alias="qwen4")]
+
+    rows = _rows_while_one_chat_runs(tmp_path, node, "qwen4")
+
+    assert rows["qwen4-35b-a3b"] == 1
+    assert rows["Qwen4-35B-A3B-UD-Q4_K_M"] == 0
+
+
 def _client_nodes(*names: str, **node_options: Any) -> dict[str, FakeNodeClientServer]:
     nodes = [FakeNodeClientServer(node_id=name, **node_options) for name in names]
     return {f"http://{node.node_id}.example:8081": node for node in nodes}
