@@ -592,13 +592,16 @@ def _build_splash_lease_gateway(
     t3_in_catalog: bool = False,
     polled_model: str | None = None,
     attested_model: str | None = None,
+    catalog_readable: bool = True,
+    names_its_model: bool = True,
 ) -> tuple[TestClient, list[httpx.Request], str]:
     """A leased Splash node whose status names ``resident_model``, or ``polled_model`` until the
-    lease is taken. Splash's own /status reports ``attested_model``, the resident one if unset."""
+    lease is taken. Splash's own /status reports ``attested_model``, the resident one if unset.
+    Without ``names_its_model`` the node's status has a null active_model from then on."""
     now = [datetime(2026, 12, 10, tzinfo=UTC)]
     requests: list[httpx.Request] = []
     book = NodeLeaseBook(LeaseSettings(ttl=timedelta(seconds=30), max_ceiling=timedelta(hours=4)))
-    active_model = [polled_model or resident_model]
+    active_model: list[str | None] = [polled_model or resident_model]
     t3_models = [
         {
             "id": SPLASH_T3,
@@ -616,6 +619,8 @@ def _build_splash_lease_gateway(
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert LEASE_HEADER_NAME not in request.headers
+        if request.url.path == "/v1/node/capabilities" and not catalog_readable:
+            return httpx.Response(503)
         if request.url.path == "/v1/node/capabilities":
             return httpx.Response(
                 200,
@@ -780,7 +785,7 @@ def _build_splash_lease_gateway(
         ceiling=None,
         now=now[0],
     )
-    active_model[0] = resident_model
+    active_model[0] = resident_model if names_its_model else None
     return client, requests, lease.token
 
 
@@ -866,6 +871,40 @@ def test_lease_runtime_refuses_a_variant_whose_base_the_node_does_not_list():
 
     assert (runtime.status_code, count.status_code) == (503, 503)
     assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
+
+
+# LLHL-161 plan: the model comes from the node's active_model. A node that names none, or names a
+# profile the gateway has not seen in its catalog, must not pass for ordinary Qwen4.
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"t3_in_catalog": True, "names_its_model": False},
+        {"t3_in_catalog": True, "catalog_readable": False},
+        {"t3_in_catalog": False},
+    ],
+    ids=["names-no-model", "unread-catalog", "catalog-older-than-the-profile"],
+)
+def test_lease_runtime_never_passes_an_unconfirmed_variant_for_its_base(node):
+    client, requests, token = _build_splash_lease_gateway(
+        resident_model=SPLASH_T3, attested_model=SPLASH_CANONICAL, **node
+    )
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_T3})
+
+    assert (runtime.status_code, count.status_code) == (503, 503)
+    assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
+
+
+# LLHL-161 plan: ordinary Qwen4 behaves as before, also while its node's catalog is unread.
+def test_lease_runtime_names_the_base_model_while_the_catalog_is_unread():
+    client, _requests, token = _build_splash_lease_gateway(catalog_readable=False)
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_CANONICAL})
+
+    assert list(runtime.json()["models"]) == [SPLASH_CANONICAL]
+    assert count.json()["input_tokens"] == 33
 
 
 # LLHL-161 plan: ordinary Qwen4 keeps its lease runtime, whether or not T3 is on offer.

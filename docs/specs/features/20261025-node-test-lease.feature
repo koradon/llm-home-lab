@@ -70,6 +70,18 @@ Feature: Node test lease
     When the lease holder reads the runtime or requests an input-token count for the profile
     Then the gateway answers 503 and requests no count
 
+  Scenario Outline: A profile the node does not confirm is not shown as its base
+    Given a leased client node runs a Splash launch profile
+    And <gap>
+    When the lease holder reads the runtime or requests an input-token count for the profile
+    Then the gateway answers 503 and requests no count
+
+    Examples:
+      | gap                                                        |
+      | the node's status names no active model                    |
+      | the gateway has not read the node's catalog                |
+      | the catalog the gateway read does not list the profile yet |
+
   Scenario: An in-flight request finishes after its node is reserved
     Given a completion is in flight on host-a
     When ada reserves host-a before that completion returns

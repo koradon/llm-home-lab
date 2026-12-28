@@ -260,11 +260,11 @@ uses the unprefixed paths.
   name and the model's `pins` from the node.
 - Splash's own status names the base model for every launch profile, so a variant such as a base
   model with an adapter looks like the base there. When the node's catalog lists a Splash launch
-  profile, the gateway reads the node's status at the time of the request and takes the resident
+  profile, or the node's last status names one, the gateway reads the node's status at the time of the request and takes the resident
   model from its `active_model`. For a profile, `identity`, `alias` and the key in `models` are the
   profile's catalog ID, and `base_model` names the model Splash reports. That base must be a
-  Splash model of the same node's catalog; otherwise, or when the node does not confirm its
-  model, both operations return `503`. A profile is a Splash catalog entry whose ID has no
+  Splash model of the same node's catalog. Both operations return `503` when it is not, when the
+  node names no active model, and when the gateway has not read the profile in the node's catalog. A profile is a Splash catalog entry whose ID has no
   `OWNER/` part, since the node contract does not mark profiles or name their base. Nodes without
   a profile are answered from Splash's status alone, and their response has no `base_model`.
 - `POST /v1/lease/input-tokens` accepts the text chat-completion payload. On a llama-server

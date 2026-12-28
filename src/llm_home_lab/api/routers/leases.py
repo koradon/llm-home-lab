@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from llm_home_lab.api.errors import error_response
 from llm_home_lab.api.lease_runtime import (
     CANONICAL_MODEL_ALIASES,
-    lists_splash_profile,
+    may_run_splash_profile,
     resident_splash_model,
     runtime_body,
     splash_runtime_body,
@@ -140,7 +140,8 @@ def lease_router(
         attestation = await backend.attest_splash(check_lease)
         state = client_nodes.get(host.host_id)
         capabilities = state.capabilities if state is not None else None
-        if capabilities is None or not lists_splash_profile(capabilities):
+        polled = state.status if state is not None else None
+        if not may_run_splash_profile(capabilities, polled):
             return attestation, attestation.model_name
         # Read now: the status kept from the last poll may name the model before a switch.
         status = await backend.get_status() if isinstance(backend, NodeStatusSource) else None

@@ -95,27 +95,36 @@ def _is_splash_profile(model_id: str) -> bool:
     return "/" not in model_id
 
 
-def lists_splash_profile(capabilities: ClientCapabilitiesSnapshot) -> bool:
-    return any(
+def may_run_splash_profile(
+    capabilities: ClientCapabilitiesSnapshot | None, polled: ClientStatusSnapshot | None
+) -> bool:
+    """Whether the node's catalog lists a launch profile or its last status names one. The
+    catalog alone is not enough: it may be unread, or older than the profile."""
+    listed = capabilities is not None and any(
         entry.engine == "splash" and _is_splash_profile(entry.id) for entry in capabilities.models
     )
+    active = polled.active_model if polled is not None else None
+    return listed or (active is not None and _is_splash_profile(active))
 
 
 def resident_splash_model(
-    capabilities: ClientCapabilitiesSnapshot,
+    capabilities: ClientCapabilitiesSnapshot | None,
     status: ClientStatusSnapshot | None,
     attestation: SplashAttestation,
 ) -> str:
     """The catalog id of the model a node with launch profiles runs.
 
     Splash attests the base model whichever profile it was started with, so only the node knows
-    the profile. The two must agree: a base the node's catalog does not list is refused.
+    the profile. The two must agree: a profile or a base the node's catalog does not list is
+    refused, and so is a node that names no model.
     """
-    if status is None or not status.ready or status.active_engine != "splash":
+    active = status.active_model if status is not None else None
+    if status is None or not status.ready or status.active_engine != "splash" or active is None:
         raise BackendError("leased node did not confirm its splash model")
-    active = status.active_model
-    if active is None or not _is_splash_profile(active) or active == attestation.model_name:
+    if not _is_splash_profile(active) or active == attestation.model_name:
         return attestation.model_name
+    if capabilities is None:
+        raise BackendError("the catalog of the leased node has not been read")
     base = capabilities.find_engine_model("splash", attestation.model_name)
     if (
         capabilities.find_engine_model("splash", active) is None
