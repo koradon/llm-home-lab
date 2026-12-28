@@ -13,6 +13,13 @@ Feature: Client-backed node discovery, announce, and async lease switch
     And GET /v1/nodes reports discovery "client", 8 max_concurrent_requests, and memory_pressure "critical"
     And chat completions still route to the node without blocking on memory_pressure
 
+  Scenario: A chat sent by alias counts on its model's row
+    Given a client-backed node is serving a model whose catalog entry has an alias
+    When a chat that names the model by that alias is running on the node
+    Then the model's row in GET /v1/nodes reports in_flight 1, like the node
+    And after the chat finishes the row reports tasks_per_hour above 0
+    And a name that several catalog models answer to counts on one row only
+
   Scenario: An announce leaves a node an operator registered as static unchanged
     Given a gateway configured with a shared node bearer token
     And a llamaserver node "mini-1" registered by an operator with discovery "static"

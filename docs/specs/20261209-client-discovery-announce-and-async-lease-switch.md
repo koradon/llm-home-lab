@@ -25,6 +25,7 @@ Extends the `llm-home-lab` gateway to discover, monitor, route to, and lease nod
    - Every 5 s poll tick calls `GET /v1/node/status` for client-backed nodes, and refreshes `GET /v1/node/capabilities` whenever `catalog_revision` changes or `catalog_stale` is true. A node with both a LAN and a Tailscale address also has its capabilities fetched from each address every tick, to verify `node_id` for the [route decision](20260717-multi-node-registry-and-scheduler.md#route-decision).
    - Exposes all discovered `parallel` slots (`max_concurrent_requests` matches the active/default engine slot count; no client-side capping).
    - Surfaces `memory_pressure` and `swap_used_mb` passively in `GET /v1/nodes` (`client_state`); never blocks routing or zeroes slots based on `memory_pressure`.
+   - Each `models[]` row of a client node in `GET /v1/nodes` counts, in `in_flight` and `throughput`, the chats that named the model by its id or by one of its aliases. No chat counts on two rows: a name that is a catalog model's id counts on that model, and an alias several catalog models share counts on the loaded model, or else on the first model that has it.
    - A node answering `401` or `403` on status or capabilities is unhealthy with detail `client authentication refused (HTTP n)` in `GET /health/ready`, separate from `client status unreachable`.
    - Offline client nodes remain persisted in SQLite with `status: "offline"` and `catalog_stale: true`.
 4. **Servability-gated async lease switching**:

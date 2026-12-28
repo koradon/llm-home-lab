@@ -1,9 +1,10 @@
 """The node list and the free capacity the gateway reports, as their JSON answers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from llm_home_lab.api.schemas import serialize_addresses, serialize_model_limits
+from llm_home_lab.backends.client import ClientModelEntry
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
 from llm_home_lab.fleet.fleet import Fleet
@@ -18,6 +19,33 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus
 from llm_home_lab.registry.models import HostInfo
+
+
+def _counted_names(
+    models: Sequence[ClientModelEntry], loaded: ClientModelEntry | None
+) -> list[list[str]]:
+    """For each catalog model, the names whose chats count on its row.
+
+    The gateway counts a chat under the name the caller used, which may be an alias. No name is
+    on two rows, so the rows never count one chat twice: a name that is a model's id is that
+    model's, and an alias several models share is the loaded model's, where the node runs the
+    chat, or else the first model's that has it.
+    """
+    ids = {entry.id for entry in models}
+    rows: list[list[str]] = []
+    for entry in models:
+        names = [entry.id]
+        for alias in dict.fromkeys(entry.aliases):
+            if alias in ids:
+                continue
+            if loaded is not None and alias in loaded.aliases:
+                owner = loaded
+            else:
+                owner = next(other for other in models if alias in other.aliases)
+            if owner is entry:
+                names.append(alias)
+        rows.append(names)
+    return rows
 
 
 class NodeListing:
@@ -88,13 +116,13 @@ class NodeListing:
             return None
         active_engine = state.status.active_engine if state.status is not None else None
         active_model = state.status.active_model if state.status is not None else None
+        models = state.capabilities.models
+        loaded = next(
+            (m for m in models if active_engine == m.engine and active_model == m.id), None
+        )
         items: list[dict[str, object]] = []
-        catalog_ids = {entry.id for entry in state.capabilities.models}
-        for entry in state.capabilities.models:
+        for entry, names in zip(models, _counted_names(models, loaded), strict=True):
             is_active = active_engine == entry.engine and active_model == entry.id
-            # The gateway counts a chat under the name the caller used, which may be an alias.
-            # A name that is another model's id belongs to that model.
-            names = [entry.id, *sorted(set(entry.aliases) - catalog_ids)]
             presence = "hot" if is_active else entry.presence
             items.append(
                 {
