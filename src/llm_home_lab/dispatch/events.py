@@ -62,3 +62,27 @@ class ChatEnded:
     status: ChatEndStatus
     # Who sent the chat, from its X-Client or User-Agent header.
     client: str
+    # What the sender declared in X-LLM-Origin and X-LLM-Task, or None.
+    origin: str | None = None
+    task: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSent:
+    """A chat took a slot on a node and goes out to it; a chat sent twice has two of these."""
+
+    send_id: str
+    at: datetime
+    node_id: str
+    model: str
+    client: str
+    origin: str | None
+    task: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSendEnded:
+    """The slot of one ``ChatSent`` was given back, however the send ended."""
+
+    send_id: str
+    at: datetime

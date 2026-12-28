@@ -12,6 +12,7 @@ from llm_home_lab.health.monitor import HealthMonitor
 from llm_home_lab.leases.book import NodeLeaseBook
 from llm_home_lab.leases.models import LeaseEndedError, LeaseNotHeldError, NodeLease
 from llm_home_lab.observability.completion_log import CompletionLog
+from llm_home_lab.observability.traffic_log import TrafficLog
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -32,6 +33,7 @@ class NodeListing:
         external_loads: ExternalLoadBook,
         lease_book: NodeLeaseBook,
         model_discovery: ModelDiscovery,
+        traffic_log: TrafficLog,
         health_now: Callable[[], datetime],
         lease_now: Callable[[], datetime],
     ) -> None:
@@ -44,6 +46,7 @@ class NodeListing:
         self._external_loads = external_loads
         self._lease_book = lease_book
         self._model_discovery = model_discovery
+        self._traffic_log = traffic_log
         self._health_now = health_now
         self._lease_now = lease_now
 
@@ -219,6 +222,7 @@ class NodeListing:
                 "effective_max_concurrent_requests": host.effective_max_concurrent_requests(),
                 "in_flight": host.in_flight,
                 "in_flight_by_model": dict(host.in_flight_by_model),
+                "in_flight_by_origin": self._traffic_log.in_flight_by_origin(host.host_id),
                 "model_throughput": self._model_throughputs(host, at),
                 "last_seen": host.last_seen.isoformat(),
                 "status": self._node_status(host.host_id, at),

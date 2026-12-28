@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -21,6 +22,8 @@ class LoadSample:
 
     at: datetime | None
     ratio: float | None
+    # The series' chats in flight per origin at that poll, for the charts coloured by origin.
+    origins: tuple[tuple[str, int], ...] = ()
 
 
 def update_load_history(
@@ -28,6 +31,7 @@ def update_load_history(
     current_ratios: dict[str, float],
     now: datetime | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
+    current_origins: Mapping[str, tuple[tuple[str, int], ...]] | None = None,
 ) -> dict[str, list[LoadSample]]:
     updated: dict[str, list[LoadSample]] = {}
     length = max((len(points) for points in history.values()), default=0)
@@ -37,7 +41,8 @@ def update_load_history(
             # A series that appears mid-session is padded back to the shared poll axis so its
             # samples line up with every other series' columns.
             points = [LoadSample(None, None)] * length
-        points = [*points, LoadSample(now, current_ratios.get(key))][-max_points:]
+        origins = (current_origins or {}).get(key, ())
+        points = [*points, LoadSample(now, current_ratios.get(key), origins)][-max_points:]
         # A series lives on for up to max_points samples after its last observation, so an idle
         # model keeps its span (and its chart) until its activity ages out of the window.
         if any(sample.ratio is not None for sample in points):

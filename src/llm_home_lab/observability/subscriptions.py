@@ -3,7 +3,14 @@ the events the other contexts publish (ADR 0035)."""
 
 import logging
 
-from llm_home_lab.dispatch.events import ChatCompleted, ChatEnded, ChatLost, FailoverSettled
+from llm_home_lab.dispatch.events import (
+    ChatCompleted,
+    ChatEnded,
+    ChatLost,
+    ChatSendEnded,
+    ChatSent,
+    FailoverSettled,
+)
 from llm_home_lab.event_bus import EventBus
 from llm_home_lab.fleet.events import NodeAnnounced
 from llm_home_lab.fleet.fleet import Fleet
@@ -13,6 +20,7 @@ from llm_home_lab.observability.activity_log import ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.observability.traffic_log import TrafficLog
 from llm_home_lab.placement.events import ModelSwitched
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
@@ -71,9 +79,30 @@ def subscribe_activity_log(bus: EventBus, activity_log: ActivityLog) -> None:
             duration_ms=event.duration_ms,
             status=event.status,
             client=event.client,
+            origin=event.origin,
+            task=event.task,
         )
 
     bus.subscribe(ChatEnded, on_chat_ended)
+
+
+def subscribe_traffic_log(bus: EventBus, traffic_log: TrafficLog) -> None:
+    def on_chat_sent(event: ChatSent) -> None:
+        traffic_log.chat_sent(
+            event.send_id,
+            at=event.at,
+            node=event.node_id,
+            model=event.model,
+            client=event.client,
+            origin=event.origin,
+            task=event.task,
+        )
+
+    def on_send_ended(event: ChatSendEnded) -> None:
+        traffic_log.send_ended(event.send_id, at=event.at)
+
+    bus.subscribe(ChatSent, on_chat_sent)
+    bus.subscribe(ChatSendEnded, on_send_ended)
 
 
 def subscribe_alerts(

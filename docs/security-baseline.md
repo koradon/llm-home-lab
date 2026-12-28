@@ -95,7 +95,7 @@ The orchestrator checks it after the path prefixes.
   | --- | --- |
   | `POST /v1/chat/completions` | Chat completions, streaming or not |
   | `GET /v1/capacity` | Capacity, overall or for one model |
-  | `GET /v1/nodes`, `GET /v1/alerts`, `GET /v1/activity` | Read-only fleet views |
+  | `GET /v1/nodes`, `GET /v1/alerts`, `GET /v1/activity`, `GET /v1/traffic` | Read-only fleet views |
   | `POST /v1/node-leases`, `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases` | Reserve a node, keep the reservation alive and release it (`llm-home-lab-run`) |
   | `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` | Runtime details of a reserved node |
 

@@ -17,6 +17,7 @@ from llm_home_lab.leases.models import LEASE_HEADER
 from llm_home_lab.observability.activity_log import MAX_ACTIVITY_AGE_S, ActivityLog
 from llm_home_lab.observability.alerts import AlertEvaluator
 from llm_home_lab.observability.metrics import MetricsRegistry
+from llm_home_lab.observability.traffic_log import TRAFFIC_WINDOW, TrafficLog
 from llm_home_lab.scheduling.queue import SchedulingQueue
 
 
@@ -28,6 +29,7 @@ def observability_router(
     metrics_registry: MetricsRegistry,
     alert_evaluator: AlertEvaluator,
     activity_log: ActivityLog,
+    traffic_log: TrafficLog,
     health_poller: HealthPoller,
     fleet_probe: FleetProbe,
     health_now: Callable[[], datetime],
@@ -93,6 +95,27 @@ def observability_router(
             "activity": [entry.to_dict() for entry in records],
             "limit": limit,
             "buffer_max": activity_log.max_entries,
+        }
+
+    @router.get("/v1/traffic", response_model=None)
+    async def list_traffic(ended_within_s: int = 120) -> JSONResponse | dict[str, object]:
+        window_s = int(TRAFFIC_WINDOW.total_seconds())
+        if not 0 <= ended_within_s <= window_s:
+            return error_response(
+                400,
+                f"ended_within_s must be between 0 and {window_s}",
+                "invalid_request_error",
+                "invalid_request",
+            )
+        # The chats' own times come from this clock, so the ages below are true to them.
+        at = datetime.now(UTC)
+        ended = traffic_log.ended(since=at - timedelta(seconds=ended_within_s))
+        return {
+            "at": at.isoformat(),
+            "window_s": window_s,
+            "summary": traffic_log.summary(at=at),
+            "active": [entry.to_dict() for entry in traffic_log.active()],
+            "ended": [entry.to_dict() for entry in ended],
         }
 
     @router.get(METRICS_PATH)
