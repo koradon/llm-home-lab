@@ -16,6 +16,13 @@ class _FakeClient:
         self._nodes = nodes or {"nodes": []}
         self._metrics_text = metrics_text or ""
         self._error = error
+        self.traffic = {
+            "at": T0.isoformat(),
+            "window_s": 600,
+            "summary": [],
+            "active": [],
+            "ended": [],
+        }
         self.register_node_calls = []
         self.update_node_calls = []
         self.deregister_node_calls = []
@@ -34,6 +41,11 @@ class _FakeClient:
             raise self._error
         return self._nodes
 
+    async def list_traffic(self):
+        if self._error:
+            raise self._error
+        return self.traffic
+
     async def fetch_metrics_text(self):
         if self._error:
             raise self._error
@@ -50,7 +62,7 @@ async def test_successful_poll_shows_only_nodes_and_one_load_series_per_node():
 
         table = app.query_one("#nodes-table", DataTable)
         assert table.row_count == 1
-        assert len(app.query(DataTable)) == 1
+        assert [t.id for t in app.query(DataTable) if t.display] == ["nodes-table"]
         assert not app.query("#alerts-table, #queue-tokens-table")
         assert "ext_load" not in [str(column.label) for column in table.ordered_columns]
         assert len(app.query(Sparkline)) == 1
@@ -2364,8 +2376,8 @@ async def test_model_chart_is_removed_once_its_series_ages_out_of_the_window(mon
     monkeypatch.setattr(
         tui_app,
         "update_load_history",
-        lambda history, current_ratios, now=None: real_update(
-            history, current_ratios, now=now, max_points=3
+        lambda history, current_ratios, **kwargs: real_update(
+            history, current_ratios, **kwargs, max_points=3
         ),
     )
     node = {

@@ -32,7 +32,10 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
 from llm_home_lab.tui.load_history import LoadSample, update_load_history
+from llm_home_lab.tui.origins import OriginColours, OriginCounts, origin_counts, origin_label
 from llm_home_lab.tui.rates import compute_token_rates
+from llm_home_lab.tui.slot_timeline import SlotTimeline, timeline_chat
+from llm_home_lab.tui.traffic_table import TrafficTable
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +388,16 @@ def _model_chart_rows(
     return rows
 
 
+def _traffic_entries(traffic: dict[str, object] | None) -> list[dict[str, object]]:
+    """The chats running now and those ended lately, or none without a traffic report."""
+    if traffic is None:
+        return []
+    return [
+        *cast("list[dict[str, object]]", traffic["ended"]),
+        *cast("list[dict[str, object]]", traffic["active"]),
+    ]
+
+
 def _load_label(host: dict[str, object]) -> Text:
     in_flight = host["in_flight"]
     max_concurrent = _node_effective_slots(host)
@@ -513,6 +526,8 @@ def _sort_missing_last(
 class DiagnosticsClient(Protocol):
     async def list_nodes(self) -> dict[str, object]: ...
     async def fetch_metrics_text(self) -> str: ...
+
+    async def list_traffic(self) -> dict[str, object]: ...
     async def register_node(self, fields: dict[str, object]) -> None: ...
     async def update_node(self, host_id: str, fields: dict[str, object]) -> None: ...
     async def deregister_node(self, host_id: str) -> None: ...
@@ -931,6 +946,8 @@ class DashboardApp(App[None]):
     TITLE = "llm-home-lab — Operator Dashboard"
     BINDINGS = [
         ("q", "quit", "Quit"),
+        ("t", "toggle_timeline", "Slot timeline"),
+        ("c", "toggle_chart_colours", "Chart colours"),
         ("e", "edit_node", "Edit node"),
         ("n", "new_node", "New node"),
         ("x", "remove_node", "Remove node"),
@@ -989,6 +1006,11 @@ class DashboardApp(App[None]):
         self._model_sparkline_ids: dict[tuple[str, str], str] = {}
         self._model_label_ids: dict[tuple[str, str], str] = {}
         self._show_model_charts = True
+        self._colour_by_origin = True
+        self._origin_colours = OriginColours()
+        # The node whose charts give way to its slot timeline.
+        self._timeline_host_id: str | None = None
+        self._timeline_ids: dict[str, str] = {}
         self._poll_in_progress = False
         self._node_row_order: list[str] = []
         self._row_to_host_id: list[str] = []
@@ -1008,6 +1030,7 @@ class DashboardApp(App[None]):
             yield Button("+ New Node", id="new-node-button")
             yield Button("✕ Remove Node", id="remove-node-button", variant="error")
         yield DataTable(id="nodes-table", zebra_stripes=True)
+        yield TrafficTable(id="traffic-table")
         yield Vertical(id="load-sparklines")
         yield Footer()
 
@@ -1045,9 +1068,10 @@ class DashboardApp(App[None]):
             # Host status comes from the orchestrator's background health poller
             # (ORCHESTRATOR_HEALTH_POLL_INTERVAL_S); with it disabled, hosts stay "unknown"
             # until something else calls /health/ready.
-            nodes, metrics_text = await asyncio.gather(
+            nodes, metrics_text, traffic = await asyncio.gather(
                 self._client.list_nodes(),
                 self._client.fetch_metrics_text(),
+                self._client.list_traffic(),
                 return_exceptions=True,
             )
             errors = [
@@ -1063,9 +1087,14 @@ class DashboardApp(App[None]):
             now = self._clock()
             nodes_dict = cast("dict[str, object]", nodes)
             metrics_text_str = cast(str, metrics_text)
+            # A gateway too old to report traffic, or one failed read, costs only these views.
+            traffic_dict = traffic if isinstance(traffic, dict) else None
             self._render_nodes(nodes_dict, metrics_text_str, now)
             await self._render_load_sparklines(
-                nodes_dict, parse_metrics_text(metrics_text_str), now
+                nodes_dict, parse_metrics_text(metrics_text_str), now, traffic_dict
+            )
+            self.query_one("#traffic-table", TrafficTable).show_traffic(
+                traffic_dict, self._timeline_host_id, self._origin_colours
             )
         except Exception:
             logger.exception("dashboard render failed for this poll cycle")
@@ -1281,6 +1310,16 @@ class DashboardApp(App[None]):
         self._show_model_charts = not self._show_model_charts
         await self._rerender()
 
+    async def action_toggle_chart_colours(self) -> None:
+        self._colour_by_origin = not self._colour_by_origin
+        await self._rerender()
+
+    async def action_toggle_timeline(self) -> None:
+        """Show the selected node's slot timeline, or its charts when it shows already."""
+        selected = self._selected_host_id()
+        self._timeline_host_id = None if selected == self._timeline_host_id else selected
+        await self._rerender()
+
     async def _move_selected_node(self, step: int) -> None:
         table = self.query_one("#nodes-table", DataTable)
         # Moving only means something in the manual order; a column sort is a throwaway view.
@@ -1376,10 +1415,24 @@ class DashboardApp(App[None]):
             if key.startswith(prefix) and any(sample.ratio is not None for sample in samples)
         }
 
+    def _draw_chart(self, chart: LoadChart, samples: list[LoadSample]) -> None:
+        chart.data = cast("list[float]", [sample.ratio for sample in samples])
+        if self._colour_by_origin:
+            chart.colour_by_origin(
+                [sample.origins for sample in samples], self._origin_colours.colour
+            )
+        else:
+            chart.colour_by_origin(None)
+
     async def _render_load_sparklines(
-        self, nodes: dict[str, object], parsed: ParsedMetrics, now: datetime
+        self,
+        nodes: dict[str, object],
+        parsed: ParsedMetrics,
+        now: datetime,
+        traffic: dict[str, object] | None,
     ) -> None:
         ratios: dict[str, float] = {}
+        origins: dict[str, OriginCounts] = {}
         model_ratios: dict[str, float] = {}
         hosts: dict[str, dict[str, object]] = {}
         for host in cast("list[dict[str, object]]", nodes.get("nodes", [])):
@@ -1387,26 +1440,39 @@ class DashboardApp(App[None]):
             hosts[host_id] = host
             max_concurrent = cast(int, _node_effective_slots(host)) or 1
             ratios[host_id] = cast(int, host["in_flight"]) / max_concurrent
+            origins[host_id] = origin_counts(host)
 
             if self._show_model_charts:
                 for row in _chart_model_rows(host, parsed):
                     m_key = f"{host_id}\x00{row.model_id}"
                     m_max = row.max_concurrent or 1
                     model_ratios[m_key] = row.in_flight / m_max
+                    origins[m_key] = origin_counts(host, row.model_id)
 
         history = update_load_history(
             {**self._load_history, **self._model_load_history},
             {**ratios, **model_ratios},
             now=now,
+            current_origins=origins,
         )
         self._load_history = {key: points for key, points in history.items() if "\x00" not in key}
         self._model_load_history = {key: points for key, points in history.items() if "\x00" in key}
+
+        chats = _traffic_entries(traffic)
+        self._origin_colours.show(
+            sorted(
+                {label for points in history.values() for p in points for label, _ in p.origins}
+                | {origin_label(chat.get("origin")) for chat in chats}
+            )
+        )
+        if self._timeline_host_id not in ratios or traffic is None:
+            self._timeline_host_id = None
 
         # Visibility is decided after the history update so a model that first appears this poll
         # already counts towards the window its own sub-charts are gated on.
         chart_rows_by_host: dict[str, list[_ModelRow]] = {}
         for host_id in ratios:
-            if self._show_model_charts:
+            if self._show_model_charts and host_id != self._timeline_host_id:
                 chart_rows_by_host[host_id] = _model_chart_rows(
                     hosts[host_id], parsed, self._window_model_ids(host_id)
                 )
@@ -1418,6 +1484,7 @@ class DashboardApp(App[None]):
             stale_group_id = self._node_group_ids.pop(stale_host_id)
             self._sparkline_ids.pop(stale_host_id, None)
             self._label_ids.pop(stale_host_id, None)
+            self._timeline_ids.pop(stale_host_id, None)
             for key in [k for k in self._model_group_ids if k[0] == stale_host_id]:
                 self._model_group_ids.pop(key, None)
                 self._model_sparkline_ids.pop(key, None)
@@ -1437,6 +1504,7 @@ class DashboardApp(App[None]):
             set(self._node_group_ids.values())
             | set(self._sparkline_ids.values())
             | set(self._label_ids.values())
+            | set(self._timeline_ids.values())
             | set(self._model_group_ids.values())
             | set(self._model_sparkline_ids.values())
             | set(self._model_label_ids.values())
@@ -1446,23 +1514,41 @@ class DashboardApp(App[None]):
                 load_id = _sparkline_widget_id(host_id, "load", used_ids)
                 group_id = _sparkline_widget_id(host_id, "group", used_ids)
                 label_id = _sparkline_widget_id(host_id, "label", used_ids)
+                timeline_id = _sparkline_widget_id(host_id, "timeline", used_ids)
                 self._label_ids[host_id] = label_id
+                self._timeline_ids[host_id] = timeline_id
                 self._sparkline_ids[host_id] = load_id
                 self._node_group_ids[host_id] = group_id
                 await container.mount(
                     Vertical(
                         Label(_load_label(hosts[host_id]), id=label_id),
                         LoadChart(id=load_id),
+                        SlotTimeline(id=timeline_id),
                         id=group_id,
                         classes="node-load-group",
                     )
                 )
-            self.query_one(f"#{self._label_ids[host_id]}", Label).update(
-                _load_label(hosts[host_id])
-            )
-            self.query_one(f"#{self._sparkline_ids[host_id]}", LoadChart).data = cast(
-                "list[float]", [sample.ratio for sample in self._load_history[host_id]]
-            )
+            label = _load_label(hosts[host_id])
+            shows_timeline = host_id == self._timeline_host_id
+            if self._colour_by_origin or shows_timeline:
+                label.append_text(self._origin_colours.legend(origins[host_id]))
+            self.query_one(f"#{self._label_ids[host_id]}", Label).update(label)
+            chart = self.query_one(f"#{self._sparkline_ids[host_id]}", LoadChart)
+            chart.display = not shows_timeline
+            self._draw_chart(chart, self._load_history[host_id])
+            timeline = self.query_one(f"#{self._timeline_ids[host_id]}", SlotTimeline)
+            timeline.display = shows_timeline
+            if shows_timeline and traffic is not None:
+                timeline.show(
+                    [
+                        timeline_chat(chat, origin_label(chat.get("origin")))
+                        for chat in chats
+                        if chat.get("node") == host_id
+                    ],
+                    at=datetime.fromisoformat(str(traffic["at"])),
+                    slots=_int_value(_node_effective_slots(hosts[host_id])),
+                    colour_of=self._origin_colours.colour,
+                )
 
             group_widget = self.query_one(f"#{self._node_group_ids[host_id]}", Vertical)
             chart_rows = chart_rows_by_host[host_id]
@@ -1490,8 +1576,8 @@ class DashboardApp(App[None]):
                 # A default-loaded model the node has never reported has no series yet; its
                 # chart stays empty until the node loads the model and samples start.
                 samples = self._model_load_history.get(f"{host_id}\x00{row.model_id}", [])
-                self.query_one(f"#{self._model_sparkline_ids[m_tuple]}", LoadChart).data = cast(
-                    "list[float]", [sample.ratio for sample in samples]
+                self._draw_chart(
+                    self.query_one(f"#{self._model_sparkline_ids[m_tuple]}", LoadChart), samples
                 )
 
         # Keep the groups in the same order as the Nodes table rows.

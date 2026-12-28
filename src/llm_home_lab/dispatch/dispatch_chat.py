@@ -30,6 +30,8 @@ from llm_home_lab.dispatch.events import (
     ChatEnded,
     ChatEndStatus,
     ChatLost,
+    ChatSendEnded,
+    ChatSent,
     FailoverSettled,
     TokenUsage,
 )
@@ -84,6 +86,9 @@ class ChatCall:
     request_id: str = ""
     # Who sent the chat, as the activity list names it.
     client_label: str = "unknown"
+    # Where the sender says the chat comes from and what it is for; shown, never acted on.
+    origin: str | None = None
+    task: str | None = None
     # time.perf_counter() when the chat reached the gateway, which its activity duration counts
     # from.
     started: float = field(default_factory=time.perf_counter)
@@ -200,7 +205,8 @@ class _Send:
     is_router_host: bool
     resendable: bool
     silence: SilenceCheck | None
-    leave_book: Callable[[], None]
+    # Called once, when the send gives its slot back.
+    on_slot_released: Callable[[], None]
     failover_in_play: bool
     lost_node: str | None
 
@@ -269,6 +275,8 @@ class DispatchChat:
                     duration_ms=(time.perf_counter() - call.started) * 1000,
                     status=status,
                     client=call.client_label,
+                    origin=call.origin,
+                    task=call.task,
                 )
             )
 
@@ -766,6 +774,23 @@ class DispatchChat:
         ):
             self._slots.release(reserved_host, request.model)
             raise NoAvailableBackendError("no healthy backend available for model trial")
+        send_id = uuid.uuid4().hex
+        self._events.publish(
+            ChatSent(
+                send_id=send_id,
+                at=datetime.now(UTC),
+                node_id=node_id,
+                model=request.model,
+                client=call.client_label,
+                origin=call.origin,
+                task=call.task,
+            )
+        )
+
+        def _slot_given_back() -> None:
+            leave_book()
+            self._events.publish(ChatSendEnded(send_id=send_id, at=datetime.now(UTC)))
+
         return _Send(
             call=call,
             node_id=node_id,
@@ -775,7 +800,7 @@ class DispatchChat:
             is_router_host=is_router_host,
             resendable=resendable,
             silence=silence,
-            leave_book=leave_book,
+            on_slot_released=_slot_given_back,
             failover_in_play=admission.failover_in_play,
             lost_node=lost_node,
         )
@@ -801,8 +826,8 @@ class DispatchChat:
         silence = send.silence
 
         def _release_stream_slot() -> None:
-            send.leave_book()
             self._slots.release(reserved_host, request.model)
+            send.on_slot_released()
             record_activity("failed")
 
         chunks = SlotStream(
@@ -964,8 +989,8 @@ class DispatchChat:
                     return RejectedChat(status_code, error_message, code)
                 raise
             finally:
-                send.leave_book()
                 self._slots.release(reserved_host, request.model)
+                send.on_slot_released()
             backend_call_latency_ms = (time.perf_counter() - backend_call_start) * 1000
 
             if send.failover_in_play:

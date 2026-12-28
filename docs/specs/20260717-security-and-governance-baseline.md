@@ -61,7 +61,7 @@ Related), not by a different auth scheme.
   its mode when the mode gives its group or other users any access (`mode & 0o077`).
 - The `chat` role allows exactly the (method, path) pairs in `CHAT_ROUTES`
   (`security/roles.py`): `POST /v1/chat/completions`, `GET /v1/capacity`, `GET /v1/nodes`,
-  `GET /v1/alerts`, `GET /v1/activity`, `POST /v1/node-leases`,
+  `GET /v1/alerts`, `GET /v1/activity`, `GET /v1/traffic`, `POST /v1/node-leases`,
   `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`, `GET /v1/lease/runtime` and
   `POST /v1/lease/input-tokens`. The `operator` role allows every route. `POST /v1/nodes/announce`
   is outside API-key authorization (see the node announce behavior below).

@@ -16,6 +16,7 @@ CHAT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/v1/nodes"),
         ("GET", "/v1/alerts"),
         ("GET", "/v1/activity"),
+        ("GET", "/v1/traffic"),
         ("POST", "/v1/node-leases"),
         ("POST", "/v1/node-leases/heartbeat"),
         ("DELETE", "/v1/node-leases"),

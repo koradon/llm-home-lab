@@ -44,6 +44,10 @@ class OrchestratorDiagnosticsClient:
         response = await self._get("/v1/alerts")
         return cast(dict[str, object], response.json())
 
+    async def list_traffic(self) -> dict[str, object]:
+        response = await self._get("/v1/traffic")
+        return cast(dict[str, object], response.json())
+
     async def fetch_metrics_text(self) -> str:
         response = await self._get("/metrics")
         return response.text

@@ -550,7 +550,11 @@ it runs; register more hosts if you need to run many long generations at once.
   [docs/specs/2026-08-10-capacity-summary-endpoint.md](docs/specs/2026-08-10-capacity-summary-endpoint.md).
 - `GET /v1/activity` — recent completed, failed, or loading chat completions from an in-memory ring buffer
   (`limit`, optional `model`, `client`, `max_age_s`). Clients should set `X-Client` (for example
-  `llm-ask`) so operators can tell workers apart.
+  `llm-ask`) so operators can tell workers apart, and may add `X-LLM-Origin` (for example
+  `production` or `dev:my-branch`) and `X-LLM-Task` (for example `translate_fact #4812`).
+- `GET /v1/traffic` — chats running now and those ended in the last 10 minutes, with client, origin,
+  task, node and slot (`ended_within_s`, default 120). See
+  [the chat origin spec](docs/specs/20261228-chat-origin-and-live-traffic.md).
 - `POST /v1/node-leases`, `POST /v1/node-leases/heartbeat`, `DELETE /v1/node-leases`,
   `POST /v1/node-leases/force-release` — reserve a node for a real-LLM check. See below.
 - `GET /v1/lease/runtime`, `POST /v1/lease/input-tokens` — read-only runtime attestation and prompt

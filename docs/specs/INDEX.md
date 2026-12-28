@@ -32,3 +32,4 @@
 | [20261210-opencode-gateway-provider.md](20261210-opencode-gateway-provider.md) | OpenCode gateway provider | accepted |
 | [20261210-backend-request-error-reporting.md](20261210-backend-request-error-reporting.md) | Backend request error reporting | accepted |
 | [20261220-per-node-credentials.md](20261220-per-node-credentials.md) | Per-node credentials | draft |
+| [20261228-chat-origin-and-live-traffic.md](20261228-chat-origin-and-live-traffic.md) | Chat origin and live traffic | accepted |

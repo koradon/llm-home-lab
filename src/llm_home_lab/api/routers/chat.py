@@ -16,7 +16,7 @@ from llm_home_lab.dispatch.dispatch_chat import (
     RejectedChat,
 )
 from llm_home_lab.leases.models import LEASE_HEADER
-from llm_home_lab.observability.activity_log import client_label_from_headers
+from llm_home_lab.observability.activity_log import client_label_from_headers, declared_label
 
 SESSION_ID_HEADERS: tuple[str, ...] = ("X-Session-Id", "x-session-affinity")
 
@@ -58,6 +58,8 @@ def chat_router(*, dispatch_chat: DispatchChat) -> APIRouter:
                     x_client=http_request.headers.get("X-Client"),
                     user_agent=http_request.headers.get("user-agent"),
                 ),
+                origin=declared_label(http_request.headers.get("X-LLM-Origin")),
+                task=declared_label(http_request.headers.get("X-LLM-Task")),
                 started=started,
             )
         )

@@ -53,7 +53,9 @@ from llm_home_lab.observability.subscriptions import (
     subscribe_audit,
     subscribe_completion_log,
     subscribe_metrics,
+    subscribe_traffic_log,
 )
+from llm_home_lab.observability.traffic_log import TrafficLog
 from llm_home_lab.placement.model_discovery import ModelDiscovery
 from llm_home_lab.placement.model_placement import ModelPlacement, PlacementSettings
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
@@ -112,6 +114,8 @@ def create_app(
     subscribe_metrics(events, metrics_registry)
     subscribe_completion_log(events, completion_log)
     subscribe_activity_log(events, activity_log)
+    traffic_log = TrafficLog()
+    subscribe_traffic_log(events, traffic_log)
     subscribe_alerts(events, alert_evaluator, metrics_registry, registry, scheduling_queue)
     subscribe_audit(events)
 
@@ -263,6 +267,7 @@ def create_app(
         external_loads=external_loads,
         lease_book=lease_book,
         model_discovery=model_discovery,
+        traffic_log=traffic_log,
         health_now=_health_now,
         lease_now=_lease_now,
     )
@@ -327,6 +332,7 @@ def create_app(
             metrics_registry=metrics_registry,
             alert_evaluator=alert_evaluator,
             activity_log=activity_log,
+            traffic_log=traffic_log,
             health_poller=health_poller,
             fleet_probe=fleet_probe,
             health_now=_health_now,

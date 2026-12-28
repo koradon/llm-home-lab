@@ -20,6 +20,8 @@ class ActivityRecord:
     duration_ms: float
     status: ActivityStatus
     client: str
+    origin: str | None = None
+    task: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)
@@ -41,6 +43,12 @@ def client_label_from_headers(
     if "/" in token:
         return token.split("/", 1)[0][:128]
     return token[:128]
+
+
+def declared_label(value: str | None) -> str | None:
+    """A sender's own label from a header, bounded and safe to print, or None."""
+    label = "".join(char for char in value or "" if char.isprintable()).strip()
+    return label[:128] or None
 
 
 class ActivityLog:
@@ -65,6 +73,8 @@ class ActivityLog:
         duration_ms: float,
         status: ActivityStatus,
         client: str,
+        origin: str | None = None,
+        task: str | None = None,
     ) -> None:
         self._entries.append(
             ActivityRecord(
@@ -74,6 +84,8 @@ class ActivityLog:
                 duration_ms=duration_ms,
                 status=status,
                 client=client,
+                origin=origin,
+                task=task,
             )
         )
 
