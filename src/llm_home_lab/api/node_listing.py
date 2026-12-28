@@ -4,7 +4,6 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from llm_home_lab.api.schemas import serialize_addresses, serialize_model_limits
-from llm_home_lab.backends.client import ClientModelEntry
 from llm_home_lab.backends.pool import BackendPool
 from llm_home_lab.fleet.client_nodes import ClientNodeDirectory, is_client_host
 from llm_home_lab.fleet.fleet import Fleet
@@ -15,37 +14,11 @@ from llm_home_lab.leases.models import LeaseEndedError, LeaseNotHeldError, NodeL
 from llm_home_lab.observability.completion_log import CompletionLog
 from llm_home_lab.observability.traffic_log import TrafficLog
 from llm_home_lab.placement.model_discovery import ModelDiscovery
+from llm_home_lab.placement.model_ref import counted_names
 from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.placement.router_model_catalog import RouterModelCatalog
 from llm_home_lab.registry.external_load import ExternalLoadBook, ExternalLoadStatus
 from llm_home_lab.registry.models import HostInfo
-
-
-def _counted_names(
-    models: Sequence[ClientModelEntry], loaded: ClientModelEntry | None
-) -> list[list[str]]:
-    """For each catalog model, the names whose chats count on its row.
-
-    The gateway counts a chat under the name the caller used, which may be an alias. No name is
-    on two rows, so the rows never count one chat twice: a name that is a model's id is that
-    model's, and an alias several models share is the loaded model's, where the node runs the
-    chat, or else the first model's that has it.
-    """
-    ids = {entry.id for entry in models}
-    rows: list[list[str]] = []
-    for entry in models:
-        names = [entry.id]
-        for alias in dict.fromkeys(entry.aliases):
-            if alias in ids:
-                continue
-            if loaded is not None and alias in loaded.aliases:
-                owner = loaded
-            else:
-                owner = next(other for other in models if alias in other.aliases)
-            if owner is entry:
-                names.append(alias)
-        rows.append(names)
-    return rows
 
 
 class NodeListing:
@@ -96,7 +69,7 @@ class NodeListing:
         }
 
     def _names_throughput(
-        self, host: HostInfo, model_id: str, names: list[str], at: datetime
+        self, host: HostInfo, model_id: str, names: Sequence[str], at: datetime
     ) -> dict[str, object]:
         """Throughput of one catalog model, counting the chats that named it by an alias."""
         completion_log = self._completion_log
@@ -117,11 +90,18 @@ class NodeListing:
         active_engine = state.status.active_engine if state.status is not None else None
         active_model = state.status.active_model if state.status is not None else None
         models = state.capabilities.models
-        loaded = next(
-            (m for m in models if active_engine == m.engine and active_model == m.id), None
+        loaded_index = next(
+            (
+                index
+                for index, m in enumerate(models)
+                if active_engine == m.engine and active_model == m.id
+            ),
+            None,
         )
         items: list[dict[str, object]] = []
-        for entry, names in zip(models, _counted_names(models, loaded), strict=True):
+        for entry, names in zip(
+            models, counted_names([m.ref for m in models], loaded_index), strict=True
+        ):
             is_active = active_engine == entry.engine and active_model == entry.id
             presence = "hot" if is_active else entry.presence
             items.append(

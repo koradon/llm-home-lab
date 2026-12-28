@@ -54,7 +54,12 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
     When a router model listing is available, capacity is the sum of healthy loaded model slots,
     including zero for an empty listing; otherwise it falls back to the node's effective limit.
     Child rows report per-model state
-    colour, live `in_flight/slots`, errors, throughput, and completion metrics. Unattributed
+    colour, live `in_flight/slots`, errors, throughput, and completion metrics. For a client node,
+    each child row's completion metrics (`reqs`, `reqs/min`, `avg_lat_ms`, `prompt_tok`, and
+    `compl_tok`) combine the `/metrics` series recorded under the model's catalog `id` and its
+    owned aliases using the same single-row ownership rule as `GET /v1/nodes` (a catalog `id` stays
+    with its model; a shared alias counts on the loaded model, or else on the first model that has
+    it), and an unloaded model with completions recorded under an alias stays visible. Unattributed
     node/transport errors are labelled explicitly on Row 1 (`N (K node)`). Selecting any child row
     targets its parent node for edit/remove/move actions, and sorting keeps child rows attached to
     their parent node. A toolbar above the table (`+ New Node` / `✕ Remove Node` buttons, plus

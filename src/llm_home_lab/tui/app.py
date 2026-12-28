@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Protocol, cast
@@ -28,6 +28,7 @@ from textual.widgets import (
 
 from llm_home_lab.client_api_key import ClientKeyError, client_api_key
 from llm_home_lab.diagnostics.metrics_parser import ParsedMetrics, parse_metrics_text
+from llm_home_lab.placement.model_ref import ModelRef, counted_names
 from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
@@ -183,7 +184,56 @@ class _ModelRow:
     max_concurrent: int
     recent_failures: int
     throughput: dict[str, object] | None
+    counted_names: tuple[str, ...]
     engine: str = ""
+
+
+def _entry_model_ref(entry: dict[str, object]) -> ModelRef:
+    raw_aliases = entry.get("aliases")
+    aliases = (
+        tuple(alias for alias in raw_aliases if isinstance(alias, str) and alias)
+        if isinstance(raw_aliases, list)
+        else ()
+    )
+    return ModelRef(str(entry["id"]), aliases)
+
+
+def _recorded(series: dict[tuple[str, str], int], host_id: str, names: Sequence[str]) -> list[int]:
+    """The values /metrics holds for a node under any of a model's names."""
+    return [series[(host_id, name)] for name in names if (host_id, name) in series]
+
+
+def _combined_avg(
+    averages: dict[tuple[str, str], float],
+    completions: dict[tuple[str, str], int],
+    host_id: str,
+    names: Sequence[str],
+) -> float | None:
+    """The average over every chat sent under any of the names, not over the names."""
+    weights = {
+        (host_id, name): completions.get((host_id, name), 0)
+        for name in names
+        if (host_id, name) in averages
+    }
+    chats = sum(weights.values())
+    if chats == 0:
+        return None
+    return sum(averages[key] * weight for key, weight in weights.items()) / chats
+
+
+def _format_combined_tokens(
+    averages: dict[tuple[str, str], float],
+    minimums: dict[tuple[str, str], int],
+    maximums: dict[tuple[str, str], int],
+    completions: dict[tuple[str, str], int],
+    host_id: str,
+    names: Sequence[str],
+) -> str:
+    return _format_avg_min_max(
+        _combined_avg(averages, completions, host_id, names),
+        min(_recorded(minimums, host_id, names), default=None),
+        max(_recorded(maximums, host_id, names), default=None),
+    )
 
 
 def _model_state(entry: dict[str, object]) -> RouterModelStatus:
@@ -240,8 +290,26 @@ def _node_model_rows(
             )
             return (rank, str(entry["id"]))
 
+        # Before the display sort: an alias with no loaded owner belongs to the first model in
+        # catalog order, as in GET /v1/nodes.
+        loaded_index = next(
+            (
+                index
+                for index, entry in enumerate(entries)
+                if _model_state(entry) == RouterModelStatus.LOADED
+            ),
+            None,
+        )
+        indexed_entries = list(
+            zip(
+                entries,
+                counted_names([_entry_model_ref(entry) for entry in entries], loaded_index),
+                strict=True,
+            )
+        )
+
         visible: list[_ModelRow] = []
-        for entry in sorted(entries, key=_sort_key):
+        for entry, names in sorted(indexed_entries, key=lambda pair: _sort_key(pair[0])):
             model_id = str(entry["id"])
             state = _model_state(entry)
             healthy = entry.get("healthy", True) is not False
@@ -256,7 +324,7 @@ def _node_model_rows(
                 fallback_tp = model_throughput.get(model_id)
                 throughput_raw = fallback_tp if isinstance(fallback_tp, dict) else None
             reqs = (
-                parsed.host_model_completions_total.get((host_id, model_id), 0)
+                sum(_recorded(parsed.host_model_completions_total, host_id, names))
                 if parsed is not None
                 else 0
             )
@@ -275,6 +343,7 @@ def _node_model_rows(
                     max_concurrent=_model_slots_for_host(host, model_id, entry),
                     recent_failures=recent_failures,
                     throughput=throughput_raw,
+                    counted_names=names,
                     engine=str(entry.get("engine") or ""),
                 )
             )
@@ -313,6 +382,7 @@ def _node_model_rows(
                     max_concurrent=slots,
                     recent_failures=0,
                     throughput=fallback_tp if isinstance(fallback_tp, dict) else None,
+                    counted_names=(model_id,),
                 )
             )
         return limit_rows
@@ -389,6 +459,7 @@ def _model_chart_rows(
                 max_concurrent=_model_slots_for_host(host, model_id),
                 recent_failures=0,
                 throughput=None,
+                counted_names=(model_id,),
             )
         )
     return rows
@@ -1024,7 +1095,7 @@ class DashboardApp(App[None]):
         self._sort_descending = False
         self._nodes_by_id: dict[str, dict[str, object]] = {}
         self._last_completions_total: dict[str, int] = {}
-        self._last_model_completions_total: dict[str, int] = {}
+        self._last_model_completions_total: dict[tuple[str, str], int] = {}
         self._last_completions_total_at: datetime | None = None
 
     def compose(self) -> ComposeResult:
@@ -1138,18 +1209,10 @@ class DashboardApp(App[None]):
             current=parsed.host_completions_total,
             now=now,
         )
-        model_totals_keyed = {
-            f"{hid}\x00{mid}": total
-            for (hid, mid), total in parsed.host_model_completions_total.items()
-        }
-        model_rates_per_s = compute_token_rates(
-            previous=self._last_model_completions_total,
-            previous_at=self._last_completions_total_at,
-            current=model_totals_keyed,
-            now=now,
-        )
+        previous_model_completions = self._last_model_completions_total
+        previous_at = self._last_completions_total_at
         self._last_completions_total = dict(parsed.host_completions_total)
-        self._last_model_completions_total = model_totals_keyed
+        self._last_model_completions_total = dict(parsed.host_model_completions_total)
         self._last_completions_total_at = now
 
         hosts = cast("list[dict[str, object]]", nodes.get("nodes", []))
@@ -1200,8 +1263,18 @@ class DashboardApp(App[None]):
             self._nodes_by_id[host_id] = host
 
             for idx, mrow in enumerate(model_rows):
-                key = (host_id, mrow.model_id)
-                m_rate = model_rates_per_s.get(f"{host_id}\x00{mrow.model_id}")
+                names = mrow.counted_names
+                model_completions = parsed.host_model_completions_total
+                reqs = sum(_recorded(model_completions, host_id, names))
+                # Both polls are summed over the names the row has now, so a shared alias that
+                # moved here with a model switch does not read as a burst of chats.
+                previous_reqs = _recorded(previous_model_completions, host_id, names)
+                m_rate = compute_token_rates(
+                    previous={mrow.model_id: sum(previous_reqs)} if previous_reqs else {},
+                    previous_at=previous_at,
+                    current={mrow.model_id: reqs},
+                    now=now,
+                )[mrow.model_id]
                 table.add_row(
                     "",
                     _styled_model_row_status(
@@ -1214,18 +1287,28 @@ class DashboardApp(App[None]):
                     _format_tasks_per_hour(mrow.throughput, "tasks_per_hour_per_slot"),
                     mrow.engine,
                     "",
-                    str(parsed.host_model_completions_total.get(key, 0)),
+                    str(reqs),
                     "—" if m_rate is None else f"{m_rate * 60:.1f}/min",
-                    _format_avg_metric(parsed.host_model_latency_ms_avg.get(key)),
-                    _format_avg_min_max(
-                        parsed.host_model_prompt_tokens_avg.get(key),
-                        parsed.host_model_prompt_tokens_min.get(key),
-                        parsed.host_model_prompt_tokens_max.get(key),
+                    _format_avg_metric(
+                        _combined_avg(
+                            parsed.host_model_latency_ms_avg, model_completions, host_id, names
+                        )
                     ),
-                    _format_avg_min_max(
-                        parsed.host_model_completion_tokens_avg.get(key),
-                        parsed.host_model_completion_tokens_min.get(key),
-                        parsed.host_model_completion_tokens_max.get(key),
+                    _format_combined_tokens(
+                        parsed.host_model_prompt_tokens_avg,
+                        parsed.host_model_prompt_tokens_min,
+                        parsed.host_model_prompt_tokens_max,
+                        model_completions,
+                        host_id,
+                        names,
+                    ),
+                    _format_combined_tokens(
+                        parsed.host_model_completion_tokens_avg,
+                        parsed.host_model_completion_tokens_min,
+                        parsed.host_model_completion_tokens_max,
+                        model_completions,
+                        host_id,
+                        names,
                     ),
                 )
                 if (host_id, mrow.model_id) == (selected_host_id, selected_model_id):
