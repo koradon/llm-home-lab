@@ -176,7 +176,7 @@ def test_health_filtered_candidates_let_routing_fall_back_from_an_unhealthy_stic
         model="test-model", messages=[Message(role="user", content="hi")]
     )
     router.select_backend(request, all_candidates, session_id="session-1")
-    assert router.sticky_backend_for("session-1") == "fast"
+    assert router.sticky_backend_for("session-1", "test-model") == "fast"
 
     monitor.record_probe("fast", healthy=False, at=T0)
     healthy_candidates = [c for c in all_candidates if monitor.is_healthy(c.backend.backend_id, T0)]
@@ -184,7 +184,7 @@ def test_health_filtered_candidates_let_routing_fall_back_from_an_unhealthy_stic
 
     assert "fast" not in [c.backend.backend_id for c in healthy_candidates]
     assert decision.backend_id == "slow"
-    assert router.sticky_backend_for("session-1") == "fast"
+    assert router.sticky_backend_for("session-1", "test-model") == "fast"
 
 
 def test_per_model_failures_isolate_from_node_and_other_models():

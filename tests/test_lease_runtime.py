@@ -582,20 +582,45 @@ def test_lease_runtime_runtime_refuses_leased_client_node_when_active_engine_is_
 SPLASH_CANONICAL = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 SPLASH_ALIAS = "qwen4-35b-a3b"
 SPLASH_OTHER = "unsloth/Other-Model:Q4_K_M"
+SPLASH_T3 = "qwen4-35b-a3b-loop-t3"
 
 
 def _build_splash_lease_gateway(
     *,
     resident_model: str = SPLASH_CANONICAL,
     expire_on_status: bool = False,
+    t3_in_catalog: bool = False,
+    polled_model: str | None = None,
+    attested_model: str | None = None,
+    catalog_readable: bool = True,
+    names_its_model: bool = True,
 ) -> tuple[TestClient, list[httpx.Request], str]:
+    """A leased Splash node whose status names ``resident_model``, or ``polled_model`` until the
+    lease is taken. Splash's own /status reports ``attested_model``, the resident one if unset.
+    Without ``names_its_model`` the node's status has a null active_model from then on."""
     now = [datetime(2026, 12, 10, tzinfo=UTC)]
     requests: list[httpx.Request] = []
     book = NodeLeaseBook(LeaseSettings(ttl=timedelta(seconds=30), max_ceiling=timedelta(hours=4)))
+    active_model: list[str | None] = [polled_model or resident_model]
+    t3_models = [
+        {
+            "id": SPLASH_T3,
+            "presence": "cold",
+            "weights_present": True,
+            "aliases": [],
+            "context_window": 855232,
+            "parallel": 1,
+            "tool_calling": True,
+            "estimated_ram_gb": 32.77,
+            "ram_measured": False,
+        }
+    ]
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert LEASE_HEADER_NAME not in request.headers
+        if request.url.path == "/v1/node/capabilities" and not catalog_readable:
+            return httpx.Response(503)
         if request.url.path == "/v1/node/capabilities":
             return httpx.Response(
                 200,
@@ -639,6 +664,7 @@ def _build_splash_lease_gateway(
                                     "estimated_ram_gb": 10.0,
                                     "ram_measured": False,
                                 },
+                                *(t3_models if t3_in_catalog else []),
                             ],
                         }
                     ],
@@ -653,7 +679,7 @@ def _build_splash_lease_gateway(
                     "state": "ready",
                     "ready": True,
                     "active_engine": "splash",
-                    "active_model": resident_model,
+                    "active_model": active_model[0],
                     "engine_total_slots": 1,
                     "lab_in_flight": 0,
                     "foreign_in_flight": 0,
@@ -690,7 +716,7 @@ def _build_splash_lease_gateway(
                         "valid": True,
                         "maximum_context_tokens": 865195,
                         "model": {
-                            "model_name": resident_model,
+                            "model_name": attested_model or resident_model,
                             "maximum_context_tokens": 1048576,
                             "kv_format": "int8",
                         },
@@ -704,12 +730,12 @@ def _build_splash_lease_gateway(
                             "kv_capacity_tokens": 163840,
                         },
                     },
-                    "instance": {"model": resident_model},
+                    "instance": {"model": attested_model or resident_model},
                 },
             )
         if request.url.path == "/v1/chat/completions/count_tokens":
             body = json.loads(request.content)
-            assert body["model"] == SPLASH_CANONICAL
+            assert body["model"] == resident_model
             assert "seed" not in body
             return httpx.Response(200, json={"input_tokens": 33})
         if request.url.path == "/v1/node/switch":
@@ -759,6 +785,7 @@ def _build_splash_lease_gateway(
         ceiling=None,
         now=now[0],
     )
+    active_model[0] = resident_model if names_its_model else None
     return client, requests, lease.token
 
 
@@ -806,3 +833,92 @@ def test_lease_runtime_splash_input_tokens_stops_before_counting_when_lease_expi
     assert res.status_code == 409
     assert res.json()["error"]["code"] == "lease_ended"
     assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
+
+
+# LLHL-161 plan: Splash's /status names the base model for T3 too, so the lease takes the model
+# from the node. The status the gateway polled before the lease may still name ordinary Qwen4.
+@pytest.mark.parametrize("polled", [SPLASH_T3, SPLASH_CANONICAL])
+def test_lease_runtime_names_the_variant_the_node_runs_and_counts_for_it_only(polled):
+    client, _requests, token = _build_splash_lease_gateway(
+        resident_model=SPLASH_T3,
+        polled_model=polled,
+        attested_model=SPLASH_CANONICAL,
+        t3_in_catalog=True,
+    )
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_T3})
+    plain_count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_ALIAS})
+
+    assert runtime.status_code == 200
+    assert list(runtime.json()["models"]) == [SPLASH_T3]
+    variant = runtime.json()["models"][SPLASH_T3]
+    assert (variant["identity"], variant["alias"]) == (SPLASH_T3, SPLASH_T3)
+    assert (variant["aliases"], variant["base_model"]) == ([], SPLASH_CANONICAL)
+    assert count.json() == {"host_id": "router-a", "model": SPLASH_T3, "input_tokens": 33}
+    assert plain_count.status_code == 409
+    assert plain_count.json()["error"]["code"] == "model_not_resident"
+
+
+# LLHL-161 plan: the base /status reports is checked against the profile the node names.
+def test_lease_runtime_refuses_a_variant_whose_base_the_node_does_not_list():
+    client, requests, token = _build_splash_lease_gateway(
+        resident_model=SPLASH_T3, attested_model="unsloth/Unlisted:Q4_K_M", t3_in_catalog=True
+    )
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_T3})
+
+    assert (runtime.status_code, count.status_code) == (503, 503)
+    assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
+
+
+# LLHL-161 plan: the model comes from the node's active_model. A node that names none, or names a
+# profile the gateway has not seen in its catalog, must not pass for ordinary Qwen4.
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"t3_in_catalog": True, "names_its_model": False},
+        {"t3_in_catalog": True, "catalog_readable": False},
+        {"t3_in_catalog": False},
+    ],
+    ids=["names-no-model", "unread-catalog", "catalog-older-than-the-profile"],
+)
+def test_lease_runtime_never_passes_an_unconfirmed_variant_for_its_base(node):
+    client, requests, token = _build_splash_lease_gateway(
+        resident_model=SPLASH_T3, attested_model=SPLASH_CANONICAL, **node
+    )
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_T3})
+
+    assert (runtime.status_code, count.status_code) == (503, 503)
+    assert all(req.url.path != "/v1/chat/completions/count_tokens" for req in requests)
+
+
+# LLHL-161 plan: ordinary Qwen4 behaves as before, also while its node's catalog is unread.
+def test_lease_runtime_names_the_base_model_while_the_catalog_is_unread():
+    client, _requests, token = _build_splash_lease_gateway(catalog_readable=False)
+
+    runtime = client.get(f"/lease/{token}{RUNTIME}")
+    count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_CANONICAL})
+
+    assert list(runtime.json()["models"]) == [SPLASH_CANONICAL]
+    assert count.json()["input_tokens"] == 33
+
+
+# LLHL-161 plan: ordinary Qwen4 keeps its lease runtime, whether or not T3 is on offer.
+def test_lease_runtime_of_the_base_model_is_the_same_beside_a_variant():
+    answers = []
+
+    for t3_in_catalog in (False, True):
+        client, _requests, token = _build_splash_lease_gateway(t3_in_catalog=t3_in_catalog)
+        runtime = client.get(f"/lease/{token}{RUNTIME}")
+        t3_count = client.post(f"/lease/{token}{COUNT}", json={**PAYLOAD, "model": SPLASH_T3})
+        answers.append((runtime.json(), t3_count.status_code))
+
+    (without, unknown), (beside, not_resident) = answers
+    assert without == beside
+    assert list(without["models"]) == [SPLASH_ALIAS]
+    assert "base_model" not in without["models"][SPLASH_ALIAS]
+    assert (unknown, not_resident) == (400, 409)

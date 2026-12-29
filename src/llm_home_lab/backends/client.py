@@ -27,7 +27,6 @@ from llm_home_lab.backends.base import (
 from llm_home_lab.backends.http_stream import collect_completion, inference_response
 from llm_home_lab.backends.llamaserver import (
     LlamaCPPServerBackend,
-    ModelNotResidentError,
     RouterAttestation,
 )
 from llm_home_lab.chat.models import ChatCompletionRequest
@@ -530,10 +529,6 @@ class NodeClientBackend:
         canonical_model: str,
         check_lease: Callable[[], None],
     ) -> int:
-        attestation = await self.attest_splash(check_lease)
-        if attestation.model_name not in (canonical_model, request.model):
-            raise ModelNotResidentError("requested model is not resident on the leased splash node")
-
         body: dict[str, Any] = {
             "model": canonical_model,
             "messages": [msg.model_dump(exclude_none=True) for msg in request.messages],

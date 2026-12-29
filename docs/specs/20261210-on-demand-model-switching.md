@@ -15,6 +15,10 @@ can load the model on a free node when ordinary routing has no loaded match.
   test requests on their existing paths.
 - Select a ready, unleased node with matching, present weights on a managed engine. The
   node must have no gateway requests or reported external work and no other holder.
+- Switch a node that runs another model of the same engine directly to the requested model, under
+  the same conditions as any other switch. A chat for one Splash model does not wait until a node
+  running another Splash model has gone back to its default. A node that already runs the
+  requested model on a process-per-model engine such as Splash is not switched.
 - Submit one switch for concurrent requests for the same model. Wait for the client's ready
   status for the requested engine and model before dispatching queued requests.
 - Check plain-string chat compatibility with a minimal completion when first switching to a

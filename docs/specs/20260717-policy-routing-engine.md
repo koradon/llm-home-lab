@@ -45,7 +45,14 @@ the orchestrator owns this decision so agents never have to pick a backend thems
 - Sticky session preference: when sticky routing is enabled and `session_id` is given, the
   engine records the winning backend the first time it routes that session, and returns the
   recorded backend directly (bypassing scoring) on later requests for the same session, as
-  long as that backend is still among the healthy `candidates`.
+  long as that backend is still among the healthy `candidates`. A node's cache belongs to one
+  model, so a binding is for a pair: the session and the model. A session that uses two models,
+  such as a base model and a variant of it, keeps a node for each.
+- A model is identified by its canonical ID, so a request by alias and one by full ID share one
+  binding and one prefix pin. The canonical ID is the catalog ID the name refers to in the client
+  nodes' catalogs (`ClientNodeDirectory.canonical_model`). A name that is some node's model ID is
+  its own canonical ID. An alias that nodes give to different IDs resolves to the smallest of
+  them, and a name no catalog lists stands for itself.
 - Sticky routing is toggleable by configuration (default: enabled), independent of the policy
   rules themselves — disabling it makes every request go through normal scoring regardless of
   `session_id`.
@@ -70,6 +77,12 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   to another node when the bound node loses a chat that is sent once more, see
   [ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)), and reloaded on
   gateway restart; omitting `sticky_db_path` keeps the engine purely in-memory.
+- The store keeps bindings in the table `sticky_model_sessions`. Earlier gateways kept one
+  binding per session, without a model, in `sticky_sessions`; that table stays in the database
+  with its shape unchanged, so an earlier gateway still starts and routes on it after a rollback.
+  A binding read from it applies to any model of its session. The first model that uses it takes
+  it over, in one transaction with the new binding. When a session has both kinds after a
+  rollback and a second upgrade, the one used later wins.
 - Sticky bindings are bounded in time and number, in memory and in the SQLite store alike. A
   binding expires once its `updated_at` is `sticky_session_ttl` old
   (`ORCHESTRATOR_STICKY_SESSION_TTL_S`, default 24 hours); an expired binding no longer routes,
@@ -83,8 +96,8 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   memory changes only once the transaction has committed. `flush()` waits for queued writes, and
   the gateway awaits it when it stops.
 - Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
-  with no session identity, `RoutingEngine` hashes the model name plus the concatenated `system`
-  message text (SHA-256) and prefers the node that last served that hash, so the node's local
+  with no session identity, `RoutingEngine` hashes the model's canonical ID plus the concatenated
+  `system` message text (SHA-256) and prefers the node that last served that hash, so the node's local
   prompt-prefix cache stays warm. It applies only when the system text is at least
   `prefix_affinity_min_chars` (default 200) long. The language needs no separate input: callers
   build a different system prompt per language. The warm node is used only while it is still in
@@ -123,6 +136,13 @@ backend.
 
 **Sticky session, later turns**: a later request for the same `session_id` returns the recorded
 sticky backend without re-scoring, as long as it is still present and healthy in `candidates`.
+
+**Sticky session, two models**: requests of one session for two models are bound separately. Each
+model returns to its own node, whichever name the request uses for it.
+
+**Sticky session, binding from an earlier gateway**: the first request of the session goes to the
+node of the stored binding while that node is a candidate, and the binding then belongs to that
+request's model. While the node is away, requests are scored normally and the stored binding stays.
 
 **Sticky session, recorded backend now unhealthy**: if the sticky backend is no longer in
 `candidates`, that request falls back to normal scoring among the remaining candidates for that

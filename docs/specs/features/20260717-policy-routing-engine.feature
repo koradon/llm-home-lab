@@ -86,6 +86,28 @@ Feature: Policy-based routing engine
     When a fresh RoutingEngine starts against the same SQLite database
     Then later turns for that session still route to the pinned backend while it is healthy
 
+  Scenario: A session keeps a node for each model it uses
+    Given a session's requests for a base model are bound to one node
+    And its requests for a variant of that model are bound to another node
+    When the session sends the next request for each model
+    Then each request goes to its own model's node
+
+  Scenario: An alias and the full ID share one binding
+    Given a session's request that named a model by its alias was bound to a node
+    When the session names the same model by its full ID
+    Then the request goes to the same node
+
+  Scenario: A binding stored by an earlier gateway survives the upgrade
+    Given a gateway that kept one binding per session had bound a session to a node
+    When this gateway starts on the same database and the session sends a request
+    Then the request goes to that node
+    And the binding now belongs to that request's model only
+
+  Scenario: An earlier gateway starts on this gateway's database
+    Given this gateway has bound one session's two models
+    When a gateway that kept one binding per session starts on the same database
+    Then it starts and binds the session in its own table
+
   Scenario: A sticky binding idle past its TTL is forgotten
     Given a session was pinned to a backend and has not been routed for the sticky session TTL
     When the routing engine loads its store or writes any binding, a refreshed one included
@@ -109,6 +131,11 @@ Feature: Policy-based routing engine
     And that model and system prompt were routed to a node before
     When another node now scores better but the first node is within the affinity slack
     Then the request goes to the first node
+
+  Scenario: An alias and the full ID share one prefix pin
+    Given a sessionless request that named a model by its alias pinned a system prompt to a node
+    When a request with the same system prompt names the model by its full ID
+    Then the request goes to the same node
 
   Scenario: Prefix affinity yields to a much better node
     Given a model and system prompt pinned to a node

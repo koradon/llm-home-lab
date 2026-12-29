@@ -20,12 +20,21 @@ at a time, so a growing queue stays on that node unless another idle node is swi
 - Leave later requests queued on the one node that already has the model loaded.
 - When that model's slots are full and the queue is under pressure, switch another idle node
   onto it.
+- For a node that runs another model of the same process-per-model engine, wait until the node has
+  gone back to its default, or switch it directly.
 
 ## Decision Outcome
 
 Queue cold requests within the drain and load budget. Use the existing node client switch
 operation for both kinds of transition. The client directs a same-engine llama.cpp change to
 the running router and controls the processes for a change of engine.
+
+Switch a node directly between two models of one engine as well. An engine such as Splash runs one
+model per process, and the node client restarts the process for the change, as it does for a change
+of engine. The gateway used to refuse this switch, so a chat for one Splash model waited until an
+idle node running another had gone back to its default model, and paid for loading both. The
+gateway refuses only a switch to the model the node already runs. Running chats, the dwell, leases
+and the default-model floor refuse this switch as they do any other.
 
 Keep automatic switches separate from test leases. The gateway holds the node client while
 the automatic model is in use, and ordinary requests can use it once ready. The gateway
@@ -51,6 +60,8 @@ with many slots, does not scale out.
   switched model and remembers the result for that node catalog revision.
 - A busy model can occupy more than one node until the extra nodes go idle and return to their
   defaults. The default-model floor can still refuse a scale-out while requests are waiting.
+- Callers that alternate between two models of one engine on one node move it back and forth, at
+  most once per dwell, and each change loses the engine's in-memory cache.
 
 ## Related
 

@@ -161,6 +161,22 @@ class ClientNodeDirectory:
                 names |= entry.ref.names
         return names
 
+    def canonical_model(self, name: str) -> str:
+        """The id of the model ``name`` refers to in the client nodes' catalogs, or ``name``
+        itself when none lists it.
+
+        A name that is some node's model id wins over the same name as an alias elsewhere, and
+        nodes that give one alias to different ids resolve to the smallest, so the answer does
+        not depend on the order the nodes registered in.
+        """
+        ids = {
+            entry.id
+            for state in self._states.values()
+            if state.capabilities is not None
+            and (entry := state.capabilities.find_model(name)) is not None
+        }
+        return name if name in ids else min(ids, default=name)
+
     def incoming_slots(self, model: str) -> int:
         """The slots automatic switches still on their way to ``model`` will add."""
         slots = 0
