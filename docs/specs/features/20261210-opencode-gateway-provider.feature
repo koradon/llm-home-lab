@@ -22,9 +22,10 @@ Feature: Use the gateway from OpenCode
 
   Scenario: Ask looped Qwen4 with and without thinking
     Given the llm-home-lab provider is installed
-    And a Mini offers qwen4-35b-a3b-loop-t3
+    And a Mini offers qwen4-35b-a3b-loop-t3 but none has it loaded
     When the user selects qwen4-35b-a3b-loop-t3 and asks a question
-    Then OpenCode displays an answer without thinking
+    Then the gateway switches one Mini to that model
+    And OpenCode displays an answer without thinking
     When the user selects its think variant and asks a question
     Then OpenCode sends reasoning_effort high and displays the model's answer
 
