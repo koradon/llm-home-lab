@@ -124,6 +124,11 @@ class FakeNodeClientServer:
         self.transition: dict[str, object] | None = None
         self._pending_target: tuple[str, str] | None = None
         self._remaining_polls = 0
+        self._last_ready_model: tuple[str, str] | None = (
+            (self.active_engine, self.active_model)
+            if self.ready and self.active_engine and self.active_model
+            else None
+        )
 
         self.capabilities_calls = 0
         self.status_calls = 0
@@ -133,6 +138,7 @@ class FakeNodeClientServer:
         self.chat_calls: list[dict[str, Any]] = []
         self.requests: list[str] = []
         self.extra_models: list[dict[str, Any]] = []
+        self.model_changed_at: list[float] = []
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle_async)
@@ -284,12 +290,9 @@ class FakeNodeClientServer:
                         self.active_model = None
                         self.transition = None
                     else:
-                        self.state = "ready"
-                        self.ready = True
-                        self.active_engine = engine
-                        self.active_model = model_id
-                        self.holder_expires_at = "2026-12-09T19:00:00Z"
-                        self.transition = None
+                        self._become_ready(
+                            engine, model_id, holder_expires_at="2026-12-09T19:00:00Z"
+                        )
             return httpx.Response(200, json=self._status_payload())
 
         if path == "/v1/node/switch":
@@ -321,12 +324,7 @@ class FakeNodeClientServer:
                 self._pending_target = (engine, model)
                 self._remaining_polls = self.switch_polls_until_ready - 1
                 return httpx.Response(202, json=self._status_payload())
-            self.state = "ready"
-            self.ready = True
-            self.active_engine = engine
-            self.active_model = model
-            self.holder_expires_at = "2026-12-09T19:05:00Z"
-            self.transition = None
+            self._become_ready(engine, model, holder_expires_at="2026-12-09T19:05:00Z")
             return httpx.Response(202, json=self._status_payload())
 
         if path == "/v1/node/vacate" and self.vacate_supported:
@@ -354,12 +352,7 @@ class FakeNodeClientServer:
             self.release_calls.append(body)
             self._vacate_polls_left = None
             self.holder = None
-            self.holder_expires_at = None
-            self.state = "ready"
-            self.ready = True
-            self.active_engine = self.default_engine
-            self.active_model = self.default_model
-            self.transition = None
+            self._become_ready(self.default_engine, self.default_model, holder_expires_at=None)
             self._pending_target = None
             return httpx.Response(204)
 
@@ -414,6 +407,18 @@ class FakeNodeClientServer:
                 },
             )
         return None
+
+    def _become_ready(self, engine: str, model: str, *, holder_expires_at: str | None) -> None:
+        pair = (engine, model)
+        if self._last_ready_model is not None and self._last_ready_model != pair:
+            self.model_changed_at.append(time.monotonic())
+        self._last_ready_model = pair
+        self.state = "ready"
+        self.ready = True
+        self.active_engine = engine
+        self.active_model = model
+        self.holder_expires_at = holder_expires_at
+        self.transition = None
 
     def _become_vacant(self) -> None:
         self.state = "vacant"
@@ -1484,6 +1489,9 @@ def test_plain_chat_rejection_skips_node_and_tries_another(tmp_path: Path) -> No
 
 
 def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> None:
+    # Issue #243: the gateway counts dwell from the node's model change, so a slow first
+    # chat reply must not shorten the measured interval.
+    dwell_s = 0.25
     node = FakeNodeClientServer()
     node.extra_models = [
         {
@@ -1497,21 +1505,20 @@ def test_idle_node_can_switch_to_another_model_after_dwell(tmp_path: Path) -> No
     client, _ = _make_gateway(
         tmp_path,
         {url: node},
-        min_model_dwell_s=0.25,
+        min_model_dwell_s=dwell_s,
         model_idle_timeout_s=60,
         dispatch_poll_interval=0.01,
     )
 
     with client:
         _announce(client, node.node_id, url)
-        first = client.post("/v1/chat/completions", json=_chat())
-        started = time.monotonic()
 
+        first = client.post("/v1/chat/completions", json=_chat())
         second = client.post("/v1/chat/completions", json=_chat("second-llama"))
-        elapsed = time.monotonic() - started
 
         assert first.status_code == second.status_code == 200
-        assert elapsed >= 0.2
+        assert len(node.model_changed_at) == 2
+        assert node.model_changed_at[1] - node.model_changed_at[0] >= dwell_s
         assert node.active_model == "second-llama"
         assert not node.release_calls
         assert [(call["engine"], call["model"]) for call in node.switch_calls] == [
