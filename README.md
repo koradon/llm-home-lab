@@ -734,7 +734,8 @@ Registration uses the largest specified slot and context values as node fallback
 and 4096 tokens respectively when none are specified; editing leaves existing fallbacks unchanged. Multi-model nodes expand into a summary row plus indented per-model child rows
 starting at the `status` column (showing live per-model `in_flight/slots`, state colours, errors,
 throughput, and completion metrics, with compact per-model sub-charts under **Node Load** toggled
-via `m`). For sorting and changing the saved node order, see the
+via `m`). After 15 minutes without activity a model's sub-chart is hidden, and so is the row of an
+unloaded model; both return with the next chat. For sorting and changing the saved node order, see the
 [node order controls](docs/specs/20260719-tui-operator-dashboard.md#behavior).
 A node reserved for a real-LLM check shows `reserved` (or `expiring`) with the holder and the
 hard ceiling, in a colour that is not the online or offline colour. A reserved node that is
