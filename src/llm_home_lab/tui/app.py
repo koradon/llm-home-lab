@@ -33,6 +33,7 @@ from llm_home_lab.placement.router_model import RouterModelStatus
 from llm_home_lab.tui.client import DiagnosticsClientError, OrchestratorDiagnosticsClient
 from llm_home_lab.tui.load_chart import LoadChart, bar_style
 from llm_home_lab.tui.load_history import LoadSample, update_load_history
+from llm_home_lab.tui.model_activity import ModelActivity
 from llm_home_lab.tui.origins import (
     OriginColours,
     OriginCounts,
@@ -1082,6 +1083,7 @@ class DashboardApp(App[None]):
         self._model_sparkline_ids: dict[tuple[str, str], str] = {}
         self._model_label_ids: dict[tuple[str, str], str] = {}
         self._show_model_charts = True
+        self._model_activity = ModelActivity()
         self._origin_colours = OriginColours()
         # The node whose charts give way to its slot timeline.
         self._timeline_host_id: str | None = None
@@ -1216,11 +1218,33 @@ class DashboardApp(App[None]):
         self._last_completions_total_at = now
 
         hosts = cast("list[dict[str, object]]", nodes.get("nodes", []))
+        self._model_activity.keep_hosts({cast(str, host["host_id"]) for host in hosts})
         for host in self._display_order(hosts, parsed, completions_rate_per_s):
             host_id = cast(str, host["host_id"])
             health = cast("dict[str, object]", host.get("health") or {})
             rate_per_s = completions_rate_per_s.get(host_id)
-            model_rows = _node_model_rows(host, parsed)
+            all_model_rows = _node_model_rows(host, parsed)
+            for row in all_model_rows:
+                completions, previous_completions = (
+                    sum(_recorded(series, host_id, row.counted_names))
+                    for series in (parsed.host_model_completions_total, previous_model_completions)
+                )
+                self._model_activity.observe(
+                    host_id,
+                    row.model_id,
+                    state=row.state,
+                    has_traffic=row.in_flight > 0 or completions > previous_completions,
+                    at=now,
+                )
+            # A loaded model still holds the node's memory and a failing one needs attention, so
+            # only unloaded models leave the table when they go idle.
+            model_rows = [
+                row
+                for row in all_model_rows
+                if row.state != RouterModelStatus.UNLOADED
+                or row.recent_failures
+                or not self._model_activity.is_idle(host_id, row.model_id, now)
+            ]
             self._host_summary_row_index[host_id] = len(self._row_to_host_id)
             slots = _node_effective_slots(host)
             throughput = host.get("throughput")
@@ -1238,7 +1262,7 @@ class DashboardApp(App[None]):
                     slots,
                     host.get("lease"),
                 ),
-                _styled_node_failures(health.get("recent_failures"), model_rows),
+                _styled_node_failures(health.get("recent_failures"), all_model_rows),
                 _format_tasks_per_hour(host.get("throughput"), "tasks_per_hour"),
                 _format_tasks_per_hour({"value": per_slot}, "value"),
                 _backend_label(host),
@@ -1485,17 +1509,20 @@ class DashboardApp(App[None]):
         elif event.button.id == "remove-node-button":
             self.action_remove_node()
 
-    def _window_model_ids(self, host_id: str) -> set[str]:
-        """The models whose series holds at least one observation inside the retained window.
+    def _window_model_ids(self, host_id: str, now: datetime) -> set[str]:
+        """The non-idle models with at least one observation inside the retained window.
 
         The history keeps a series for up to DEFAULT_MAX_POINTS samples after its last
-        observation, so this answers "was the model used inside the displayed time window".
+        observation. A loaded model is observed on every poll even with no chats, so idle models
+        are left out here; their series stay and are drawn again when traffic returns.
         """
         prefix = f"{host_id}\x00"
         return {
             key[len(prefix) :]
             for key, samples in self._model_load_history.items()
-            if key.startswith(prefix) and any(sample.ratio is not None for sample in samples)
+            if key.startswith(prefix)
+            and any(sample.ratio is not None for sample in samples)
+            and not self._model_activity.is_idle(host_id, key[len(prefix) :], now)
         }
 
     def _draw_chart(self, chart: LoadChart, samples: list[LoadSample]) -> None:
@@ -1549,7 +1576,7 @@ class DashboardApp(App[None]):
         for host_id in ratios:
             if self._show_model_charts and host_id != self._timeline_host_id:
                 chart_rows_by_host[host_id] = _model_chart_rows(
-                    hosts[host_id], parsed, self._window_model_ids(host_id)
+                    hosts[host_id], parsed, self._window_model_ids(host_id, now)
                 )
             else:
                 chart_rows_by_host[host_id] = []
@@ -1657,6 +1684,17 @@ class DashboardApp(App[None]):
                 self._draw_chart(
                     self.query_one(f"#{self._model_sparkline_ids[m_tuple]}", LoadChart), samples
                 )
+
+            # New sub-charts mount at the end and rows re-sort as models change state, so the
+            # groups are put back in row order for the ├─/└─ branches to connect.
+            wanted_groups = [self._model_group_ids[(host_id, row.model_id)] for row in chart_rows]
+            model_groups = list(group_widget.query_children(".model-load-group"))
+            if [group.id for group in model_groups] != wanted_groups:
+                for m_group_id in wanted_groups:
+                    group_widget.move_child(
+                        group_widget.query_one(f"#{m_group_id}"),
+                        after=len(group_widget.children) - 1,
+                    )
 
         # Keep the groups in the same order as the Nodes table rows.
         displayed = [hid for hid in self._node_row_order if hid in self._node_group_ids]

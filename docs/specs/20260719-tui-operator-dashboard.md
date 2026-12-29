@@ -44,7 +44,7 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
   - **Nodes** — `host_id`, `status`, `errors`, `tasks/h`, `tasks/h/slot`, `backend_type`, `last_seen`,
     `reqs`, `reqs/min`, `avg_lat_ms`, `prompt_tok`, and `compl_tok` (no trailing `models` column).
     A plain 0/1-model node renders one row. A router node with multiple active models (all
-    non-`unloaded` models, plus `unloaded` models with nonzero activity/errors) or a non-router
+    non-`unloaded` models, plus `unloaded` models with nonzero activity/errors until they go idle, see **Idle models**) or a non-router
     node with 2+ `model_limits` entries renders a summary Row 1 followed by indented child rows
     (starting at `status` with `├─`/`└─`, empty `host_id` and `last_seen`). For a client node,
     `backend_type` names the engine running now (`client · llama-cpp`), or only `client` when none
@@ -59,7 +59,7 @@ its own, matching the "TUI first, no new backend surface" appetite recorded in
     `compl_tok`) combine the `/metrics` series recorded under the model's catalog `id` and its
     owned aliases using the same single-row ownership rule as `GET /v1/nodes` (a catalog `id` stays
     with its model; a shared alias counts on the loaded model, or else on the first model that has
-    it), and an unloaded model with completions recorded under an alias stays visible. Unattributed
+    it), and an unloaded model with completions recorded under an alias is visible until it goes idle. Unattributed
     node/transport errors are labelled explicitly on Row 1 (`N (K node)`). Selecting any child row
     targets its parent node for edit/remove/move actions, and sorting keeps child rows attached to
     their parent node. A toolbar above the table (`+ New Node` / `✕ Remove Node` buttons, plus
@@ -115,6 +115,13 @@ chart height. There is one column per poll sample; the newest samples fill the c
 charts share the same horizontal position and poll axis. Missing samples are blank, distinct from
 the idle baseline, including before a model first appears and during gaps in its activity.
 [Colour screenshot of aligned node and model charts](assets/node-load-phase.png).
+
+**Idle models.** A model is idle after 15 minutes without a chat in flight, a new completion or a
+state change, counted from the dashboard's first sight of it. An idle model loses its Node Load
+sub-chart, and an idle `unloaded` model without recent failures also loses its row in Nodes. Rows
+of models in any other state, node rows and node charts always stay, and the node row keeps
+counting the hidden models' completions. Both come back, with the earlier span still in the chart
+if it is inside the retained history, on the next poll that sees activity.
 
 **Reserved nodes.** When `GET /v1/nodes` includes a lease, the status cell shows who holds the
 node and the hard ceiling, in a colour that is not the online or offline colour. See
