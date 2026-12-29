@@ -42,6 +42,21 @@
             "reasoningField": "reasoning_content"
           },
           "limit": { "context": 1048576, "output": 8192 }
+        },
+        "qwen4-35b-a3b-loop-t3": {
+          "modelID": "qwen4-35b-a3b-loop-t3",
+          "name": "Qwen4 35B A3B Loop T3",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "compatibility": {
+            "maxTokensField": "max_tokens",
+            "reasoningField": "reasoning_content"
+          },
+          "limit": { "context": 855232, "output": 10240 },
+          "variants": [{ "id": "think", "body": { "reasoning_effort": "high" } }]
         }
       }
     }
