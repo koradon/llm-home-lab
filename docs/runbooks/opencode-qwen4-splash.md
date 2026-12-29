@@ -66,9 +66,64 @@ value of `ORCHESTRATOR_API_KEY` as the Bearer token on each request.
 
 For a running OpenCode service, run `opencode reload` after the install or edit, then run `opencode models`.
 
+## The looped Qwen4 T3 model
+
+`qwen4-35b-a3b-loop-t3` runs Qwen4's weights with an adapter that passes the middle layers three
+times per token. It is a model of its own beside `qwen4-35b-a3b`: decoding is slower, its window is
+smaller, and it can think when a request asks for it. The two share no prompt cache, so switching
+models inside a conversation prefills the whole history again.
+
+A Mini offers it only after the profile was turned on for that Mini from a checkout of
+[mac-bootstrap](https://github.com/koradon/mac-bootstrap), one Mini at a time:
+
+```sh
+SPLASH_LOOP_T3=on just install-client 3
+```
+
+Without the variable the recipe keeps each Mini's last choice, which is off on a new one. With less
+than 42 GiB of room the installer warns and leaves the profile out. Before adding the model to a
+client, query `GET /v1/nodes` as above. On every Mini meant to serve it, `nodes[].models[]` must list
+`qwen4-35b-a3b-loop-t3` with `context_window` `855232` and `weights_present` `true`, and
+`qwen4-35b-a3b` still with `1048576`.
+
+### Client limits
+
+| Limit | Tokens |
+| --- | --- |
+| Context, input and output together | 855232 |
+| Output: 8192 for the answer and up to 2048 for thinking | 10240 |
+| Input when the full output is reserved | 844992 |
+
+**OpenCode.** The provider file has the entry with these limits and a `think` variant that sends
+`reasoning_effort: high`. `just opencode-install` leaves an existing `llm-home-lab` provider alone,
+so on such an account copy `models["qwen4-35b-a3b-loop-t3"]` from the
+[provider file](../../config/opencode/llm-home-lab.json) by hand, then run `opencode reload`.
+Choose `llm-home-lab/qwen4-35b-a3b-loop-t3` for answers without thinking, or
+`llm-home-lab/qwen4-35b-a3b-loop-t3#think` for thinking. Both use the same process on the Mini.
+
+**Infinitary.** In the gateway's custom API connection, choose **Add by hand** and enter the model ID
+`qwen4-35b-a3b-loop-t3`, Context `855232` and Output `10240`. The gateway has no `/v1/models` list to
+fetch the limits from. Saving sends the model a test request, so a Mini loads it.
+
+### Roll back
+
+1. Remove `qwen4-35b-a3b-loop-t3` from the clients: its entry in the OpenCode config, followed by
+   `opencode reload`, and its line in the Infinitary connection.
+2. Turn the profile off on each Mini. The model leaves the gateway's catalog, and ordinary Qwen4 and
+   the default model stay as they are:
+
+   ```sh
+   SPLASH_LOOP_T3=off just install-client 3
+   ```
+
+3. To free the disk, delete the adapter and T3's cache as the mac-bootstrap README describes under
+   "The looped Qwen4 T3 model". Ordinary Qwen4's cache is in another folder.
+
+To take T3 off one Mini only, run step 2 for that Mini and keep the client entries.
+
 ## Start OpenCode
 
-Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. Splash serves Qwen with reasoning disabled.
+Run `opencode`, open the model picker with `/models`, and select **Qwen4 35B A3B** under **llm-home-lab Gateway**. Send a prompt. A cold switch plus the first Metal shader compilation can take about a minute. Splash serves `qwen4-35b-a3b` with reasoning disabled.
 
 The provider's context window is shared by input and output. For the input
 budget when reserving the full output allowance, see the

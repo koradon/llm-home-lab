@@ -14,6 +14,7 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 - Keep existing user settings when adding the provider. The default setup uses no token, environment variable, lease, or launch wrapper.
 - The token-free provider works only with a gateway on the same machine configured with `ORCHESTRATOR_AUTH_ENABLED=false`. An authentication-enabled gateway is the default and returns HTTP 401 for a request without credentials; OpenCode reaches it when the provider's `settings.apiKey` is set, for example to `{env:ORCHESTRATOR_API_KEY}`, with a key whose prefixes cover `/v1/chat/completions`. A gateway that other hosts reach while `LLM_HOME_LAB_NODE_TOKEN` is set must keep auth enabled. The installer still adds the provider without a key. See the [README configuration reference](../../README.md#configuration-reference) and [disabling auth](../security-baseline.md#disabling-auth-local-testing-only) for the local-testing restriction.
 - List the gateway's advertised chat models under their supported request IDs. Use a 1048576-token total context window and an 8192-token output limit for `qwen4-35b-a3b`. Reserving all 8192 output tokens leaves at most 1040384 tokens for total input. Splash serves it with reasoning disabled.
+- List `qwen4-35b-a3b-loop-t3` as a model of its own with a 855232-token total context window and a 10240-token output limit: 8192 tokens for the answer and the 2048 its launch profile allows for thinking. Reserving all 10240 leaves at most 844992 tokens for total input. It answers without thinking unless the `think` variant is chosen, which sends `reasoning_effort: high`.
 - Allow at least 60 seconds for the gateway to switch models and return the first tokens.
 - Allow 1800000 ms for response headers and between chunks, and 3600000 ms for the whole request. See the [timeout rationale](../adr/0023-qwen4-native-context-opencode.md#decision).
 
@@ -21,7 +22,11 @@ Register the `llm-home-lab` provider once so interactive users and OpenCode work
 
 The checked-in `limit.context` values for `gemma-4-e4b`, `gemma-4-26B-A4B-it`, `Hy-MT2-30B-A3B` and `EuroLLM-22B-Instruct-2512` were verified on 2026-12-10 against three client nodes. The source is the gateway's `GET /v1/nodes`, at the per-model path `nodes[].models[].context_window`. It is not the host-level `effective_context_window`, which describes a whole host rather than one model. The checked-in context for `qwen4-35b-a3b` targets the native window of 1048576 tokens measured on Splash 1.8.0.
 
-Each Mini eligible to serve Qwen must use `--max-context 1024K` in its Splash command (`K` is 1024 and `1M` is 1000000). An unupgraded Mini still reports 131072. Before provider rollout or any prompt above 131072 tokens, verify that `GET /v1/nodes` reports `nodes[].models[].context_window` of 1048576 for `qwen4-35b-a3b` on every eligible Mini. Refresh the checked-in model limits whenever the gateway catalog changes.
+Each Mini eligible to serve Qwen must use `--max-context 1024K` in its Splash command (`K` is 1024 and `1M` is 1000000). An unupgraded Mini still reports 131072. Before provider rollout or any prompt above 131072 tokens, verify that `GET /v1/nodes` reports `nodes[].models[].context_window` of 1048576 for `qwen4-35b-a3b` on every eligible Mini.
+
+`qwen4-35b-a3b-loop-t3` has a fixed window of 855232 tokens, the largest Splash accepts for it with a 16 GiB prompt cache. Only a Mini whose [launch profile is turned on](../runbooks/opencode-qwen4-splash.md#the-looped-qwen4-t3-model) lists it; check its `context_window` in `GET /v1/nodes` the same way.
+
+Refresh the checked-in model limits whenever the gateway catalog changes.
 
 ## Behavior
 

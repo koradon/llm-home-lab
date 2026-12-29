@@ -16,6 +16,7 @@ MODELS = [
     "llm-home-lab/gemma-4-26B-A4B-it",
     "llm-home-lab/gemma-4-e4b",
     "llm-home-lab/qwen4-35b-a3b",
+    "llm-home-lab/qwen4-35b-a3b-loop-t3",
 ]
 RELOAD = "For a running OpenCode service, run `opencode reload`, then `opencode models`."
 
@@ -65,6 +66,20 @@ def test_fresh_install_registers_gateway_models(recipe_environment):
     assert provider["settings"]["baseURL"] == "http://127.0.0.1:8080/v1"
     assert sorted(f"llm-home-lab/{model}" for model in provider["models"]) == sorted(MODELS)
     assert sorted(file.name for file in config.iterdir()) == ["opencode.json"]
+
+
+def test_fresh_install_gives_looped_qwen4_its_own_limits_and_thinking_variant(recipe_environment):
+    """Intent: the client limits in docs/specs/20261210-opencode-gateway-provider.md."""
+    config, env = recipe_environment
+
+    run_recipe("opencode-install", env).check_returncode()
+
+    provider = json.loads((config / "opencode.json").read_bytes())["providers"]["llm-home-lab"]
+    model = provider["models"]["qwen4-35b-a3b-loop-t3"]
+    # 10240 is 8192 answer tokens plus the 2048 thinking tokens the node's launch profile allows.
+    assert model["limit"] == {"context": 855232, "output": 10240}
+    assert model["compatibility"]["reasoningField"] == "reasoning_content"
+    assert model["variants"] == [{"id": "think", "body": {"reasoning_effort": "high"}}]
 
 
 def test_installs_in_jsonc_without_reformatting(recipe_environment):
