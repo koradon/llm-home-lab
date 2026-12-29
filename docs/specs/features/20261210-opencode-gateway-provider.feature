@@ -24,7 +24,8 @@ Feature: Use the gateway from OpenCode
     Given the llm-home-lab provider is installed
     And a Mini offers qwen4-35b-a3b-loop-t3 but none has it loaded
     When the user selects qwen4-35b-a3b-loop-t3 and asks a question
-    Then the gateway switches one Mini to that model
+    Then the gateway switches a Mini to that model
+    And a second Mini may switch too, for the session title OpenCode requests at the same time
     And OpenCode displays an answer without thinking
     When the user selects its think variant and asks a question
     Then OpenCode sends reasoning_effort high and displays the model's answer

@@ -126,9 +126,24 @@ so on such an account copy `models["qwen4-35b-a3b-loop-t3"]` from the
 [provider file](../../config/opencode/llm-home-lab.json) by hand, then run `opencode reload`.
 Choose `llm-home-lab/qwen4-35b-a3b-loop-t3` for answers without thinking, or
 `llm-home-lab/qwen4-35b-a3b-loop-t3#think` for thinking. A Mini serves both
-without restarting the model.
+without restarting the model. The first message of a session also asks the model for a title, so the
+gateway can load the model on two Minis at once. Both return to the default model when idle.
 
-**Infinitary.** In the gateway's custom API connection, choose **Add by hand** and enter the model ID
+**Infinitary.** On a gateway with auth enabled, first give Infinitary a client of its own in the
+[keys file](../security-baseline.md#adding-a-client). Saving asks for `/v1/models` first and stops on
+the `403` that a `chat` key gets there; the `404` of a key that may ask is fine. Use the `operator`
+role, which the two prefixes limit to chat and that one question:
+
+```json
+{
+  "client_id": "infinitary",
+  "role": "operator",
+  "allowed_path_prefixes": ["/v1/chat/completions", "/v1/models"],
+  "keys": [{"key_sha256": "<64 hex characters>", "expires_at": null}]
+}
+```
+
+Then, in the gateway's custom API connection, choose **Add by hand** and enter the model ID
 `qwen4-35b-a3b-loop-t3`, Context `855232` and Output `10240`. The gateway has no `/v1/models` list to
 fetch the limits from. Saving sends the model a test request, so a Mini loads it.
 
