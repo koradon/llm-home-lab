@@ -142,6 +142,17 @@ Feature: Policy-based routing engine
     When that node scores worse than the best node by more than the affinity slack
     Then the best node serves the request and the prompt is pinned to it
 
+  Scenario: A prompt leaves a warm node that is two of eight slots busier
+    Given two nodes with eight slots each and a prompt pinned to the first
+    When the first node has two slots in use and the second has none
+    Then the second node serves the request and the prompt is pinned to it
+
+  Scenario: Calls with a short system prompt are pinned by the text they share
+    Given a system prompt under 2,000 characters followed by a long source text in the user message
+    When calls about two different sources are routed
+    Then calls about the same source prefer the same node
+    And the other source is pinned on its own
+
   Scenario: Different languages are pinned independently
     Given two system prompts, one per language, for the same model
     When each is routed

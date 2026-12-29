@@ -106,6 +106,21 @@ class _HeldBackend:
         )
 
 
+class _BusyBackend(_HeldBackend):
+    """A plain node on which every chat stays in progress until the test lets them go."""
+
+    async def complete(self, request: ChatCompletionRequest) -> BackendResponse:
+        self.calls += 1
+        await self.released.wait()
+        return BackendResponse(
+            model=request.model,
+            content="done",
+            finish_reason="stop",
+            prompt_tokens=1,
+            completion_tokens=1,
+        )
+
+
 class _Fleet:
     """The chat dispatch use case and the services it uses, wired as the gateway wires them."""
 
@@ -215,7 +230,7 @@ class _Fleet:
             lease_now=_now,
         )
 
-    def register_plain(self, node_id: str, *, allowed_models: list[str]) -> None:
+    def register_plain(self, node_id: str, *, allowed_models: list[str], slots: int = 1) -> None:
         self.registry.register(
             node_id,
             HostCapabilities(
@@ -224,7 +239,7 @@ class _Fleet:
                 base_url=f"http://{node_id}.example:8080",
                 allowed_models=allowed_models,
             ),
-            HostCapacity(max_concurrent_requests=1),
+            HostCapacity(max_concurrent_requests=slots),
             at=_now(),
         )
 
@@ -312,6 +327,29 @@ async def test_a_chat_goes_to_the_node_with_a_free_slot(tmp_path: Path) -> None:
 
     assert isinstance(first_outcome, CompletedChat) and isinstance(second, CompletedChat)
     assert (first_outcome.node_id, second.node_id) == ("node-a", "node-b")
+
+
+# ADR 0025, amendment: node load is a share of slots, so the affinity slack must be one too.
+async def test_chats_with_one_prompt_reach_an_idle_node_before_the_warm_one_is_full(
+    tmp_path: Path,
+) -> None:
+    backends = {node_id: _BusyBackend(node_id) for node_id in ("node-a", "node-b")}
+    by_url = {f"http://{node_id}.example:8080": node for node_id, node in backends.items()}
+    fleet = _Fleet(tmp_path, {"plain": lambda caps: by_url[caps.base_url]})
+    for node_id in backends:
+        fleet.register_plain(node_id, allowed_models=[PLAIN_MODEL], slots=8)
+    messages = [{"role": "system", "content": "Judge the fact. " * 200}]
+    call = ChatCall(
+        request=ChatCompletionRequest.model_validate({"model": PLAIN_MODEL, "messages": messages})
+    )
+
+    async with contextlib.AsyncExitStack() as chats:
+        for sent in range(1, 7):
+            await chats.enter_async_context(_in_background(fleet.dispatch_chat(call)))
+            await _until(lambda sent=sent: sum(b.calls for b in backends.values()) == sent)
+
+        assert backends["node-a"].calls < 6
+        assert backends["node-b"].calls >= 2
 
 
 async def test_a_chat_waits_in_the_queue_until_the_busy_node_frees_its_slot(

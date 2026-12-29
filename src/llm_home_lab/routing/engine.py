@@ -33,9 +33,13 @@ def _estimate_token_budget(request: ChatCompletionRequest) -> int:
     return -(-total_chars // 4)
 
 
-DEFAULT_PREFIX_AFFINITY_SLACK = 250.0
+# In policy-score units. The gateway scores a node by the share of its slots in use (0 to 1), so
+# this is one slot of eight: a slack of 1 or more would never let a prompt leave a busy node.
+DEFAULT_PREFIX_AFFINITY_SLACK = 0.125
 DEFAULT_PREFIX_AFFINITY_MIN_CHARS = 200
 DEFAULT_PREFIX_AFFINITY_MAX_ENTRIES = 1024
+# How much of a prompt's opening identifies it, about 500 tokens.
+PREFIX_AFFINITY_HEAD_CHARS = 2000
 DEFAULT_STICKY_SESSION_TTL = timedelta(hours=24)
 DEFAULT_STICKY_SESSION_MAX_ENTRIES = 10_000
 
@@ -46,36 +50,45 @@ class _StickyBinding:
     updated_at: datetime
 
 
-def _system_prompt_text(request: ChatCompletionRequest) -> str:
-    parts: list[str] = []
+def _role_texts(request: ChatCompletionRequest, role: str) -> list[str]:
+    texts: list[str] = []
     for message in request.messages:
-        if message.role != "system":
+        if message.role != role:
             continue
         content = message.content
         if isinstance(content, str):
-            parts.append(content)
+            texts.append(content)
         elif content is not None:
-            parts.append("".join(p.text for p in content))
-    return "\n".join(parts)
+            texts.append("".join(p.text for p in content))
+    return texts
 
 
 def prefix_affinity_key(
     request: ChatCompletionRequest, min_chars: int, canonical_model: str | None = None
 ) -> str | None:
-    """Hash of model + system prompt, or None when the prompt is too short to be worth a warm node.
+    """Hash of model + prompt opening, or None when that is too short to be worth a warm node.
+
+    The opening is the whole system prompt and, when that is shorter than
+    ``PREFIX_AFFINITY_HEAD_CHARS``, as much of the first user message as fills the rest. A judge
+    call has a short system prompt and a long source text in the user message: calls about one
+    source share a cache worth keeping, calls about different sources do not.
 
     ``canonical_model`` is the id of the model the request names, when it may name it by an
     alias; every name of one model must give one key, since they share the node's cache.
     The language is not a separate input: callers such as the facts service build a different
     system prompt per language, so the prompt text already separates them.
     """
-    text = _system_prompt_text(request)
-    if len(text) < min_chars:
+    system = "\n".join(_role_texts(request, "system"))
+    first_user = next(iter(_role_texts(request, "user")), "")
+    user_head = first_user[: max(0, PREFIX_AFFINITY_HEAD_CHARS - len(system))]
+    if len(system) + len(user_head) < min_chars:
         return None
     digest = hashlib.sha256()
     digest.update((canonical_model or request.model).encode())
     digest.update(b"\0")
-    digest.update(text.encode())
+    digest.update(system.encode())
+    digest.update(b"\0")
+    digest.update(user_head.encode())
     return digest.hexdigest()
 
 

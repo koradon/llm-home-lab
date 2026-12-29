@@ -460,8 +460,8 @@ to be slower. A node with no `model_aliases` entry for a model behaves exactly a
 | `ORCHESTRATOR_STICKY_SESSION_MAX_ENTRIES` | `10000` | Most sticky session bindings kept, in memory and in the database; the least recently used go first |
 | `ORCHESTRATOR_MAX_REQUEST_BODY_BYTES` | `67108864` | Largest request body accepted (64 MiB; must be at least 1); a larger one gets `413` |
 | `ORCHESTRATOR_MAX_QUEUE_DEPTH` | `256` | Most requests waiting for a free host slot; one more gets `429` with `Retry-After` |
-| `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` | `true` | Send sessionless requests that share a model and system prompt to the same node, so its prefix cache stays warm |
-| `ORCHESTRATOR_PREFIX_AFFINITY_SLACK` | `250` | How much worse (in policy score; milliseconds for the default latency policy) the warm node may score than the best node before affinity is dropped |
+| `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` | `true` | Send sessionless requests that share a model and the opening of the prompt to the same node, so its prefix cache stays warm. The opening is the system prompt, plus the start of the first user message when the system prompt is under 2,000 characters |
+| `ORCHESTRATOR_PREFIX_AFFINITY_SLACK` | `0.125` | How much busier the warm node may be than the least busy node before affinity is dropped, as a share of its slots (`0.125` is one slot of eight). `0` keeps the warm node only on a tie; `1` or more never drops it for load |
 | `LMSTUDIO_BASE_URL` | unset | LM Studio host registered at startup only when explicitly set |
 | `LMSTUDIO_TIMEOUT` | `1800` | Per-chunk read timeout to LM Studio (seconds) — see note below |
 | `LMSTUDIO_CONNECT_TIMEOUT` | `10` | TCP connect timeout to LM Studio (seconds) — separate from `LMSTUDIO_TIMEOUT`, see note below |
