@@ -32,7 +32,7 @@ Refresh the checked-in model limits whenever the gateway catalog changes.
 
 OpenCode loads the installed provider as part of its global configuration and sends requests to the configured gateway. The checked-in model map represents the gateway catalog but is a fixed list: the installer does not read the live catalog, so a fresh install shows `qwen4-35b-a3b-loop-t3` even when no Mini has its launch profile turned on, and the model then cannot answer. A catalog entry can require the gateway to load a model before answering. Qwen requires the gateway's on-demand Splash switching support for an ordinary request.
 
-Complete the context window prerequisite above, and check that a Mini lists `qwen4-35b-a3b-loop-t3`, before installing or upgrading the provider for interactive users or worker launch accounts.
+Complete the context window prerequisite above before installing or upgrading the provider for interactive users or worker launch accounts. `qwen4-35b-a3b-loop-t3` is optional: the provider and its other models work without it. Before using that model, or adding it to an existing config, check that a Mini lists it.
 
 `just opencode-install` selects `opencode.jsonc` before `opencode.json` in the user's XDG OpenCode config directory, creating `opencode.json` on a fresh setup. It makes a timestamped backup of an existing file before adding the provider and preserves its other settings, comments, and formatting. If either file already registers the provider, the command leaves it alone.
 

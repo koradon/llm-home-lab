@@ -46,9 +46,10 @@ rolling out the provider or sending a prompt above `131072` tokens.
 
 The provider file is a fixed list. The installer does not read the gateway's catalog, so a fresh
 install also shows `qwen4-35b-a3b-loop-t3`, and that model answers only when at least one Mini has its
-profile turned on. Check the catalog as described under
-[the looped Qwen4 T3 model](#the-looped-qwen4-t3-model) before installing. If no Mini lists the model,
-delete its entry from the installed config.
+profile turned on. The other models work without it, so this does not hold up the install. Before using
+the model, check the catalog as described under
+[the looped Qwen4 T3 model](#the-looped-qwen4-t3-model). If no Mini lists it, you can delete its entry
+from the installed config.
 
 From the repository root, use `just` and `uv` to install the provider with the project's Python 3.12 or later.
 
@@ -76,8 +77,10 @@ For a running OpenCode service, run `opencode reload` after the install or edit,
 
 `qwen4-35b-a3b-loop-t3` runs Qwen4's weights with an adapter that passes the middle layers three
 times per token. It is a model of its own beside `qwen4-35b-a3b`: decoding is slower, its window is
-smaller, and it can think when a request asks for it. The two share no prompt cache, so switching
-models inside a conversation prefills the whole history again.
+smaller, and it can think when a request asks for it. Each keeps a prompt cache of its own on the
+Mini's disk. The first switch to the other model inside a conversation therefore prefills the whole
+history again. Switching back on the same Mini can reuse what the first model still has cached, and
+then prefills only the turns added since.
 
 ### Turn the profile on or off
 
