@@ -91,6 +91,30 @@ shape, per the backend adapter's error classification.
 
 See the [llama-server node runbook](../runbooks/llamaserver-node-tool-calling.md) for template requirements.
 
+## Reasoning content
+
+For chats to client-managed nodes the gateway carries the engine's `reasoning_content` both ways:
+
+- A streaming response relays it as `delta.reasoning_content`, in backend order, with
+  `content: ""` beside it when the backend sent no text in that chunk. A non-streaming response joins the
+  fragments into `message.reasoning_content`.
+- An assistant message in the request may carry `reasoning_content` (a string), with or without
+  `tool_calls`. The node receives it as supplied, and a leased node's input-token count includes
+  it. A `null` value is omitted, and any other type receives HTTP 400.
+- The field is additional. `content`, `tool_calls`, `usage` and `finish_reason` are the same as
+  without it, and a reply without reasoning has no `reasoning_content` key. A client that does not
+  know the field can ignore it.
+- Reasoning in the history does not count towards the token estimate that skips nodes with too
+  small a context window. A client-managed node checks the full prompt itself.
+- A reply that holds only reasoning still counts as a failed completion in node health.
+- The gateway does not limit reasoning or map a budget. A client asks for reasoning with
+  `reasoning_effort` or `chat_template_kwargs`, and the engine's launch settings bound it.
+- LM Studio nodes and llama.cpp nodes that are not client-managed neither receive nor return the
+  field through the gateway.
+
+Reasoning that a streaming caller has received counts as visible output, so a chat lost after it is
+not sent again ([ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)).
+
 ## Request lifetime
 
 For admitted non-streaming calls, inbound disconnect cancels and awaits backend work before
@@ -124,6 +148,7 @@ Keep scenarios in a sibling Gherkin file: `docs/specs/features/20260711-openai-c
   gateway)
 - ADR: [0001-python-as-implementation-language](../adr/0001-python-as-implementation-language.md)
 - Acceptance: `docs/specs/features/20260711-openai-compatible-api-gateway.feature`
+- Issue: [Reasoning passthrough](https://github.com/koradon/llm-home-lab/issues/239)
 - Issue: [Gateway tool passthrough](https://github.com/koradon/llm-home-lab/issues/103)
 
 ## Open Questions

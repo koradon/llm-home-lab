@@ -85,14 +85,15 @@ class VirtualTime:
 
 
 class _OutputThenHold(httpx.AsyncByteStream):
-    """A chat reply that sends one word, then keeps the connection open until released."""
+    """A chat reply that sends ``delta``, then keeps the connection open until released."""
 
-    def __init__(self, release: asyncio.Event) -> None:
+    def __init__(self, delta: dict[str, str], release: asyncio.Event) -> None:
+        self._delta = delta
         self._release = release
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        word = {"choices": [{"delta": {"content": "partial"}, "finish_reason": None}]}
-        yield f"data: {json.dumps(word)}\n\n".encode()
+        first = {"choices": [{"delta": self._delta, "finish_reason": None}]}
+        yield f"data: {json.dumps(first)}\n\n".encode()
         await self._release.wait()
         done = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
         yield f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode()
@@ -114,7 +115,7 @@ class HoldingNode(FakeNodeClientServer):
         self.reported: int | None = None
         self.status_reads = 0
         self.release = asyncio.Event()
-        self.answers_with_output_first = False
+        self.first_delta: dict[str, str] | None = None
 
     def _status_payload(self) -> dict[str, Any]:
         payload = super()._status_payload()
@@ -125,10 +126,10 @@ class HoldingNode(FakeNodeClientServer):
         path = request.url.path
         if path == "/v1/chat/completions":
             self.posts += 1
-            if self.answers_with_output_first:
+            if self.first_delta is not None:
                 return httpx.Response(
                     200,
-                    stream=_OutputThenHold(self.release),
+                    stream=_OutputThenHold(self.first_delta, self.release),
                     headers={"content-type": "text/event-stream"},
                 )
             if self.holds:
@@ -475,12 +476,20 @@ async def test_a_caller_that_leaves_during_the_check_stops_chat_and_check(tmp_pa
     assert fleet.in_flight() == 0
 
 
-@STREAMING
+@pytest.mark.parametrize(
+    ("stream", "delta"),
+    [
+        (False, {"content": "partial"}),
+        (True, {"content": "partial"}),
+        (True, {"reasoning_content": "partial"}),
+    ],
+    ids=["non-streaming", "streaming", "streaming-reasoning"],
+)
 async def test_a_chat_that_already_showed_output_is_never_resent_whatever_the_status_says(
-    tmp_path: Path, stream: bool
+    tmp_path: Path, stream: bool, delta: dict[str, str]
 ) -> None:
     fleet, node_a, node_b = _pair(tmp_path)
-    node_a.answers_with_output_first = True
+    node_a.first_delta = delta
     node_a.reported = 0
 
     reply = fleet.chat(stream=stream)

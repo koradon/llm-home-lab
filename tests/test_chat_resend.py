@@ -4,7 +4,8 @@ While the caller has seen no output, a chat that fails on a client node goes out
 to another eligible node first, to the same node when it is the only one. The failures that
 qualify are a lost reply, a refused connection after the adapter's own tries, a connect
 timeout and a 5xx reply. A second failure shows the caller the error it got before this
-change. After visible output, or for a 4xx reply, nothing is sent again.
+change. After visible output, or for a 4xx reply, nothing is sent again. Reasoning is visible to
+a streaming caller only, because a non-streaming caller waits for the whole reply.
 """
 
 from __future__ import annotations
@@ -286,19 +287,40 @@ def test_a_4xx_reply_is_not_sent_again(tmp_path: Path, stream: bool) -> None:
     assert counts == {}
 
 
-@STREAMING
-def test_a_loss_while_only_reasoning_had_arrived_is_sent_again(
-    tmp_path: Path, stream: bool
+def test_a_non_streaming_loss_while_only_reasoning_had_arrived_is_sent_again(
+    tmp_path: Path,
 ) -> None:
     node_a, node_b = _ScriptedNode("node-a", "reasoning-then-drop"), _ScriptedNode("node-b", "ok")
     gateway = _Gateway(tmp_path, node_a, node_b)
 
     with gateway.client() as client:
-        response = _post(client, stream=stream)
+        response = _post(client, stream=False)
 
     assert response.status_code == 200
-    assert "hello from client" in response.text
+    assert response.json()["choices"][0]["message"] == {
+        "role": "assistant",
+        "content": "hello from client",
+    }
     assert (node_a.posts, node_b.posts) == (1, 1)
+
+
+# GitHub issue 239: reasoning a streaming caller has received cannot be taken back.
+def test_a_streaming_loss_after_reasoning_ends_the_stream_and_is_not_sent_again(
+    tmp_path: Path,
+) -> None:
+    node_a, node_b = _ScriptedNode("node-a", "reasoning-then-drop"), _ScriptedNode("node-b", "ok")
+    gateway = _Gateway(tmp_path, node_a, node_b)
+
+    with gateway.client() as client:
+        response = _post(client, stream=True)
+        counts = gateway.resend_counts(client)
+
+    assert response.status_code == 200
+    assert response.text.index("hmm") < response.text.index("backend_unavailable")
+    assert response.text.rstrip().endswith("data: [DONE]")
+    assert (node_a.posts, node_b.posts) == (1, 0)
+    assert counts == {}
+    _assert_idle(gateway)
 
 
 def test_a_streaming_loss_after_visible_output_ends_the_stream_with_an_error_event(

@@ -33,7 +33,11 @@ from llm_home_lab.health.monitor import HealthMonitor
 async def noting_first_output(
     chunks: AsyncIterator[BackendChunk], output_seen: asyncio.Event
 ) -> AsyncIterator[BackendChunk]:
-    """Pass chunks through and set ``output_seen`` at the first one a caller would see."""
+    """Pass chunks through and set ``output_seen`` at the first one that rules out a resend.
+
+    The caller here waits for the whole reply, so reasoning on its own does not count: a chat
+    lost while the model was still thinking may go out once more (ADR 0029).
+    """
     async with closing_chunks(chunks) as inner:
         async for chunk in inner:
             if chunk.content or chunk.tool_calls or chunk.finish_reason is not None:
@@ -89,13 +93,18 @@ async def stream_chunks(
                         saw_tool_calls = True
                     if chunk.finish_reason is not None:
                         last_finish_reason = chunk.finish_reason
-                    if not (chunk.content or chunk.tool_calls) and chunk.finish_reason is None:
+                    if (
+                        not (chunk.content or chunk.tool_calls or chunk.reasoning_content)
+                        and chunk.finish_reason is None
+                    ):
                         # Usage-only chunks update metrics without producing a client delta.
                         continue
 
                     delta: dict[str, object] = {"role": "assistant", "content": chunk.content}
                     if chunk.tool_calls:
                         delta["tool_calls"] = chunk.tool_calls
+                    if chunk.reasoning_content:
+                        delta["reasoning_content"] = chunk.reasoning_content
                     payload = {
                         "id": completion_id,
                         "object": "chat.completion.chunk",

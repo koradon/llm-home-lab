@@ -21,7 +21,12 @@ def _estimate_token_budget(request: ChatCompletionRequest) -> int:
         if isinstance(message, Message):
             total_chars += len(message.content)
         else:
-            total_chars += len(message.model_dump_json(exclude={"role"}, exclude_unset=True))
+            # Only client nodes receive reasoning, and they refuse an oversized chat themselves.
+            # Counting it here would refuse chats that fit every other node.
+            counted = message.model_dump_json(
+                exclude={"role", "reasoning_content"}, exclude_unset=True
+            )
+            total_chars += len(counted)
     total_chars += sum(
         len(tool.model_dump_json(exclude_unset=True)) for tool in request.tools or ()
     )

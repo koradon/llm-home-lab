@@ -65,6 +65,7 @@ def resend_reason(exc: BaseException) -> str | None:
     Resendable failures all happen before the caller saw any output: a lost reply, a
     connection refused on every try, a connect timeout and a 5xx reply. A 4xx reply means the
     request itself is wrong, and a failure after visible output arrives as another error type.
+    Reasoning is visible output for a streaming caller only.
     The value is the ``reason`` label of the resend counter.
     """
     if isinstance(exc, BackendDeliveryUncertainError):
@@ -96,6 +97,7 @@ class BackendResponse:
     completion_tokens: int
     tool_calls: list[dict[str, Any]] | None = None
     cached_tokens: int | None = None
+    reasoning_content: str | None = None
 
 
 @dataclass
@@ -104,6 +106,7 @@ class BackendChunk:
     finish_reason: str | None
     usage: dict[str, Any] | None = None
     tool_calls: list[dict[str, Any]] | None = None
+    reasoning_content: str | None = None
 
 
 def extract_cached_tokens(usage: object) -> int | None:

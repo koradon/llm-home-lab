@@ -1038,6 +1038,8 @@ class DispatchChat:
             message: dict[str, object] = {"role": "assistant", "content": result.content}
             if result.tool_calls:
                 message["tool_calls"] = result.tool_calls
+            if result.reasoning_content:
+                message["reasoning_content"] = result.reasoning_content
             usage_payload: dict[str, object] = {
                 "prompt_tokens": result.prompt_tokens,
                 "completion_tokens": result.completion_tokens,

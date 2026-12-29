@@ -112,6 +112,18 @@ Feature: Client-backed node discovery, announce, and async lease switch
     Then the stream ends with an error event
     And no node received the chat a second time
 
+  Scenario: A chat is not sent again after a streaming caller received reasoning
+    Given an announced client-backed node that sends reasoning and then closes the connection
+    When a streaming caller sends a chat completion request
+    Then the caller receives the reasoning and then an error event
+    And no node received the chat a second time
+
+  Scenario: Reasoning alone does not stop the second send of a non-streaming chat
+    Given an announced client-backed node that sends reasoning and then closes the connection
+    And a second node that can answer
+    When a non-streaming caller sends a chat completion request
+    Then the gateway sends the chat once more and the caller receives 200
+
   Scenario: A node that refuses the gateway token is reported as refusing, not unreachable
     Given an announced client-backed node that now answers 403 on status
     When GET /health/ready runs
