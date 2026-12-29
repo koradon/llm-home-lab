@@ -96,13 +96,16 @@ the orchestrator owns this decision so agents never have to pick a backend thems
   memory changes only once the transaction has committed. `flush()` waits for queued writes, and
   the gateway awaits it when it stops.
 - Prefix affinity (see [ADR-0025](../adr/0025-prefix-content-affinity-routing.md)): for a request
-  with no session identity, `RoutingEngine` hashes the model's canonical ID plus the concatenated
-  `system` message text (SHA-256) and prefers the node that last served that hash, so the node's local
-  prompt-prefix cache stays warm. It applies only when the system text is at least
-  `prefix_affinity_min_chars` (default 200) long. The language needs no separate input: callers
-  build a different system prompt per language. The warm node is used only while it is still in
-  `candidates` and its score is within `prefix_affinity_slack` (default 250, policy-score units;
-  milliseconds for the latency policy) of the best candidate. Otherwise the best candidate wins
+  with no session identity, `RoutingEngine` hashes the model's canonical ID plus the prompt's
+  opening (SHA-256) and prefers the node that last served that hash, so the node's local
+  prompt-prefix cache stays warm. The opening is the whole concatenated `system` message text
+  and, when that is under 2,000 characters, as much of the first `user` message as fills the
+  rest. Affinity applies only when the opening is at least `prefix_affinity_min_chars`
+  (default 200) long. The language needs no separate input: callers build a different system
+  prompt per language. The warm node is used only while it is still in `candidates` and its
+  score is within `prefix_affinity_slack` (default 0.125, policy-score units) of the best
+  candidate. The gateway scores a node by the share of its slots in use, from 0 to 1, so the
+  default lets the warm node be one slot of eight busier than the best one. Otherwise the best candidate wins
   and the hash is re-pinned to it. Pins live in memory, capped at `prefix_affinity_max_entries`
   (default 1024, least recently used evicted). Configured by
   `ORCHESTRATOR_PREFIX_AFFINITY_ENABLED` (default `true`) and
@@ -163,7 +166,7 @@ same healthy backend; per-request failover when the sticky node is unhealthy doe
 persisted assignment, except for a session whose bound node lost a chat that was sent once more
 ([ADR 0029](../adr/0029-send-a-lost-chat-once-more-to-another-node-first.md)).
 
-**Prefix affinity, repeat prompt**: a sessionless request whose model and system prompt were
+**Prefix affinity, repeat prompt**: a sessionless request whose model and prompt opening were
 routed before goes to the recorded node, even when another node now scores better, as long as the
 recorded node is a candidate and scores within the slack of the best.
 
@@ -172,8 +175,8 @@ score trails the best by more than the slack, the request is scored normally and
 pinned to the winner.
 
 **Prefix affinity scope**: a request with a session identity uses session stickiness only and
-records no prefix pin; a short system prompt, no system prompt, a different model, or a different
-system text (for example another language) is not affected by other prompts' pins; with affinity
+records no prefix pin; a short opening, a different model, or a different
+opening (for example another language, or another source text after a short system prompt) is not affected by other prompts' pins; with affinity
 disabled every sessionless request is scored independently.
 
 **Edge cases**:
